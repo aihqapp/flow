@@ -27,6 +27,23 @@ const SKIP = /\.(skip|todo)\s*\(|\bx(it|describe|test)\s*\(|@pytest\.mark\.skip|
 // An assertion call, not the word "should" in a test title.
 const ASSERTION = /\bexpect\s*\(|\bassert\w*\s*[.(]|\.should\b|\bt\.(is|ok|notOk|true|false|equal|deepEqual|throws)\s*\(|\bself\.assert\w+\(/;
 
+// Flow extension to aih-extensions 0.2.0. Rust unit tests also live inline in
+// src/*.rs. Their skip marker is an attribute. Iterator .skip(n) is ordinary code.
+const RUST = /\.rs$/i;
+const RUST_IGNORE = /^\s*(?:#\s*\[.*\]\s*)?#\s*\[\s*(?:cfg_attr\s*\(.*,\s*)?ignore\b/;
+const RUST_ASSERT = /\bassert(?:_eq|_ne)?\s*!\s*[(\[{]/;
+
+function skipsTest({ file, text }) {
+  return RUST.test(file) ? RUST_IGNORE.test(text) : TEST.test(file) && SKIP.test(text);
+}
+
+function assertion({ file, text }) {
+  if (TEST.test(file) && ASSERTION.test(text)) return true;
+  if (/^\s*\/\//.test(text)) return false;
+  if (RUST.test(file)) return RUST_ASSERT.test(text);
+  return /\.swift$/i.test(file) && TEST.test(file) && /\bprecondition\s*\(/.test(text);
+}
+
 // gitignore-ish: `dir/` matches below dir at the root, `*.ext` matches anywhere,
 // a pattern containing `/` is anchored at the repo root.
 export function loadIgnore(root, extra = []) {
@@ -94,15 +111,15 @@ export function scan({ added, removed, deleted = [] }, { ignored = () => false, 
     if (!CODE.test(x.file)) continue;
     if (DEBUG_TAG.test(x.text)) hard.push(`debug tag left in   ${at(x)}`);
     if (merge) continue;
-    const kind = SUPPRESSION.test(x.text) ? 'silenced checker' : STUB.test(x.text) ? 'unfinished stub' : TEST.test(x.file) && SKIP.test(x.text) ? 'test skipped' : null;
+    const kind = SUPPRESSION.test(x.text) ? 'silenced checker' : STUB.test(x.text) ? 'unfinished stub' : skipsTest(x) ? 'test skipped' : null;
     if (kind && !moved(x)) floor.push(`${kind.padEnd(19)} ${at(x)}`);
   }
   if (!merge) {
     for (const f of deleted) if (!ignored(f) && TEST.test(f)) floor.push(`test file deleted   ${f}`);
     // Net assertion loss across the test files that remain (moving one between files is not a loss).
     let net = 0; const files = new Set();
-    for (const x of removed) if (TEST.test(x.file) && !deleted.includes(x.file) && !ignored(x.file) && ASSERTION.test(x.text)) { net--; files.add(x.file); }
-    for (const x of added) if (TEST.test(x.file) && !ignored(x.file) && ASSERTION.test(x.text)) net++;
+    for (const x of removed) if (assertion(x) && !deleted.includes(x.file) && !ignored(x.file)) { net--; files.add(x.file); }
+    for (const x of added) if (assertion(x) && !ignored(x.file)) net++;
     if (net < 0) floor.push(`assertions removed  ${-net} net, in ${[...files].join(', ')}`);
   }
   return { hard, floor };
@@ -113,7 +130,19 @@ export const floorOk = (message) => /\[floor-ok:\s*[^\]\s][^\]]*\]/.test(message
 function selfTest() {
   const diff = ['diff --git a/src/a b.js b/src/a b.js', '--- a/src/a b.js\t', '+++ b/src/a b.js\t', '@@ -0,0 +1,2 @@', '+// @ts-ignore', "+console.log('[DEBUG-a4f2]');"].join('\n');
   const r = scan(parseDiff(diff));
-  const ok = r.hard.length === 1 && r.floor.length === 1 && floorOk('x [floor-ok: vendored]') && !floorOk('x [floor-ok: ]');
+  const rust = (text) => ({ file: 'tests/runtime.rs', line: 1, text });
+  const skipped = [rust('#[ignore]'), rust('    #[ignore = "live"]'), rust('#[test] #[ignore]'),
+    { file: 'src/shortcut.rs', line: 2, text: '#[cfg_attr(not(unix), ignore)]' }];
+  const assertions = [rust('assert!(valid);'), rust('assert_eq!(a, b);'),
+    { file: 'src/shortcut.rs', text: 'assert_ne!(a, b);' },
+    { file: 'desktop/tests/PinTest.swift', text: 'precondition(valid)' }];
+  const loss = scan({ added: [], removed: assertions });
+  const ok = r.hard.length === 1 && r.floor.length === 1 && floorOk('x [floor-ok: vendored]') && !floorOk('x [floor-ok: ]')
+    && scan({ added: skipped, removed: [] }).floor.length === skipped.length
+    && scan({ added: [rust('items.iter().skip(1)')], removed: [] }).floor.length === 0
+    && scan({ added: [{ file: 'tests/a.js', text: 'it.skip("slow")' }], removed: [] }).floor.length === 1
+    && loss.floor.length === 1 && loss.floor[0].includes('4 net')
+    && scan({ added: assertions, removed: assertions }).floor.length === 0;
   console.log(ok ? `commit-gate ${VERSION}: self-test passed` : 'commit-gate: SELF-TEST FAILED');
   process.exit(ok ? 0 : 1);
 }

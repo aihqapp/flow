@@ -285,10 +285,13 @@ which may appear in shell history or process listings.
 
 Run `scripts/setup-git` once in a new clone with Node.js installed. It sets
 fast-forward-only pulls, stale remote ref pruning and simple pushes with
-upstream tracking. It also installs the [aih-extensions commit gate](.githooks/commit-gate.mjs)
+upstream tracking. Git can reuse conflict resolutions and leaves them
+unstaged for review. The script also installs the [aih-extensions commit gate](.githooks/commit-gate.mjs)
 in the local Git hooks directory. For an existing hook manager, call
 `node .githooks/commit-gate.mjs "$1"` in its commit-msg hook and propagate
-failures. Fix flagged changes. The gate supports `[floor-ok: reason]` for
+failures. The project copy adds Rust and Swift checks to the upstream
+hook. Keep the native cases when updating it. Fix flagged changes.
+The gate supports `[floor-ok: reason]` for
 deliberate test or checker changes and `.floorignore` for path exclusions.
 Keep any exception visible for review.
 

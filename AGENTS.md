@@ -12,7 +12,10 @@ Use [GitHub Issues](https://github.com/aihqapp/flow/issues) for tracked work.
   in Flow files or patches applied to staging. Check a clean export,
   including the ignored upstream fixture audio.
 - Keep Hex-specific transport and schema details in `src/hex.rs` and
-  `src/hex/`. Avoid changes to a developer's installed Hex app or profile.
+  `src/hex/`. During adoption also check the current CLI boundary in
+  `desktop/SettingsStore.swift` and `desktop/MacSetup.swift` until that
+  adapter is consolidated. Keep CLI calls out of views. Avoid changes to a
+  developer's installed Hex app or profile.
 - Run the checks in [README.md](README.md#development). Live tests are
   opt-in. They can use a real provider and quota. Use disposable fixtures.
 - Never commit credentials, personal audio, provider traces, local paths or
