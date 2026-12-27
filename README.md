@@ -18,8 +18,8 @@ distinguishes the implemented commands from planned features.
 
 Open **Flow Voice.app** on macOS 15 or later. Choose a model and grant
 microphone and dictation permissions during setup. Open **Ask** or
-**Computer Use** from the sidebar or menu bar. Both share a workspace
-window in this app. Use **Dictation & settings** to return. No separate
+**Computer Use** from the sidebar or menu bar. Each opens in the main
+window. Use the same sidebar to switch back to **General** or **Meetings**. No separate
 Hex app, CLI or original Flow installation is required. If another dictation
 app uses the same shortcut, quit it or choose a different shortcut.
 
@@ -29,11 +29,71 @@ Edit the transcript and click **Send to Codex**. Each send authorizes
 Codex to read the selected project's files and instructions. Ask another
 question to continue the thread. Select the pencil icon for a new one.
 
-Reopen a sidebar conversation to read every completed Flow question and
+Open **Conversations** and select a saved thread to read every completed Flow question and
 answer in its local Codex session. Use **First** and **Latest** to jump.
 Refresh reloads links and the active thread. If the original session is
 missing, changed or unsupported, Flow blocks sending to that conversation
 until it can verify the history. One-off questions have no saved link.
+
+### Dictation and writing
+
+- **Pin** puts dictation into a specific editable field on macOS. Place
+  the cursor in a supported field, hold the dictation shortcut and hover
+  over the Liquid Glass recording bar. Press the pin beside Lock. Green
+  means the current and following dictations go there. Press again to
+  unpin. The menu bar also works with a hidden, classic or notch indicator. A field must allow selected-text insertion
+  through Accessibility and have an empty selection. On refusal, recover the
+  words with **Paste last**. A pin lasts until unpinned or the app quits.
+- **Writing styles** offers the four built-in [Hex](https://github.com/anomalyco/hex)
+  formats. Choose a fallback under **Global**. Turn on the Modes editor,
+  add a mode, choose an app and pick its **Dictation style**. Select **Use
+  global** to remove the override. Turning the global Lab off suspends
+  all style overrides. Open **Output** to inspect active processing.
+- **Transforms** previews a one-time change. Highlight text in a supported
+  editable field and choose **Transform selection** in the menu bar. You
+  can also paste or dictate text directly. Choose Lowercase, No final
+  period, Bullets or Jira draft. Copy the result or use **Replace selection**
+  for the original selection within two minutes. Leaving the pane removes
+  the replacement option. **Cancel** discards the draft. Jira draft treats the first line as a summary and the next as a
+  description. It makes no network request and creates no issue.
+  **Custom prompt** lets you write instructions, name them and choose
+  **Save prompt**. **Jira preset** is an editable starting point.
+  **Preview with Codex** sends the text and instructions to the signed-in
+  Codex CLI in an isolated request. Review the result before replacing
+  anything. Editing either input invalidates that preview.
+- **Scratchpad** holds up to five local drafts. Type or dictate, switch
+  tabs, copy or open a draft in Transforms. Changes save after two seconds
+  and on leaving the pane. Closing a nonempty draft asks before deletion.
+- **History** uses Hex’s retention controls and playback. **Playback setup**
+  opens **Keep recordings** in Labs. New profiles start with **Keep
+  recordings** and **History actions** on. Existing choices and later
+  opt-outs are preserved. Only entries saved with audio have **Play**.
+  **Open in Transforms** leaves the original entry intact.
+
+### Sync settings with Google
+
+Open **General → Settings sync with Google → Sign in with Google**. Sign in
+on the first Mac and wait for a successful sync. Use the same Google
+account and desktop OAuth project on the other Mac. A build without a
+configured client shows **Choose desktop client**. Select a Desktop OAuth
+client JSON from a project with Drive API access. Never commit this file.
+
+After sign-in, **Finish setting up this Mac** checks Microphone, Accessibility
+and the speech model. Use the buttons to review local Labs, screen access,
+Ask, Computer Use and Meetings. Reopen the Google sheet or choose
+**Check again** to refresh. Opening a Lab leaves its switch unchanged.
+
+Flow checks for local edits every few seconds and for remote changes about
+once a minute while running. **Sync now** checks immediately. The sheet
+can stay closed. A first sign-in uses the account's saved values for
+matching preferences and uploads other portable entries from this Mac.
+Later concurrent edits to the same item require a choice in the sheet.
+
+The [portable settings schema](desktop/SettingsSync.swift) includes
+writing styles, app modes and their vocabulary, saved Transform prompts,
+supported shortcuts, interface choices and eligible Labs. Review recording,
+OCR, microphone and capture choices on each Mac. See the
+[sync guide](docs/settings-sync.md) for scope, conflict handling and tests.
 
 ### Computer Use
 
@@ -56,7 +116,7 @@ window capture feature also needs Screen Recording access.
 
 **Listen continuously** turns speech into editable drafts and follow-ups.
 Say “pause listening” or use **Stop mic**. Saying “approve” never approves
-an action. **Task history** lets you opt into local storage, search and
+an action. **Task tools → Task history** lets you opt into local storage, search and
 reuse a goal as a draft. Saving undo values across restarts is a separate
 opt-in. See [limits and retention](docs/computer-use.md).
 
@@ -89,13 +149,20 @@ remaining steps. Press ⇧⌘R to dictate a new draft.
 
 Install stable Rust, Git, CMake, Python 3 and recent Xcode or Apple Command
 Line Tools. Run `desktop/build.sh`. The first build fetches the locked Rust
-and native dependencies. The app is ad hoc signed. Full Xcode enables
+and native dependencies. Full Xcode enables
 Apple Intelligence on supported systems. The Command Line Tools build
 uses the existing unavailable-framework fallback.
 
-Open `target/Flow Voice.app` or copy it into Applications. The build checks
-the source pin and signature, then exercises the embedded desktop with
-a disposable profile. See [what to test](docs/compatibility.md).
+The first build creates a private development signing identity on this Mac.
+Later builds reuse it for the app and its helpers. Keep the
+[local signing folder](docs/compatibility.md#local-updates-and-macos-permissions)
+across rebuilds. Moving from an ad hoc build can require one more grant
+of Microphone and Accessibility.
+
+The build checks the source pin and signature and tests the embedded
+desktop with a disposable profile. To update, quit Flow Voice and replace
+the existing copy with `target/Flow Voice.app` in the same location.
+Open that copy and [check permissions](docs/compatibility.md#local-updates-and-macos-permissions).
 
 ## Optional CLI
 
@@ -216,6 +283,19 @@ which may appear in shell history or process listings.
 
 ## Development
 
+Run `scripts/setup-git` once in a new clone with Node.js installed. It sets
+fast-forward-only pulls, stale remote ref pruning and simple pushes with
+upstream tracking. It also installs the [aih-extensions commit gate](.githooks/commit-gate.mjs)
+in the local Git hooks directory. For an existing hook manager, call
+`node .githooks/commit-gate.mjs "$1"` in its commit-msg hook and propagate
+failures. Fix flagged changes. The gate supports `[floor-ok: reason]` for
+deliberate test or checker changes and `.floorignore` for path exclusions.
+Keep any exception visible for review.
+
+See [local code navigation](docs/agents/code-intelligence.md) for small
+symbol and caller queries, and [release readiness](docs/release.md) for
+the checks that run on each platform.
+
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
@@ -223,6 +303,7 @@ cargo test --locked
 # On macOS
 desktop/test.sh
 desktop/build.sh
+desktop/tests/rebuild.sh
 ```
 
 The default suite uses fixtures and a loopback test server. For real

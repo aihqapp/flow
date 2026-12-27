@@ -21,3 +21,26 @@ Use [GitHub Issues](https://github.com/aihqapp/flow/issues) for tracked work.
   pushing or choosing a merge method. Use a pull request for every change to
   `main`. If rules cannot be verified, pause before proceeding. Obtain
   explicit approval for any specific rule bypass.
+
+## Agent skills
+
+- Split independent files across parallel agents. Assign each file one owner,
+  preserve other edits and have the coordinating agent run the integrated checks.
+- Use the installed Matt Pocock skills and aih-extensions. Start discovery with
+  [the local graph](docs/agents/code-intelligence.md) and confirm matching
+  lines and tests. Limit searches to the relevant directories.
+- Review the merge-base diff and new files against the originating requirements
+  with `code-review`. Use `pr` for the pull request and the
+  [release guide](docs/release.md) for platform evidence.
+
+### Issue tracker
+
+Use [GitHub Issues for aihqapp/flow](docs/agents/issue-tracker.md).
+
+### Triage labels
+
+Use [the five default roles](docs/agents/triage-labels.md).
+
+### Domain docs
+
+Use [one product vocabulary](docs/agents/domain.md) and the existing roadmap.

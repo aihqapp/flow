@@ -1,0 +1,30 @@
+# Flow owns integration patches. Search the pinned Hex source separately.
+/upstream/hex/
+/target/
+.code-review-graph/
+.git/
+.scratch/
+node_modules/
+.venv/
+__pycache__/
+
+# Local credentials, test profiles and media
+.env*
+*/.env*
+*google-desktop.json
+*client_secret*.json
+*sync-account.json
+*before-sync-*.json
+*transform-prompts.json
+*history.json
+*scratchpad.json
+secrets/
+*.key
+*.pem
+*.p12
+*.pfx
+*.keychain-db
+*.log
+*.wav
+*.mp3
+*.m4a
