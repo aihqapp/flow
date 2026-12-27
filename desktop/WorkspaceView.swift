@@ -28,6 +28,11 @@ struct WorkspaceView: View {
         .frame(minWidth: 834, minHeight: 590)
         .foregroundStyle(Color.ink).tint(Color.violet).ignoresSafeArea()
         .sheet(isPresented: $model.showController) { ControllerSheet(model: model) }
+        .sheet(isPresented: $model.showWatches) { WatchSheet(model: model) }
+        .onChange(of: model.matchedCount) {
+            NSApp.dockTile.badgeLabel = model.matchedCount == 0 ? nil : String(model.matchedCount)
+        }
+        .sheet(isPresented: $model.showControls) { ControlSheet(model: model) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if model.idle {
                 model.checkHex()
@@ -44,7 +49,7 @@ struct WorkspaceView: View {
                     Text(model.project.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "No project selected")
                         .help(model.project?.path ?? "Choose a Git checkout")
                 } else {
-                    Text(verbatim: model.computerMode == .tasks ? "Across apps  ·  Original Flow" : model.target.map { "\($0.name)  ·  PID \($0.id)" } ?? "No app selected")
+                    Text(verbatim: model.target.map { "\($0.name)  ·  PID \($0.id)" } ?? "No app selected")
                 }
             }.lineLimit(1).truncationMode(.middle).font(.system(size: 12)).foregroundStyle(Color.muted)
             Spacer(minLength: 10)
@@ -59,13 +64,7 @@ struct WorkspaceView: View {
                 Picker("Control mode", selection: Binding(get: { model.computerMode }, set: model.selectComputerMode)) {
                     ForEach(ComputerMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.labelsHidden().pickerStyle(.segmented).fixedSize().disabled(!model.idle || model.connecting)
-                if model.computerMode == .tasks {
-                    Button(action: chooseEngine) { Image(systemName: "folder") }
-                        .buttonStyle(ActionStyle()).disabled(!model.idle).help("Select original Flow checkout")
-                        .accessibilityLabel("Select original Flow checkout")
-                } else {
-                    controllerButton
-                }
+                controllerButton
             }
         }.padding(.horizontal, 28).padding(.top, 18).frame(height: 86)
     }
@@ -75,17 +74,6 @@ struct WorkspaceView: View {
             Label(model.controller == nil ? "Controller" : "Connected",
                   systemImage: model.controller == nil ? "gearshape" : "checkmark.shield")
         }.buttonStyle(ActionStyle()).disabled(!model.idle || model.connecting)
-    }
-
-    private func chooseEngine() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.message = "Choose the original Flow checkout you trust, including its .venv. Flow will run its code when you start a task."
-        panel.prompt = "Select Flow"
-        panel.directoryURL = model.engineSuggestion
-        if panel.runModal() == .OK, let folder = panel.url { model.selectEngine(folder) }
     }
 
     private func chooseProject() {
@@ -130,32 +118,20 @@ struct WorkspaceView: View {
     }
 
     @ViewBuilder private var computerContent: some View {
-        if model.computerMode == .tasks {
-            if let task = model.task {
-                TaskView(task: task, dismiss: model.dismissTask)
-            } else if let engine = model.engine {
-                Intro(title: "What should Flow do?",
-                      caption: "Describe the full task. Flow can plan, act across apps and ask you for input.") {
-                    Label((engine.root.path as NSString).abbreviatingWithTildeInPath, systemImage: "folder")
-                        .lineLimit(1).truncationMode(.middle).foregroundStyle(Color.muted)
-                }
-            } else {
-                Intro(title: "Work across apps",
-                      caption: "Use your original Flow checkout and its Computer Use models and controllers. Choose a folder whose code you trust.") {
-                    Button(action: chooseEngine) {
-                        Label("Choose original Flow", systemImage: "folder")
-                    }.buttonStyle(ActionStyle(main: true))
-                }
-            }
+        if let task = model.task {
+            TaskView(task: task, dismiss: model.dismissTask)
         } else if model.phase == .reviewing || model.phase == .paused {
             SequenceView(model: model, id: model.reviewID).id(model.reviewID)
         } else if model.controller == nil {
-            Intro(title: "Control a Mac app by voice",
-                  caption: "Connect your Flow controller to press a sequence of named buttons. Review the target before each press.") {
+            Intro(title: model.connecting ? "Checking access…" : "Allow Accessibility access",
+                  caption: "Flow Voice uses its built-in controller to read and operate the window you choose.") {
                 Button { model.showController = true } label: {
-                    Label(model.connecting ? "Connecting…" : "Connect controller", systemImage: "link")
-                }.buttonStyle(ActionStyle(main: true)).disabled(model.connecting)
-            }
+                    Label("Permissions", systemImage: "lock.shield")
+                }.buttonStyle(ActionStyle())
+                Button("Check again", action: model.connect).buttonStyle(ActionStyle(main: true))
+            }.disabled(model.connecting)
+        } else if model.computerMode == .tasks && model.target != nil {
+            TaskSetup(model: model).disabled(!model.idle)
         } else {
             Intro(title: model.target == nil ? "Choose a target" : (model.result.isEmpty ? "Which buttons should I press?" : "Sequence ended"),
                   caption: computerCaption) {
@@ -169,7 +145,7 @@ struct WorkspaceView: View {
 
     private var computerCaption: String {
         guard let target = model.target else {
-            return "Try a harmless button in Flow Practice, or select a running app with one visible window."
+            return "Try a command in Flow Practice, or choose a running app with one visible window."
         }
         if !model.result.isEmpty {
             return model.result + (target.isPractice ? " Check the counter in Flow Practice." : " Check the target app for the result.")
@@ -199,34 +175,138 @@ private struct TargetMenu: View {
     }
 }
 
+private struct TaskSetup: View {
+    @ObservedObject var model: VoiceModel
+
+    private let examples = ["Click Blue, then click Green", "Set Note to hello", "Type hello", "Press Command+Z", "Scroll down",
+                            "Wait for Blue", "Watch for Blue then click Green", "Read window", "Undo"]
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Spacer(minLength: 0)
+            Text("What should Flow do?").font(.system(size: 27, weight: .semibold, design: .rounded))
+            HStack(spacing: 12) {
+                TargetMenu(model: model, targets: model.targets)
+                if model.target?.isPractice != true {
+                    Button("Open practice window", action: model.practice).buttonStyle(ActionStyle())
+                }
+                Button(action: model.listControls) {
+                    Label("Show controls", systemImage: "list.number")
+                }.buttonStyle(ActionStyle())
+            }
+            HStack(spacing: 14) {
+                Menu("Examples") {
+                    ForEach(examples, id: \.self) { command in
+                        Button(command) { model.draft = command }
+                    }
+                }.fixedSize().disabled(!model.text.isEmpty)
+                Button { model.showWatches = true } label: {
+                    Label("Watch", systemImage: "bell")
+                }.buttonStyle(ActionStyle()).help("Watch this window in the background")
+                Button { model.showPlanner = true } label: {
+                    Label("Planner · " + model.options.planner.rawValue, systemImage: "slider.horizontal.3")
+                }.buttonStyle(ActionStyle()).help("Planner and permissions")
+                    .popover(isPresented: $model.showPlanner) { PlannerSettings(options: $model.options) }
+            }
+            HStack {
+                Label(model.options.allowSwitch ? "App switching on approval" : "One window",
+                      systemImage: model.options.allowSwitch ? "macwindow.on.rectangle" : "lock")
+                Text("·")
+                Text(model.options.capturesWindow ? "Screenshots on" : "Screenshots off")
+            }.font(.system(size: 13)).foregroundStyle(Color.muted)
+            Spacer(minLength: 0)
+        }.frame(maxWidth: .infinity)
+    }
+}
+
+private struct PlannerSettings: View {
+    @Binding var options: TaskOptions
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Planner and permissions").font(.headline)
+            Picker("Planner", selection: $options.planner) {
+                ForEach(TaskOptions.Planner.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+                .onChange(of: options.planner) { options.vision = false }
+            if options.planner == .offline {
+                Text("Use commands such as “Click Blue” or “Scroll down” without sharing window content with a model.")
+            } else {
+                if options.planner == .local {
+                    TextField("Port and model, e.g. 1234/my-model", text: $options.localModel)
+                        .textFieldStyle(.roundedBorder)
+                }
+                Text("This model can receive the task, replies and window content. Only choose a provider you trust.")
+                Toggle("Include window screenshots", isOn: $options.vision)
+            }
+            Divider()
+            Toggle("Allow switching apps after approval", isOn: $options.allowSwitch)
+            Text("Use “Focus” followed by the running app’s name to request a switch.")
+                .foregroundStyle(Color.muted)
+            HStack { Spacer(); Button("Done") { dismiss() }.buttonStyle(ActionStyle(main: true)) }
+        }.frame(width: 340).fixedSize(horizontal: false, vertical: true).padding(20)
+    }
+}
+
+private struct ControlSheet: View {
+    @ObservedObject var model: VoiceModel
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var badges = ControlBadges()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Controls in " + (model.target?.name ?? "this window")).font(.title2.weight(.semibold))
+            Text("Choose a control to add a click to your draft. Check the name again before approving.")
+                .foregroundStyle(Color.muted)
+            List(model.controls, id: \.ref) { control in
+                Button { model.draftControl(control) } label: {
+                    HStack {
+                        Text(verbatim: control.ref).monospaced().foregroundStyle(Color.violet)
+                        Text(verbatim: control.name).lineLimit(2)
+                        Spacer()
+                        Text(verbatim: control.role).foregroundStyle(Color.muted)
+                    }.padding(.vertical, 6).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+            HStack { Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction) }
+        }.padding(24).frame(width: 490, height: 420)
+            .task {
+                guard let target = model.target, model.targets.isCurrent(target) else { return }
+                badges.show(model.controls)
+                defer { badges.hide() }
+                for _ in 0..<48 {
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                    guard model.showControls, model.target == target, model.targets.isCurrent(target) else {
+                        dismiss()
+                        return
+                    }
+                }
+            }
+            .onDisappear { badges.hide() }
+    }
+}
+
 private struct ControllerSheet: View {
     @ObservedObject var model: VoiceModel
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Connect a trusted controller").font(.title2.weight(.semibold))
-            Text("Flow will run this program with your Mac permissions. Only choose a copy of flow-noca-ctrl that you trust. It needs Accessibility access.")
-                .foregroundStyle(Color.muted).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
-            Text(model.choice?.path ?? "No controller found. Choose your installed executable.")
-                .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14).background(Color.rail, in: RoundedRectangle(cornerRadius: 10))
+            Text("Computer Use permissions").font(.title2.weight(.semibold))
+            Text("Enable Flow Voice in System Settings under Privacy & Security → Accessibility. If prompted, allow its bundled flow-control helper. Then check again.")
+            Link("Open Accessibility settings", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+            Text("Screen Recording is only needed to include window screenshots in model requests.")
+            Link("Open Screen Recording settings", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
             HStack {
-                Button("Browse…") {
-                    let panel = NSOpenPanel()
-                    panel.treatsFilePackagesAsDirectories = true
-                    panel.directoryURL = model.choice?.deletingLastPathComponent()
-                    if panel.runModal() == .OK { model.choice = panel.url }
-                }
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Connect") {
-                    if let chosen = model.choice { dismiss(); model.connect(chosen) }
-                }.buttonStyle(ActionStyle(main: true)).disabled(model.choice == nil)
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Check again") {
+                    dismiss()
+                    model.connect()
+                }.buttonStyle(ActionStyle(main: true))
             }.buttonStyle(ActionStyle())
-        }.onAppear { if let url = model.controller { model.choice = url } }
-        .padding(24).frame(width: 460).background(Color.paper)
+        }.lineSpacing(3).padding(24).frame(width: 460).background(Color.paper)
     }
 }
 

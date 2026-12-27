@@ -32,11 +32,11 @@ fn ready(target: &mut Child, state: &Path) -> u32 {
 }
 
 #[test]
-#[ignore = "requires FLOW_TEST_CONTROLLER, Accessibility, Swift and stock Hex with an English model"]
+#[ignore = "requires Accessibility, Swift and stock Hex with an English model"]
 fn stock_hex_to_native_button() {
-    let controller = PathBuf::from(env::var_os("FLOW_TEST_CONTROLLER").expect(
-        "set FLOW_TEST_CONTROLLER to the absolute path of the trusted flow-noca-ctrl binary",
-    ));
+    let controller = env::var_os("FLOW_TEST_CONTROLLER")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_flow-control")));
     assert!(controller.is_absolute() && controller.is_file());
     let dir = tempfile::tempdir().unwrap();
     let audio = dir.path().join("speech.aiff");

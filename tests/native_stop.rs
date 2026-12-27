@@ -62,7 +62,7 @@ fn until<T>(mut poll: impl FnMut() -> Option<T>) -> T {
 fn interrupt(last_request: usize, signal: i32) {
     let dir = tempfile::tempdir().unwrap();
     let file = |name: &str| dir.path().join(name);
-    let helper = file("flow-noca-ctrl");
+    let helper = file("flow-control");
     fs::write(&helper, HELPER).unwrap();
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
     if last_request > 4 {

@@ -8,7 +8,7 @@ Ask questions in a specific Git checkout or supervise a multi-step task. Hex sta
 |---|---|
 | **Dictation** | Keep using Hex's shortcuts, models, settings, Labs and Meetings. Flow requests a separate transcript only when invoked. |
 | **Ask** | Ask Codex in a trusted checkout. Reopen the full saved conversation by name. The selected subdirectory, instructions, skills and uncommitted files are available to the agent. |
-| **Computer Use** | Use the original Flow planner across apps or review a sequence of named buttons in one window. The CLI keeps its one-press and simulation modes. |
+| **Computer Use** | Use the bundled Rust runtime offline, with Codex, or with a local model. Review each step in the selected window. The CLI keeps its one-press and simulation modes. |
 
 This is an early integration trial. The [project map](docs/roadmap.md)
 distinguishes the implemented commands from planned features.
@@ -31,50 +31,49 @@ Refresh reloads links and the active thread. If the original session is
 missing, changed or unsupported, Flow blocks sending to that conversation
 until it can verify the history. One-off questions have no saved link.
 
-**Computer Use → Flow Tasks** runs your original Flow installation's
-planner. Select **Choose original Flow** and choose a trusted checkout
-with its own `.venv/bin/python`, installed Computer Use components and
-an enabled profile. This checkout and its dependencies run as you.
-They are separate from the project you select for Ask. The public build
-does not ship a copy of that engine.
+### Computer Use
 
-1. Finish any active task in the original app. Record or type the whole
-   goal, review it, and choose **Trust & start task**.
-2. Follow progress, answer questions and approve or skip proposed batches
-   by hand. Skipping a batch lets the planner continue.
-3. Use **Replan** while running or **Pause** to give new instructions
-   before resuming. **Stop task** ends the run. Check the result in the app.
+Flow Voice includes its Rust task runner and controller. No separate Flow
+installation, checkout, Python environment, or model is needed for offline
+commands. Grant macOS Accessibility access when requested. The optional
+window capture feature also needs Screen Recording access.
 
-Tasks can read screen content, send it to the configured model and act
-across apps. Some actions can run as soon as you start. A batch can
-include several actions. Use a disposable workspace for testing. The
-original app still handles model settings, persistent watchers, numbered
-overlays and window locks. A new task starts a fresh engine session.
+1. Choose **Computer Use → Flow Tasks → Open practice window**.
+2. Record “Click Blue, then click Green” or type it. Review the draft,
+   window and sharing settings. Start the task, then approve each step.
+3. Verify that Practice shows two presses in order. Try **Set Note to hello**.
+   **Show controls** lists named controls and briefly numbers them on screen.
+4. Pause to change the remaining steps. Replan during execution, reply to a
+   clarification by voice or text, or skip a step. Skipping a destination
+   stops its dependent steps. Stop ends a task and
+   cannot reverse an action already sent. Undo requests the app's Undo shortcut.
 
-**Computer Use → Buttons** needs a trusted `flow-noca-ctrl` executable
-with macOS Accessibility permission. Click **Connect controller** and
-check the path before connecting.
+**Planner** starts in Offline mode. Use Click, Press, Type, Set, Scroll,
+Wait for, Read window and Focus. Separate actions with “then”. Use
+“Click at 40 80” for window-relative coordinates. Background watches check
+for a phrase or a change locally while the app is running. Watches only
+notify. Each selected app needs a single visible standard window.
 
-1. Open Flow Practice and leave it visible.
-2. Click **Record**, say “Click Blue, then click Green,” and finish.
-3. Select **Review steps**. Check the app, window and button before each
-   **Approve once**. Expect two presses in that order.
-4. Try **Pause & edit** to replace the remaining steps or resume unchanged.
-   Stop discards pending steps. Try up to 12 presses, including repeats
-   like “Press Blue twice.” Use **Choose app** for another single-window
-   target with uniquely named buttons.
+Choose **Codex CLI** for open-ended goals or **Local model** with a
+`port/model` such as `1234/my-model`. The local endpoint must support
+OpenAI-compatible chat completions with JSON schema output at 127.0.0.1.
+Model planning shares the goal, replies, action history and content of the
+chosen window. Screenshots and app switching are separate opt-ins.
+Enabling app switching also shares available app names with a selected
+model. Offline commands can then open an installed app, a standard folder
+or an HTTP(S) URL after approval. Check each proposed action before
+approving, especially when an app displays third-party instructions.
 
-Use ⇧⌘R to record a new draft. Escape cancels a pending operation.
-Stopping cannot undo an action. Flow Voice remembers the last project and
-the suggested original Flow folder in macOS preferences. Choosing a
-folder alone never starts a task.
+**Buttons** is a shorter workflow for up to 12 named presses in the same
+window. Try “Press Blue twice”, then use **Pause & edit** to replace the
+remaining steps. Press ⇧⌘R to dictate a new draft.
 
 ## Build the Mac app
 
 With stable Rust, Git and the Swift command-line tools installed, run
 `desktop/build.sh`. Open `target/Flow Voice.app` or copy it into your
-Applications folder. This is an ad hoc signed local build. Hex, Codex
-and the external controller are supplied separately. The bundled Rust
+Applications folder. This is an ad hoc signed local build. Install stock Hex separately
+for voice input and Codex separately for Ask or Codex planning. The bundled Rust
 process looks for tools on the absolute PATH entries and in the usual
 Homebrew locations.
 
@@ -129,13 +128,13 @@ Say “Click the blue button.” Press Enter, check the target and type
 `approve` followed by the fresh code. The simulated click count should be
 one. The simulation only understands this command.
 
-**An actual press requires a trusted external `flow-noca-ctrl` executable**
-with macOS Accessibility permission. This repo does not distribute it.
-Try the [disposable window test](docs/compatibility.md#live-checks) first.
-Set `CONTROLLER` to the helper's absolute path and `TARGET_PID` to the
-process ID of a test app with one standard window and a harmless Blue button.
+An actual press uses the bundled controller with macOS Accessibility
+permission. Try the [disposable window test](docs/compatibility.md#live-checks)
+first. Set `TARGET_PID` to the process ID of a test app with one standard
+window and a harmless Blue button.
 
 ```sh
+CONTROLLER="$PWD/target/debug/flow-control"
 ./target/debug/flow doctor --controller "$CONTROLLER"
 ./target/debug/flow computer --controller "$CONTROLLER" --pid "$TARGET_PID" --text "Press Blue"
 ```
@@ -180,7 +179,12 @@ which may appear in shell history or process listings.
   outside your repo (mode `0700`). The resolved CLI path and Codex home
   are checked on resume. Use separate Codex homes for separate accounts.
   A sign-in change within the same home is undetectable to Flow.
-- In Buttons mode the native helper runs with your permissions. Flow reads window metadata
+- Flow Tasks checks for protected windows and fields before sharing the
+  selected window. Sensitive data can still be present, especially in images.
+  Use Offline for private tasks. Between approval and dispatch, Flow checks
+  aggregate hardware event counts for manual intervention. It does not
+  record keys. See [runtime coverage](docs/computer-use.md).
+- In Buttons mode the bundled controller runs with your permissions. Flow reads window metadata
   and an Accessibility outline for targeting. This path requests no
   screenshots and sends no window contents to Ask.
 - Flow shows transcripts and answers in the terminal. Temporary Ask files

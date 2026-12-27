@@ -1,6 +1,11 @@
 //! Private JSONL interface to the native app. Each process serves one operation.
 //! Recording and review keep their session until completion or cancellation.
-use crate::{ask::Workspace, computer::native, hex::Hex, input, interrupted};
+use crate::{
+    ask::Workspace,
+    computer::{native, runtime},
+    hex::Hex,
+    input, interrupted,
+};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -48,6 +53,26 @@ enum Request {
         text: String,
         trust: bool,
     },
+    Start {
+        pid: u32,
+        text: String,
+        provider: String,
+        vision: bool,
+        allow_switch: bool,
+        controller: PathBuf,
+        identity: String,
+    },
+    Watch {
+        pid: u32,
+        text: String,
+        controller: PathBuf,
+        identity: String,
+    },
+    Controls {
+        pid: u32,
+        controller: PathBuf,
+        identity: String,
+    },
     Record,
     Finish,
     Controller {
@@ -93,7 +118,7 @@ fn read() -> Result<Request> {
     parse(input::next_line(MAX_LINE, || Ok(()))?)
 }
 
-fn send(event: Value) -> Result<()> {
+pub(crate) fn send(event: Value) -> Result<()> {
     let mut writer = io::stdout().lock();
     writeln!(writer, "{event}")?;
     writer.flush()?;
@@ -261,6 +286,44 @@ fn handle(request: Request) -> Result<Value> {
             native::check(&resolved)?;
             controller_identity(&controller, Some(&identity))?;
             Ok(json!({"event":"ready","identity":identity}))
+        }
+        Request::Start {
+            pid,
+            text,
+            provider,
+            vision,
+            allow_switch,
+            controller,
+            identity,
+        } => {
+            let (path, _) = controller_identity(&controller, Some(&identity))?;
+            runtime::run(
+                &path,
+                pid,
+                words(&text)?,
+                runtime::Options {
+                    provider,
+                    vision,
+                    allow_switch,
+                },
+            )
+        }
+        Request::Watch {
+            pid,
+            text,
+            controller,
+            identity,
+        } => {
+            let (path, _) = controller_identity(&controller, Some(&identity))?;
+            runtime::watch(&path, pid, words(&text)?)
+        }
+        Request::Controls {
+            pid,
+            controller,
+            identity,
+        } => {
+            let (path, _) = controller_identity(&controller, Some(&identity))?;
+            runtime::controls(&path, pid)
         }
         Request::Computer {
             controller,

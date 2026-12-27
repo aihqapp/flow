@@ -45,15 +45,17 @@ both complete question/answer pairs, including a follow-up after deleting
 the source file. Only linked local exec rollouts are supported. Archives,
 unrelated sessions, traces and incomplete turns are excluded.
 
-Flow Tasks ran the original manager and direct vision runner with a
-disposable profile, fixed planner replies and a synthetic image. The
-SwiftUI model received stock Hex file transcription through a capture
-fixture. Each approval let the original native controller press a real
-button. The fixture restricted Accessibility calls to the test process
-and rejected coordinate fallback. A separate read confirmed two presses
-in order. Denial, cancellation, pause and replan used simulated actions.
-Live model planning over a personal desktop, physical microphone input
-and permission prompts on another Mac remain untested.
+The standalone runtime replaced the earlier interpreter adapter. The
+Swift model drove Practice using the signed Rust executables. The
+offline run cancelled without dispatch, pressed Blue, paused, replaced
+the pending Reset with Green and a Note field edit, and rejected an
+expired prompt. An independent second window confirmed focus, shortcut,
+text input, pointer movement, single, double and right clicks, drag and
+scroll events. A temporary application reported its own PID to verify
+Launch Services opened the reviewed bundle. A separate live Codex run used synthetic speech
+transcribed by stock Hex 3.9.1. The planner proposed two presses which
+were independently checked through Accessibility. See [runtime
+coverage](computer-use.md) for tested paths and limitations.
 
 On the desktop a selected conversation has to retain the same Codex
 thread ID. Refresh the sidebar after forgetting or replacing a link
@@ -122,10 +124,10 @@ signed-in Codex profile for the named test because it creates a real session.
 cargo test --locked
 cargo run --locked -- doctor --json
 cargo test --locked --test stock -- --ignored --test-threads=1 --nocapture
+cargo test --locked --bin flow live_codex_synthetic_step -- --ignored
 ```
 
-For the native test, set `CONTROLLER` to an absolute path to a trusted
-`flow-noca-ctrl` executable with Accessibility access. The test needs
+The native test uses the Rust controller built by Cargo. The test needs
 Swift and an unlocked graphical desktop. A locked Mac can return an
 empty Accessibility outline even if the helper passes `doctor`. Flow
 stops before dispatch if this happens. The test creates a temporary AppKit
@@ -133,8 +135,14 @@ window and only approves an action on that fixture. It checks the click count on
 Both live test suites synthesize audio to files. They do not use a microphone.
 
 ```sh
-cargo run --locked -- doctor --controller "$CONTROLLER"
-FLOW_TEST_CONTROLLER="$CONTROLLER" cargo test --locked --test native -- --ignored --nocapture
+cargo build --locked
+cargo run --locked -- doctor --controller "$PWD/target/debug/flow-control"
+cargo test --locked --test native -- --ignored --nocapture
+cargo test --locked --bin flow-control -- --ignored --test-threads=1
+cargo test --locked --bin flow live_open_verifies_the_owned_bundle_and_pid -- --ignored
+desktop/build.sh
+desktop/tests/live-tasks.sh
+FLOW_TEST_CODEX=1 desktop/tests/live-tasks.sh
 ```
 
 ## Where to make changes
@@ -148,13 +156,10 @@ FLOW_TEST_CONTROLLER="$CONTROLLER" cargo test --locked --test native -- --ignore
   own the private JSONL transport. [VoiceModel](../desktop/VoiceModel.swift)
   owns the UI transitions. Keep Codex invocation, Buttons targeting and
   Hex requests in Rust.
-- [Flow Tasks](../desktop/FlowTask.swift) uses the same Swift bridge to
-  launch a trusted external interpreter. The [one-task adapter](../desktop/runtime/FlowRuntime.py)
-  is the integration boundary for the original planner, its models and
-  desktop controls. The adapter depends on the manager's task state and
-  enriches direct action previews inside its disposable process. It never
-  writes to the original source. Check this contract after engine updates
-  and fail closed if a batch cannot be described completely.
+- [Flow Tasks](../desktop/FlowTask.swift) sends reviewed goals to the
+  [Rust runtime](../src/computer/runtime.rs). Its [planners](../src/computer/planner.rs)
+  can only return proposals. The [controller](../src/bin/flow-control.rs)
+  owns macOS Accessibility, input events and selected-window capture.
 - [Ask](../src/ask.rs) and [Computer Use](../src/computer.rs) receive text.
   Neither depends on Hex's internal UI or settings.
 - [Conversation storage](../src/ask/conversations.rs) validates provider

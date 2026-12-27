@@ -25,8 +25,8 @@ starts with a stock Hex companion. There is no downstream Hex fork.
 The [compatibility record](compatibility.md) explains what was tested.
 Stock Hex supplies its own desktop UI. Flow Voice provides a separate
 macOS window for Ask and Computer Use. Both the window and optional CLI
-share the Rust speech, project and controller code. Flow Tasks also
-uses a separately installed original Flow runtime. Voice input always produces a draft
+share the Rust speech, project and controller code. The macOS bundle
+contains the entire task engine and the native Rust controller. Voice input always produces a draft
 for review. A transcript alone cannot send a question or press a button.
 
 - Ask supports one-off and named Codex conversations. Each turn requires
@@ -39,13 +39,13 @@ for review. A transcript alone cannot send a question or press a button.
   a pinned app and window, one approval per step and no automatic retry.
   Flow Practice reports count and order. Pause and replan affect pending
   steps only.
-- Desktop Flow Tasks uses a trusted external Flow checkout for the actual
-  planner, controllers, verification and recovery. Review the goal before
-  starting. Approvals may cover a group of actions. Use pause, resume,
-  replan, answer, skip and stop within a single task. Persistent watchers,
-  overlay commands, locks and cross-task undo stay in the original app.
-  This is a migration bridge. Whether to distribute or replace the
-  external runtime is open.
+- Desktop Flow Tasks uses Rust for local commands, planning, control,
+  verification, clarification, approvals and recovery. Choose offline,
+  Codex or an OpenAI-compatible loopback model. Each run starts with a
+  selected window. A switch requires opt-in and step approval.
+  Numbered controls and local background watches are available. No
+  Python manager, original Flow profile or external controller is used.
+  [Runtime coverage](computer-use.md) records boundaries and test evidence.
 - Speech uses Hex's desktop API for live capture and its CLI for files.
   Neither command consumes ordinary dictation or meeting events.
 
@@ -55,7 +55,7 @@ for review. A transcript alone cannot send a question or press a button.
 |---|---|
 | Physical voice and upgrades | Run both input paths on two stock releases. Verify opt-out, cancellation, busy devices, microphone recovery and rollback. |
 | Repo-aware Ask | Verify account changes and recovery after CLI upgrades. Surface unavailable skills explicitly. Test longer conversations and project changes. |
-| Computer Use | Define a distributable helper contract, validate live planning, post-action verification and manual takeover on a dedicated Mac. Measure continuous speech separately. |
+| Computer Use | Broaden coverage beyond a single standard window and verify takeover across more applications. Measure continuous speech separately. |
 | Writing | Check per-app style, selection, preview, undo and exactly one landing. Preserve the input on error. |
 | Annotate | Verify the reviewed crop reaches only the intended conversation. Measure idle overhead and cancellation before adding clips. |
 

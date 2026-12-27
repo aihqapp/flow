@@ -1,6 +1,16 @@
 import Darwin
 import Foundation
 
+struct WindowControl: Decodable {
+    struct Bounds: Decodable {
+        let x, y, width, height: Double
+    }
+    var bounds: Bounds? = nil
+    let ref: String
+    let name: String
+    let role: String
+}
+
 struct ProposedAction: Decodable {
     let name: String
     let details: String
@@ -14,12 +24,12 @@ struct StoredTurn: Decodable {
 struct DesktopEvent: Decodable {
     enum Kind: String, Decodable {
         case recording, transcribing, preview, paused, progress, question, approval
-        case status, list, history, answer, transcript, ready, result, cancelled, error
+        case controls, status, list, history, answer, transcript, ready, result, cancelled, error
 
         var terminal: Bool {
             switch self {
             case .recording, .transcribing, .preview, .paused, .progress, .question, .approval: return false
-            case .status, .list, .history, .answer, .transcript, .ready, .result, .cancelled, .error: return true
+            case .controls, .status, .list, .history, .answer, .transcript, .ready, .result, .cancelled, .error: return true
             }
         }
     }
@@ -38,6 +48,7 @@ struct DesktopEvent: Decodable {
     var steps: [String]?
     var index: Int?
     var paused: Bool?
+    var controls: [WindowControl]?
     var actions: [ProposedAction]?
 }
 
@@ -46,10 +57,7 @@ final class Bridge {
     private let executable: URL
     private var active: DesktopCall?
 
-    private let arguments: [String]
-
-    init(executable: URL? = nil, arguments: [String] = ["desktop"]) {
-        self.arguments = arguments
+    init(executable: URL? = nil) {
         self.executable = executable ?? Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/flow")
     }
 
@@ -61,7 +69,7 @@ final class Bridge {
             receive(message)
         }
         active = call
-        call.start(executable, arguments, request)
+        call.start(executable, request)
     }
 
     func send(_ message: [String: Any]) {
@@ -93,10 +101,10 @@ private final class DesktopCall {
         self.deliver = deliver
     }
 
-    func start(_ executable: URL, _ arguments: [String], _ request: [String: Any]) {
+    func start(_ executable: URL, _ request: [String: Any]) {
         queue.async { [self] in
             process.executableURL = executable
-            process.arguments = arguments
+            process.arguments = ["desktop"]
             process.standardInput = input
             process.standardOutput = output
             process.standardError = FileHandle.nullDevice

@@ -60,6 +60,17 @@ struct Sidebar: View {
                 }
             }.disabled(!model.idle || model.connecting || model.loading)
             Spacer(minLength: 14)
+            if !model.watches.isEmpty {
+                Button { model.showWatches = true } label: {
+                    HStack {
+                        Label("Watches", systemImage: model.matchedCount > 0 ? "bell.badge.fill" : "bell")
+                        Spacer()
+                        Text(model.matchedCount > 0 ? "\(model.matchedCount) found" : "\(model.watches.count)")
+                            .font(.caption.weight(.medium))
+                    }.foregroundStyle(Color.violet).padding(10)
+                        .background(Color.wash, in: RoundedRectangle(cornerRadius: 10))
+                }.buttonStyle(.plain).padding(.bottom, 12)
+            }
             if model.hexVersion == nil && !model.checking,
                let hex = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "anomaly.hex") {
                 Button("Open Hex") {
@@ -89,8 +100,8 @@ struct Sidebar: View {
 
     private var steps: [String] {
         model.computerMode == .tasks
-            ? ["Choose original Flow.", "Record a goal.", "Review and start.", "Pause or change course as needed."]
-            : ["Connect the controller.", "Open Flow Practice.", "Say “Click Blue, then click Green.”", "Review each press."]
+            ? ["Choose one app or open Flow Practice.", "Record a command or pick an example.", "Review the app and planner.", "Approve one step at a time. Pause to change the plan."]
+            : ["Open Flow Practice.", "Say “Click Blue, then click Green.”", "Review each press."]
     }
 
     private func row(_ title: String, icon: String, selected: Bool, compact: Bool = false,

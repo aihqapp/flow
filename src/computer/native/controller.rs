@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) struct Controller {
+pub(crate) struct Controller {
     child: Child,
     socket: UnixStream,
     sequence: u32,
@@ -48,6 +48,12 @@ impl Controller {
     pub fn request(&mut self, mut request: Value) -> Result<Value> {
         self.sequence += 1;
         request["id"] = json!(self.sequence);
+        let capture = request["cmd"] == "capture";
+        let max_bytes = if capture {
+            16 * 1024 * 1024
+        } else {
+            1024 * 1024
+        };
         let mut data = serde_json::to_vec(&request)?;
         data.push(b'\n');
         // Requests are small and fixed in size. A blocked write fails closed.
@@ -67,7 +73,7 @@ impl Controller {
             match self.socket.read(&mut buffer) {
                 Ok(0) => anyhow::bail!("Controller disconnected."),
                 Ok(n) => {
-                    ensure!(line.len() + n <= 1024 * 1024, "Controller reply too large.");
+                    ensure!(line.len() + n <= max_bytes, "Controller reply too large.");
                     line.extend_from_slice(&buffer[..n]);
                     if buffer[..n].contains(&b'\n') {
                         break;
@@ -86,18 +92,33 @@ impl Controller {
         ensure!(!crate::interrupted(), "Cancelled");
         ensure!(reply["id"] == self.sequence, "Unexpected controller reply.");
         ensure!(
+            reply["code"] != "session_unavailable",
+            "Unlock your Mac and choose a visible window."
+        );
+        ensure!(
             reply["code"] != "accessibility_denied",
             "The controller needs macOS Accessibility access."
         );
-        ensure!(reply["ok"] == true, "Controller request failed.");
+        ensure!(
+            reply["code"] != "blocked_window",
+            "Privacy Shield blocked this window. Take over manually."
+        );
+        ensure!(
+            !capture || reply["ok"] == true,
+            "Window capture unavailable. Check Screen Recording access or turn off vision."
+        );
+        ensure!(
+            reply["ok"] == true,
+            "Controller request failed. Check the target and permissions."
+        );
         Ok(reply)
     }
 }
 
 impl Drop for Controller {
     fn drop(&mut self) {
-        // This AX-only session never holds keys/buttons. The daemon's quit,
-        // EOF and signal handlers would post global release events instead.
+        // The controller never owns input across requests. Close its private
+        // process group without sending global key or mouse releases.
         crate::process::terminate_group(&mut self.child);
     }
 }

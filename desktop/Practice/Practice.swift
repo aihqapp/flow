@@ -4,10 +4,11 @@ import AppKit
 @MainActor
 final class Practice: NSObject, NSApplicationDelegate {
     private let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 320, height: 248),
+        contentRect: NSRect(x: 0, y: 0, width: 320, height: 286),
         styleMask: [.titled, .closable], backing: .buffered, defer: false)
     private let counter = NSTextField(labelWithString: "0")
     private var presses = 0
+    private let note = NSTextField()
     private let sequence = NSTextField(labelWithString: "Click Blue, then click Green.")
 
     static func main() {
@@ -53,7 +54,12 @@ final class Practice: NSObject, NSApplicationDelegate {
         sequence.textColor = .secondaryLabelColor
         sequence.lineBreakMode = .byTruncatingHead
         sequence.widthAnchor.constraint(lessThanOrEqualToConstant: 288).isActive = true
-        let stack = NSStackView(views: [caption, counter, buttons, sequence])
+        note.placeholderString = "Set Note to hello"
+        note.setAccessibilityLabel("Note")
+        note.widthAnchor.constraint(equalToConstant: 262).isActive = true
+        note.bezelStyle = .roundedBezel
+        note.controlSize = .large
+        let stack = NSStackView(views: [caption, counter, buttons, sequence, note])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 12
@@ -74,6 +80,7 @@ final class Practice: NSObject, NSApplicationDelegate {
     }
 
     @objc private func pressed(_ sender: NSButton) {
+        if sender.title == "Reset" { note.stringValue = "" }
         presses = sender.title == "Reset" ? 0 : presses + 1
         let previous = String(sequence.stringValue.suffix(80))
         sequence.stringValue = presses <= 1 ? sender.title : previous + " → " + sender.title
