@@ -4,6 +4,7 @@ mod computer;
 mod desktop;
 mod hex;
 mod input;
+mod isolated;
 mod privacy;
 mod process;
 mod shortcut;

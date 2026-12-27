@@ -27,7 +27,28 @@ for file in "$models"/{parakeet-unified-en-0.6b-Q8_0,silero-vad-v6.2-F32}.gguf{,
     if [[ -e $file ]]; then cp -pR "$file" "$FLOW_ENGINE_DIR/models/"; fi
 done
 touch "$FLOW_ENGINE_DIR/onboarding-complete"
+if [[ "${FLOW_TEST_PANES:-}" == 1 ]]; then
+    swiftc -parse-as-library desktop/tests/LivePanes.swift -o "$work/panes"
+fi
+if [[ "${FLOW_TEST_BAR:-}" == 1 ]]; then
+    swiftc -parse-as-library desktop/tests/LiveRecording.swift -o "$work/bar"
+fi
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+if [[ "${FLOW_TEST_PANES:-}" == 1 ]]; then
+    mkdir -p "$work/mock" "$work/no-auth"
+    export CODEX_HOME="$work/no-auth" PATH="$work/mock:$PATH"
+    unset CODEX_API_KEY OPENAI_API_KEY
+    cat > "$work/mock/codex" <<'PROVIDER'
+#!/bin/sh
+set -eu
+test "$1 $2" = "exec --ephemeral"
+data=$(cat)
+case "$data" in *"Summarize this draft"*"Fix voice input"*) ;; *) exit 3 ;; esac
+while [ "$1" != "--output-last-message" ]; do shift; done
+echo '{"text":"Reviewed fixture preview"}' > "$2"
+PROVIDER
+    chmod 700 "$work/mock/codex"
+fi
 say -v Samantha -o "$work/input.aiff" "Click the blue button."
 afconvert -f WAVE -d LEI16@16000 -c 1 "$work/input.aiff" "$work/input.wav"
 python3 - "$work/input.wav" <<'PY'
@@ -36,7 +57,7 @@ with wave.open(sys.argv[1]) as src, wave.open(os.environ["HEX_AUDIO_FIXTURE"], "
     dst.setparams(src.getparams())
     dst.writeframes(bytes(9600) + src.readframes(src.getnframes()) + bytes(44800))
 PY
-"$bin/FlowVoice" app --hidden > "$work/engine.log" 2>&1 &
+"$bin/FlowVoice" app --hidden --no-shortcuts > "$work/engine.log" 2>&1 &
 pid=$!
 python3 - "$bin" "$pid" "$work" <<'PY'
 import json, os, pathlib, queue, subprocess, sys, threading, time
@@ -109,6 +130,36 @@ run(engine, "settings", "set", "meetings.enabled", "off")
 run(engine, "labs", "off", "meeting-import-cli")
 assert not (work / "forbidden").exists()
 print("Labs toggle, meeting import, transcript and Markdown export passed.")
+if (work / "panes").exists():
+    run(engine, "window", "show")
+    subprocess.run([work / "panes", str(pid)], check=True, timeout=60)
+    pad = work / "engine/scratchpad.json"
+    prompts = work / "engine/transform-prompts.json"
+    assert json.loads(pad.read_text()) == {"active":0,"tabs":["First saved draft","Second saved draft"]}
+    assert json.loads(prompts.read_text()) == {"Make brief":"Summarize this draft"}
+    assert all(path.stat().st_mode & 0o077 == 0 for path in (pad, prompts))
+    print("Scratchpad autosave and saved prompt verified in the disposable profile.")
+if (work / "bar").exists():
+    mode = {"name":"Practice test","applications":["Flow Practice"],"flow_style":"casual"}
+    options = {"labs.liquid_glass_hud":True, "labs.dictation_style":True,
+               "labs.dictation_style_choice":"polished", "dictation_processing.modes":[mode]}
+    settings = work / "options.json"
+    settings.write_text(json.dumps(options))
+    run(engine,"settings","apply",settings,"--json")
+    practice = bin_dir.parent / "Helpers/Flow Practice.app/Contents/MacOS/FlowPractice"
+    subprocess.run([work / "bar",str(pid),engine,practice],check=True,timeout=30)
+    saved = json.loads((work / "engine/settings.json").read_text())
+    assert saved["labs"]["dictation_style_choice"] == "polished"
+    assert saved["dictation_processing"]["modes"][0]["flow_style"] == "casual"
+    for _ in range(25):
+        entries = json.loads((work / "engine/history.json").read_text())["entries"]
+        entry = next((e for e in entries if e.get("application") == "Flow Practice"),None)
+        if entry and entry.get("recording_bytes"): break
+        time.sleep(.1)
+    assert entry and entry["final_text"].islower() and not entry["final_text"].endswith(".")
+    audio = work / "engine/history-audio" / (str(entry["id"]) + ".wav")
+    assert audio.stat().st_size == entry["recording_bytes"] > 44
+    print("Casual applied to the pinned app, Global stayed Polished and History retained audio.")
 PY
 "$bin/FlowVoice" quit >/dev/null
 wait "$pid"

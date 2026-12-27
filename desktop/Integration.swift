@@ -1,100 +1,101 @@
 import SwiftUI
 
-// Rune owns NSApplication. Defer presentation until after the originating
-// Rune frame or AppKit menu action has released its event handler.
+// Rune owns the NSWindow and provides a borrowed native container for the
+// selected pane. AppKit retains only our view, never a second window.
 @_cdecl("flow_show_workspace")
-@MainActor public func flowShowWorkspace(_ mode: UInt8, _ returnToMain: @escaping @convention(c) () -> Void) {
+@MainActor public func flowShowWorkspace(_ mode: UInt8, _ container: UnsafeMutableRawPointer) {
     guard mode <= 1 else { return }
-    DispatchQueue.main.async {
-        FlowWorkspace.shared.show(mode == 0 ? .ask : .computer, returnToMain: returnToMain)
-    }
+    let slot = Unmanaged<NSView>.fromOpaque(container).takeUnretainedValue()
+    FlowWorkspace.shared.show(mode == 0 ? .ask : .computer, in: slot)
+}
+
+@_cdecl("flow_leave_workspace")
+@MainActor public func flowLeaveWorkspace() {
+    FlowWorkspace.shared.leave()
 }
 
 @_cdecl("flow_shutdown_workspace")
-@MainActor public func flowShutdownWorkspace() {
+@MainActor public func flowCloseWorkspace() {
     FlowWorkspace.shared.shutdown()
 }
 
 @MainActor
-final class FlowWorkspace: NSObject, NSWindowDelegate {
+final class FlowWorkspace {
     static let shared = FlowWorkspace()
-    private(set) var returnToMain: (() -> Void)?
-    private var window: NSWindow?
-    private var model: VoiceModel?
-    private var terminating = false
+    private let listener = ContinuousListener()
+    private var models: [Mode: VoiceModel] = [:]
+    private var current: VoiceModel?
+    private var view: NSHostingView<WorkspaceView>?
 
-    func show(_ mode: Mode, returnToMain: @escaping () -> Void) {
-        guard !terminating else { return }
-        self.returnToMain = returnToMain
-        if let window, let model {
-            // An active task, recording or review keeps its current mode.
-            if window.attachedSheet == nil { model.selectMode(mode) }
-            present(window)
-            return
+    func show(_ mode: Mode, in slot: NSView) {
+        if current?.mode == mode, view?.superview === slot { return }
+        leave()
+        let model: VoiceModel
+        if let existing = models[mode] {
+            model = existing
+            model.checkHex()
+            if mode == .computer { model.targets.refresh() }
+        } else {
+            model = VoiceModel()
+            models[mode] = model
+            model.selectMode(mode)
+            if mode == .ask { model.launch() } else { model.checkHex() }
         }
-
-        let model = VoiceModel()
-        self.model = model
-        model.selectMode(mode)
-        if mode == .ask { model.launch() } else { model.checkHex() }
-        let content = WorkspaceView(model: model)
-            .onChange(of: model.mode) {
-                if model.mode == .ask && model.project == nil && !model.loading { model.launch() }
-            }
-        let window = WorkspaceWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 955, height: 668),
-            styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
-            backing: .buffered, defer: false
-        )
-        self.window = window
-        window.title = "Flow Voice"
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.isReleasedWhenClosed = false
-        window.delegate = self
-        window.contentViewController = NSHostingController(rootView: content)
-        window.contentMinSize = NSSize(width: 834, height: 590)
-        window.setContentSize(NSSize(width: 955, height: 668))
-        window.center()
-        present(window)
+        current = model
+        let content = WorkspaceView(model: model, listener: listener)
+        if let view {
+            view.rootView = content
+        } else {
+            let host = WorkspaceHost(rootView: content)
+            host.sizingOptions = []
+            host.autoresizingMask = [.width, .height]
+            view = host
+        }
+        if let view, view.superview !== slot {
+            view.removeFromSuperview()
+            view.frame = slot.bounds
+            slot.addSubview(view)
+        }
     }
 
-    private func present(_ window: NSWindow) {
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        model?.shutdown()
-        window?.contentViewController = nil
-        window = nil
-        model = nil
-        returnToMain = nil
-        NSApp.dockTile.badgeLabel = nil
+    func leave() {
+        listener.stop()
+        listener.reply = ""
+        if let current {
+            if ![.asking, .restoring].contains(current.phase) { current.cancel() }
+            current.showingTools = false
+            current.showTaskHistory = false
+            current.showController = false
+            current.showWatches = false
+            current.showControls = false
+        }
+        current = nil
     }
 
     func shutdown() {
-        terminating = true
-        window?.close()
+        leave()
+        for model in models.values { model.shutdown() }
+        models.removeAll()
+        view?.removeFromSuperview()
+        view = nil
+        NSApp.dockTile.badgeLabel = nil
     }
 }
 
-// Rune's main menu sends Close and Minimize to its own window, and omits
-// the Edit menu. Keep those shortcuts local to the Swift workspace.
-private final class WorkspaceWindow: NSWindow {
+// Rune's main menu has no Edit menu. Send these keys only to an editor
+// inside the native pane. Window shortcuts remain Rune's responsibility.
+private final class WorkspaceHost: NSHostingView<WorkspaceView> {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+              let editor = window?.firstResponder as? NSText, editor.isDescendant(of: self),
               let key = event.charactersIgnoringModifiers else {
             return super.performKeyEquivalent(with: event)
         }
         switch key {
-        case "w": performClose(nil)
-        case "m": performMiniaturize(nil)
-        case "a": return NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: self)
-        case "c": return NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
-        case "v": return NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self)
-        case "x": return NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: self)
+        case "a": editor.selectAll(nil)
+        case "c": editor.copy(nil)
+        case "v": editor.paste(nil)
+        case "x": editor.cut(nil)
         default: return super.performKeyEquivalent(with: event)
         }
         return true

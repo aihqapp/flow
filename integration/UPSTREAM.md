@@ -16,6 +16,35 @@ included. The website, mobile apps, release workflows, SDKs and downloaded
 models are outside the snapshot. Preserve the [MIT license](../upstream/hex/LICENSE)
 and [third-party notices](../upstream/hex/THIRD_PARTY_NOTICES.md) in the bundle.
 
+[Desktop navigation and wiring](desktop.patch) use [Flow panes](flow_panes.rs)
+and [pinned dictation](flow_pin.rs) in the staged tree. Apply
+[the recording and writing patch](recording.patch) after branding. Check its
+HUD geometry, mode selection and fresh-profile defaults on every adoption.
+[Scratchpad](flow_writing.rs) and [prompt previews](flow_prompts.rs) own
+their local files. The startup hook in [sync.patch](sync.patch) resumes a linked
+account when the desktop launches. Review the [portable schema](../desktop/SettingsSync.swift)
+when settings keys, mode fields, permission gates or supported choices change.
+Run the [two-profile check](../desktop/tests/live-sync.sh) and
+[Mac setup navigation](../desktop/tests/live-setup.sh) with the new bundle.
+For a disposable desktop use separate Flow data and engine directories
+and launch with `app --hidden --no-shortcuts`. A separate profile alone
+still shares global keyboard events. [Shortcut isolation](shortcuts.patch)
+also suppresses shortcuts whenever the desktop uses `HEX_AUDIO_FIXTURE`.
+Verify the listener and event taps stay suspended through Labs reloads
+and menu resume, while explicit local API capture still works. Keep the
+normal macOS home for real Google sign-in. Use a separate Keychain service
+and disposable Drive records for account tests. Redirecting the system
+home can hide the login Keychain. Cancel any reset prompt.
+
+Check the status and settings reports against [MacSetup](../desktop/MacSetup.swift).
+A checklist action may only open a known pane or a locally available Lab.
+The sheet must never turn on a feature based on a cloud hint.
+Keep personal OAuth client configuration out of Git and release artifacts. Keep Flow-owned
+credit text outside the brand substitution, including the Hex name,
+license and source link. Verify the release's credit against its LICENSE.
+During adoption, check the native slot lifecycle, outgoing dictation
+policy, per-app Modes editor and History playback against the next release.
+
 ## Verify
 
 Run from the Flow root using Bash, Git, tar, shasum and standard Unix tools.

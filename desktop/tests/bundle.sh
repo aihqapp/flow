@@ -18,11 +18,25 @@ plist="$app/Contents/Info.plist"
 test "$(plutil -extract CFBundleIdentifier raw "$plist")" = app.aihq.flow.voice
 test "$(plutil -extract CFBundleExecutable raw "$plist")" = FlowVoice
 pin=$(sed -n 's/^commit=//p' "$app/Contents/Resources/source.lock")
+# Refuse a bundle that cannot isolate the test listener from the user's shortcuts.
+"$bin/FlowVoice" app --no-shortcuts --help >/dev/null
 version=$("$bin/FlowVoice" --version)
 [[ $version == *"updates off"* && $version == *"$pin" ]]
 test "$("$bin/FlowVoice" labs link live-text)" = flow-voice://labs/live-text
 "$bin/FlowVoice" meetings list --json > "$work/meetings.json"
 /usr/bin/python3 -c 'import json,sys; assert json.load(sys.stdin)["meetings"] == []' < "$work/meetings.json"
+test ! -e "$HEX_APPLICATION_SUPPORT_DIR"
+# Fresh profiles start with playback and actions. Explicit choices must
+# survive a new process, even when the rest of Labs is at defaults.
+history_options() {
+    "$bin/FlowVoice" labs list | awk -v expected="$1" '
+      $1 == "keep-recordings" || $1 == "history-actions" { if ($2 == expected) n++ }
+      END {if(n != 2) {print "Expected both History options " expected; exit 1}}'
+}
+history_options on
+printf '%s\n' '{"labs.keep_recordings":false,"labs.history_actions":false}' |
+    "$bin/FlowVoice" settings apply - --json >/dev/null
+history_options off
 test ! -e "$HEX_APPLICATION_SUPPORT_DIR"
 if FLOW_ENGINE_DIR=relative "$bin/FlowVoice" --version >/dev/null 2>&1; then exit 1; fi
 # The linker must retain both sides of the UI bridge after release stripping.

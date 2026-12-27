@@ -31,3 +31,11 @@ fi
 # protocol names, config keys, file extensions and the engine version intact.
 find src/rune_ui src/desktop/i18n src/macos_rune -name '*.rs' -print0 |
     xargs -0 perl -pi -e 'if (/"/ && !m{^\s*//|https?://|/Applications/}) { s/\bHex Microphone\b/Flow Microphone/g; s/\bHex\b/Flow Voice/g; }'
+# Flow owns these native destinations. Add them after brand substitution
+# to preserve visible upstream attribution.
+cp "$root/integration/flow_panes.rs" src/rune_ui/flow_panes.rs
+cp "$root/integration/flow_writing.rs" "$root/integration/flow_prompts.rs" src/rune_ui/
+cp "$root/integration/flow_pin.rs" src/flow_pin.rs
+# Keep the upstream HUD and speech pipeline. The patch targets the staged
+# Flow copy after the existing app identity and workspace changes.
+git apply --whitespace=error "$root/integration/recording.patch" "$root/integration/sync.patch" "$root/integration/shortcuts.patch"

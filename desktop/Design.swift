@@ -3,9 +3,9 @@ import SwiftUI
 extension Color {
     static let ink = adaptive(0x20202b, 0xf2f2fa)
     static let muted = adaptive(0x686978, 0xb8b8ca)
-    static let paper = adaptive(0xffffff, 0x1d1e25)
-    static let rail = adaptive(0xf6f6fa, 0x171820)
-    static let hairline = adaptive(0xe5e5ed, 0x363741)
+    static let paper = adaptive(0xffffff, 0x191919)
+    static let rail = adaptive(0xf6f6fa, 0x202020)
+    static let hairline = adaptive(0xe5e5ed, 0x303030)
     static let violet = adaptive(0x5941cf, 0xac9aff)
     static let wash = adaptive(0xece9ff, 0x342e58)
     static let action = Color(red: 0.36, green: 0.27, blue: 0.84)

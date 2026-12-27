@@ -1,11 +1,20 @@
-diff --git a/src/macos_rune/status_item.rs b/src/macos_rune/status_item.rs
-index cf35dcb..f22ed2c 100644
 --- a/src/macos_rune/status_item.rs
 +++ b/src/macos_rune/status_item.rs
-@@ -86,6 +86,16 @@ objc2::define_class!(
+@@ -86,6 +86,27 @@
      unsafe impl NSObjectProtocol for StatusItemTarget {}
-
+ 
      impl StatusItemTarget {
++        #[unsafe(method(transformSelection:))]
++        fn transform_selection(&self, _sender: &AnyObject) {
++            super::transform_selection();
++        }
++
++        #[unsafe(method(toggleFlowPin:))]
++        fn toggle_flow_pin(&self, _sender: &AnyObject) {
++            crate::flow_pin::toggle();
++            super::refresh_pin();
++        }
++
 +        #[unsafe(method(openFlowAsk:))]
 +        fn open_flow_ask(&self, _sender: &AnyObject) {
 +            crate::macos_rune::Workspace::Ask.open();
@@ -19,10 +28,27 @@ index cf35dcb..f22ed2c 100644
          #[unsafe(method(openSettings:))]
          fn open_settings(&self, _sender: &AnyObject) {
              let _ = self.ivars().actions.try_send(StatusItemAction::OpenSettings);
-@@ -705,6 +715,15 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
+@@ -190,6 +211,14 @@
+         #[unsafe(method(validateMenuItem:))]
+         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+             match item.action() {
++                Some(action) if action == sel!(toggleFlowPin:) => {
++                    let title = crate::flow_pin::name().map_or_else(
++                        || "Pin dictation to this field".to_owned(),
++                        |app| format!("Unpin dictation from {app}"),
++                    );
++                    item.setTitle(&NSString::from_str(&title));
++                    true
++                }
+                 Some(action) if action == sel!(restoreCapture:) => restore_capture_enabled(),
+                 Some(action) if action == sel!(toggleDictation:) => dictate::enabled(),
+                 Some(action) if action == sel!(copyLastDictationAudio:) => {
+@@ -705,6 +734,17 @@
      ];
-
+ 
      let update_managed = crate::updater::managed_by_policy();
++    add_item(&menu, &target, "Transform selection…", sel!(transformSelection:), mtm);
++    add_item(&menu, &target, "Pin dictation to this field", sel!(toggleFlowPin:), mtm);
 +    add_item(&menu, &target, "Ask", sel!(openFlowAsk:), mtm);
 +    add_item(
 +        &menu,
@@ -35,11 +61,9 @@ index cf35dcb..f22ed2c 100644
      let mut rows = Vec::with_capacity(ROWS.len());
      let mut upcoming_slots = Vec::with_capacity(UPCOMING_ROWS);
      for row in ROWS {
-diff --git a/src/macos_rune.rs b/src/macos_rune.rs
-index 2dacb6e..2643b95 100644
 --- a/src/macos_rune.rs
 +++ b/src/macos_rune.rs
-@@ -617,6 +617,8 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
+@@ -593,6 +593,8 @@
      // Apple event, logout) would `exit` from inside it, so its
      // will-terminate notification finishes there instead.
      DRAIN.set(move || {
@@ -48,12 +72,14 @@ index 2dacb6e..2643b95 100644
          shutdown.store(true, Ordering::Relaxed);
          #[cfg(hex_capture)]
          crate::screenshots::shutdown();
-@@ -941,6 +943,34 @@ fn spawn_clipboard_copy(
-     }
- }
-
+@@ -914,6 +916,49 @@
+         });
+     if let Err(error) = spawned {
+         tracing::warn!(%error, "could not spawn worker to copy {what}");
++    }
++}
++
 +unsafe extern "C" {
-+    fn flow_show_workspace(mode: u8, return_to_main: extern "C" fn());
 +    fn flow_shutdown_workspace();
 +}
 +
@@ -61,57 +87,481 @@ index 2dacb6e..2643b95 100644
 +pub(crate) enum Workspace {
 +    Ask = 0,
 +    ComputerUse = 1,
++    Models,
++    Meetings,
++    Lab(crate::labs::Feature),
++}
++
++fn transform_selection() {
++    with_window(|window| {
++        // Read the selected text before activating Flow changes the focused app.
++        let selection = crate::rune_ui::flow_panes::capture_selection();
++        window.update(move |ui, tx| {
++            crate::rune_ui::flow_panes::show_selection(ui, tx, selection);
++        });
++        bring_forward(window);
++    });
++}
++
++fn refresh_pin() {
++    // Invalidate the window after a status-menu action, even when inactive.
++    with_window(|window| window.update(|_, tx| tx.settle()));
 +}
 +
 +impl Workspace {
 +    pub(crate) fn open(self) {
-+        extern "C" fn return_to_main() {
-+            with_window(|window| show(window, Destination::Settings));
-+        }
-+        let open = move || {
-+            // SAFETY: the main-thread Swift bridge takes an integer and a static C callback.
-+            unsafe { flow_show_workspace(self as u8, return_to_main) };
-+        };
++        let open = move || with_window(|window| {
++            window.update(move |ui, tx| crate::rune_ui::show_workspace(ui, self, tx));
++            bring_forward(window);
++        });
 +        if MainThreadMarker::new().is_some() {
 +            open();
 +        } else {
 +            on_main_thread(open);
 +        }
+     }
+ }
+ 
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -76,6 +76,8 @@
+ mod net;
+ #[cfg(target_os = "macos")]
+ mod parakeet;
++#[cfg(target_os = "macos")]
++mod flow_pin;
+ mod paste;
+ #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
+ mod personal_commands;
+--- a/src/parakeet/output_history.rs
++++ b/src/parakeet/output_history.rs
+@@ -78,7 +78,7 @@
+ 
+ struct MacOutputAdapter<'a, F> {
+     target: TranscriptionTarget,
+-    return_to: Option<i32>,
++    return_to: Option<crate::flow_pin::Destination>,
+     send_gate: Option<crate::dictation::yolo_mode::SendGate>,
+     paste_audio: Option<Vec<f32>>,
+     paste: &'a mut F,
+@@ -113,6 +113,15 @@
+                 standalone: false,
+             } => (PasteMode::Continue, false),
+         };
++        if let Some(crate::flow_pin::Destination::Field(token)) = self.return_to
++            && !matches!(mode, PasteMode::CopyOnly)
++        {
++            let started = Instant::now();
++            crate::flow_pin::insert(token, text)?;
++            self.text_paste_ms = Some(started.elapsed().as_millis());
++            self.inserted_at = Some(Instant::now());
++            return Ok(InsertResult::default());
++        }
+         // A posting refusal means no keystroke can land, so say so before
+         // another app is brought forward (macOS 27.3's keystroke grant).
+         if !matches!(mode, PasteMode::CopyOnly) {
+@@ -122,7 +131,7 @@
+         // first. When it can't, nothing is pasted; the shared delivery policy
+         // keeps the text for Paste last dictation and skips History.
+         if !matches!(mode, PasteMode::CopyOnly)
+-            && let Err(error) = crate::paste::return_to_app::bring_to_front(self.return_to)
++            && let Err(error) = crate::paste::return_to_app::bring_to_front(self.return_to.and_then(crate::flow_pin::Destination::pid))
+         {
+             tracing::warn!(
+                 %error,
+--- a/src/parakeet.rs
++++ b/src/parakeet.rs
+@@ -98,7 +98,7 @@
+     context: ContextSnapshot,
+     /// Labs › Return to app: the app the capture started in, which the
+     /// paste returns to (macOS).
+-    return_to: Option<i32>,
++    return_to: Option<crate::flow_pin::Destination>,
+     /// The language the model was asked for at submission.
+     language: String,
+     /// The clip, kept for History while Labs › Keep recordings is on.
+@@ -120,7 +120,7 @@
+     target: TranscriptionTarget,
+     text: String,
+     context: ContextSnapshot,
+-    return_to: Option<i32>,
++    return_to: Option<crate::flow_pin::Destination>,
+     language: String,
+     timings: JobTimings,
+     recording: Option<crate::history::Recording>,
+@@ -155,7 +155,7 @@
+     bundle_name: Option<String>,
+     /// Labs › Return to app: the app the capture started in, which the
+     /// paste returns to (macOS).
+-    return_to: Option<i32>,
++    return_to: Option<crate::flow_pin::Destination>,
+     timings: JobTimings,
+     processing: Option<ProcessingObservation>,
+     recording: Option<crate::history::Recording>,
+@@ -260,7 +260,7 @@
+     skipped: BTreeSet<u64>,
+     /// Labs › Return to app: the app in front when the capture started,
+     /// which its output returns to (macOS).
+-    return_to: Option<i32>,
++    return_to: Option<crate::flow_pin::Destination>,
+     /// Whether the dictation shortcut, rather than `hex dictation`, started
+     /// the capture now recording (Labs › YOLO mode).
+     started_by_shortcut: bool,
+@@ -377,7 +377,7 @@
+     /// capture starts, so its paste can bring it back. Read only while the
+     /// lab is on, and never Hex itself.
+     pub fn remember_return_to_app(&self) {
+-        let return_to = crate::paste::return_to_app::capture_start();
++        let return_to = crate::flow_pin::capture();
+         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+         state.return_to = return_to;
+     }
+@@ -478,11 +478,19 @@
+         )
+         .then(|| state.return_to.take())
+         .flatten();
++        let mut context = context;
++        if let Some(destination) = return_to {
++            destination.retarget(&mut context);
++        }
++        let pinned = matches!(return_to, Some(crate::flow_pin::Destination::Field(_)));
+         // `state` is already locked here; read `ocr` through the guard instead
+         // of re-locking `self.state`, and leave hotkey OCR alone for Service.
+         let mut capture_ocr = (!matches!(target, TranscriptionTarget::Service))
+             .then(|| state.ocr.take())
+             .flatten();
++        if pinned {
++            capture_ocr = None;
++        }
+         let (Some(engine), Some(jobs), Some(output)) =
+             (&self.engine, &self.inference_jobs, &self.output_jobs)
+         else {
+@@ -495,7 +503,7 @@
+         let language = selection.language.clone();
+         let submitted_at = Instant::now();
+         let audio_ms = clip.duration_ms();
+-        let send_gate = (matches!(target, TranscriptionTarget::Paste) && state.started_by_shortcut)
++        let send_gate = (matches!(target, TranscriptionTarget::Paste) && state.started_by_shortcut && !pinned)
+             .then(|| {
+                 let released_at = released_at.unwrap_or_else(Instant::now);
+                 crate::dictation::yolo_mode::SendGate::open_at(released_at)
+--- a/src/rune_ui/find_popover/catalog.rs
++++ b/src/rune_ui/find_popover/catalog.rs
+@@ -94,7 +94,10 @@
+                 Pane::Output => "processing cleanup rewrite format",
+                 Pane::History => "dictations transcripts past previous",
+                 Pane::Meetings => "calls recordings transcripts notes",
+-                Pane::Modes => "apps prompts",
++                Pane::Modes => "apps prompts modes writing styles",
++                Pane::Ask => "project conversation questions",
++                Pane::ComputerUse => "browser automation tasks",
++                Pane::Transforms => "rewrite text format jira",
+                 _ => "",
+             },
+         );
+--- a/src/rune_ui/general/page.rs
++++ b/src/rune_ui/general/page.rs
+@@ -9,7 +9,8 @@
+     }
+     let mut content = controls::page(p, "content")
+         .children(os::permissions_section(ui, p))
+-        .children(os::error_section(ui, p));
++        .children(os::error_section(ui, p))
++        .child(crate::rune_ui::flow_panes::pin_hint(p));
+     if ui.platform.caps.listener_control {
+         content = content.child(s::listener_card(ui, p).1);
+     }
+--- a/src/rune_ui/general/page_v2.rs
++++ b/src/rune_ui/general/page_v2.rs
+@@ -148,7 +148,8 @@
+     };
+     let mut content = controls::page(p, "content")
+         .children(os::permissions_section(ui, p))
+-        .children(os::error_section(ui, p));
++        .children(os::error_section(ui, p))
++        .child(crate::rune_ui::flow_panes::pin_hint(p));
+     if ui.platform.caps.listener_control {
+         content = content.child(s::listener_card(ui, p).1);
+     }
+--- a/src/rune_ui/history.rs
++++ b/src/rune_ui/history.rs
+@@ -896,6 +896,11 @@
+ /// History links to its single retention control, including when it is off.
+ fn header_actions(ui: &Ui, p: Paint) -> Vec<El> {
+     let mut actions = Vec::new();
++    if !ui.settings.labs.keep_recordings && super::flow_panes::available(crate::labs::Feature::KeepRecordings) {
++        actions.push(super::flow_panes::lab(
++            p, "history-audio", "Playback setup", crate::labs::Feature::KeepRecordings,
++        ));
 +    }
-+}
-+
- fn bring_forward(window: &rune::AppHandle<Ui>) {
-     // An open window always shows the Dock icon: hiding it
-     // would deactivate Hex and drop the window behind other apps.
-diff --git a/src/rune_ui/sidebar.rs b/src/rune_ui/sidebar.rs
-index c5c663c..a4a74ef 100644
+     if ui.settings.labs.history_stats && ui.history.has_stats() {
+         actions.push(button(
+             p,
+@@ -1083,6 +1088,7 @@
+         body = body.child(ocr_prompt::section(p, prompt));
+     }
+     body = body.child(ld::facts(p, facts));
++    body = body.child(super::flow_panes::from_history(ui, p, id, &entry.final_text));
+     if ui.settings.labs.keep_recordings && entry.has_recording() {
+         body = body.child(again_section(ui, p, id, layer));
+     }
+--- a/src/rune_ui/labs/store.rs
++++ b/src/rune_ui/labs/store.rs
+@@ -69,7 +69,9 @@
+     let fold = search_fold();
+     let newest = rows.iter().map(|row| row.lab.added()).max().unwrap_or(0);
+     let is_new = |row: &Row| newest > 0 && row.lab.added() == newest;
+-    let mut content = controls::page(p, "content");
++    let mut content = controls::page(p, "content").child(
++        crate::rune_ui::flow_panes::labs_credit(p),
++    );
+     let browsing = store.tab == Tab::Discover && store.group.is_none() && query.is_empty();
+     // A featured lab only appears once.
+     let mut featured_labs = Vec::new();
+--- a/src/rune_ui/labs.rs
++++ b/src/rune_ui/labs.rs
+@@ -47,7 +47,7 @@
+ 
+ /// Screenshots shares Annotate's slot in the combined Capture pane.
+ pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
+-    let mut panes = vec![Pane::General];
++    let mut panes = vec![Pane::Ask, Pane::ComputerUse, Pane::General];
+     if super::shortcuts::available(ui) {
+         panes.push(Pane::Shortcuts);
+     }
+@@ -55,6 +55,7 @@
+     if Pane::Modes.shown(ui) {
+         panes.push(Pane::Modes);
+     }
++    panes.push(Pane::Transforms);
+     panes.push(Pane::History);
+     let optional = [
+         Pane::Meetings,
+@@ -1163,7 +1164,7 @@
+     }
+ }
+ 
+-fn flip(ui: &mut Ui, lab: Lab) {
++pub(super) fn flip(ui: &mut Ui, lab: Lab) {
+     let feature = match lab {
+         Lab::Feature(feature) => feature,
+         #[cfg(hex_capture)]
+--- a/src/rune_ui/modes.rs
++++ b/src/rune_ui/modes.rs
+@@ -847,6 +847,9 @@
+         return el();
+     };
+     let mut content = page(p, "mode-detail-content");
++    if selection == Selection::Default {
++        content = content.child(super::flow_panes::styles(ui, p, layer));
++    }
+     content = content.child(basics(ui, p, selection, current, layer));
+     content = content.child(corrections(ui, p));
+     content = content.child(processing(ui, p, selection, current, layer));
+--- a/src/rune_ui/output.rs
++++ b/src/rune_ui/output.rs
+@@ -415,7 +415,7 @@
+ 
+ /// Labs › Dictation style: which of the iPhone app's four styles every
+ /// dictation is written as. The row is here only while the lab is on.
+-fn dictation_style(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
++pub(super) fn dictation_style(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
+     use crate::app_settings::DictationStyle;
+     let current = ui.settings.labs.dictation_style_choice;
+     let choices = DictationStyle::ALL
 --- a/src/rune_ui/sidebar.rs
 +++ b/src/rune_ui/sidebar.rs
-@@ -373,7 +373,26 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
-     if p.rows_v2 {
-         tail.reverse();
+@@ -64,8 +64,7 @@
+     /// What Hex does to every dictation and in some apps, read-only: the
+     /// person's agent edits it.
+     Output,
+-    /// The old per-app editor, in the sidebar while Labs › Modes editor is on
+-    /// (the `--snap` scenes render it directly).
++    /// Writing styles, including the opt-in per-app editor.
+     Modes,
+     /// Recorded calls and their settings, or the setup screen while off.
+     Meetings,
+@@ -84,6 +83,9 @@
+     HudLab,
+     /// Legacy event-log inspector scene (scene only).
+     Activity,
++    Ask,
++    ComputerUse,
++    Transforms,
+     WhatsNew,
+ }
+ 
+@@ -108,8 +110,8 @@
+         match self {
+             Pane::Shortcuts => shortcuts::available(ui),
+             Pane::HudLab | Pane::Activity => false,
+-            // Labs › Modes editor; scenes render the pane without the lab.
+-            Pane::Modes => ui.settings.labs.modes_editor,
++            // The writing page offers the editor only when policy allows it.
++            Pane::Modes => super::flow_panes::available(crate::labs::Feature::ModesEditor),
+             // An ordinary item on every OS even while off: the pane itself
+             // offers to turn it on. Hidden only when an organization locks it.
+             Pane::Meetings => {
+@@ -148,7 +150,7 @@
+             Pane::General => tr("General"),
+             Pane::Shortcuts => tr("Shortcuts"),
+             Pane::Output => tr("Output"),
+-            Pane::Modes => tr("Modes"),
++            Pane::Modes => "Writing styles",
+             Pane::History => tr("History"),
+             Pane::Meetings => tr("Meetings"),
+             #[cfg(hex_capture)]
+@@ -158,6 +160,7 @@
+             Pane::VoiceFilter => tr("Voice Filter"),
+             Pane::HudLab => "HUD Lab",
+             Pane::Activity => tr("Activity"),
++            Pane::Ask | Pane::ComputerUse | Pane::Transforms => self.english(),
+             Pane::WhatsNew => tr("What's new"),
+         }
      }
--    let nav = lists::source_list(col().key("nav"))
-+    let nav = lists::source_list(col().key("nav"));
-+    #[cfg(target_os = "macos")]
-+    let nav = nav
-+        .child(nav_slot(
-+            p,
-+            "nav-flow-ask",
-+            &icons::SPARKLES,
-+            "Ask",
-+            false,
-+            |_, _| crate::macos_rune::Workspace::Ask.open(),
-+        ))
-+        .child(nav_slot(
-+            p,
-+            "nav-flow-computer-use",
-+            &icons::MOUSE,
-+            "Computer Use",
-+            false,
-+            |_, _| crate::macos_rune::Workspace::ComputerUse.open(),
-+        ));
-+    let nav = nav
-         .children(
-             labs::main_panes(ui)
-                 .into_iter()
+@@ -169,7 +172,7 @@
+             Pane::General => "General",
+             Pane::Shortcuts => "Shortcuts",
+             Pane::Output => "Output",
+-            Pane::Modes => "Modes",
++            Pane::Modes => "Writing styles",
+             Pane::History => "History",
+             Pane::Meetings => "Meetings",
+             #[cfg(hex_capture)]
+@@ -179,6 +182,9 @@
+             Pane::VoiceFilter => "Voice Filter",
+             Pane::HudLab => "HUD Lab",
+             Pane::Activity => "Activity",
++            Pane::Ask => "Ask",
++            Pane::ComputerUse => "Computer Use",
++            Pane::Transforms => "Transforms",
+             Pane::WhatsNew => "What's new",
+         }
+     }
+@@ -198,6 +204,9 @@
+             Pane::VoiceFilter => "nav-voice-filter",
+             Pane::HudLab => "nav-hud-lab",
+             Pane::Activity => "nav-activity",
++            Pane::Ask => "nav-flow-ask",
++            Pane::ComputerUse => "nav-flow-computer-use",
++            Pane::Transforms => "nav-flow-transforms",
+             Pane::WhatsNew => "nav-whats-new",
+         }
+     }
+@@ -217,6 +226,9 @@
+             Pane::VoiceFilter => &VOICE_FILTER_ICON,
+             Pane::HudLab => &HUD_LAB_ICON,
+             Pane::Activity => &ACTIVITY_ICON,
++            Pane::Ask => &icons::SPARKLES,
++            Pane::ComputerUse => &icons::MOUSE,
++            Pane::Transforms => &icons::PEN,
+             Pane::WhatsNew => &icons::PLAIN_BOOK,
+         }
+     }
+@@ -416,6 +428,7 @@
+                 .scroll(ScrollSpec::default())
+                 .child(nav)
+         })
++        .children(super::flow_panes::unpin(p))
+         // Labs › New settings window: no rule over the footer.
+         .children((!p.rows_v2).then(|| rule(p, "footer-rule").mx(-edge).my(SIDEBAR_PAD)))
+         .child(footer(ui, p, cx))
+--- a/src/rune_ui/whats_new.rs
++++ b/src/rune_ui/whats_new.rs
+@@ -103,7 +103,9 @@
+         .map(|(feature, icon)| (Highlight::Lab(feature), icon))
+         .chain([(Highlight::Sounds, &icons::VOLUME)])
+         .map(|(entry, symbol)| entry.row(p, symbol));
+-    let feed = controls::page(p, "whats-new-feed").children(sections(p, today, highlights));
++    let feed = controls::page(p, "whats-new-feed")
++        .child(super::flow_panes::news_credit(p))
++        .children(sections(p, today, highlights));
+     super::settings_body(p, "whats-new-scroll", feed)
+ }
+ 
+--- a/src/rune_ui/window_lifecycle.rs
++++ b/src/rune_ui/window_lifecycle.rs
+@@ -181,7 +181,14 @@
+     #[cfg(target_os = "windows")]
+     crate::windows::rune::keep_window_frame(tx);
+     #[cfg(target_os = "macos")]
+-    crate::macos_rune::window_closed();
++    {
++        if matches!(ui.pane, Pane::Ask | Pane::ComputerUse) {
++            ui.pane = Pane::General;
++        }
++        super::flow_panes::close();
++        ui.transform = Default::default();
++        crate::macos_rune::window_closed();
++    }
+     #[cfg(not(target_os = "windows"))]
+     let _ = tx;
+ }
+--- a/src/rune_ui.rs
++++ b/src/rune_ui.rs
+@@ -112,6 +112,7 @@
+ mod shortcut_rule;
+ mod shortcuts;
+ mod sidebar;
++pub(crate) mod flow_panes;
+ mod sidebar_update;
+ mod sidebar_v2;
+ mod sound_sets;
+@@ -333,6 +334,18 @@
+     app
+ }
+ 
++pub(crate) fn show_workspace(ui: &mut Ui, workspace: crate::macos_rune::Workspace, tx: &mut Tx) {
++    use crate::macos_rune::Workspace;
++    ui.close_dialogs();
++    ui.select_pane(match workspace {
++        Workspace::Ask => Pane::Ask,
++        Workspace::ComputerUse => Pane::ComputerUse,
++        Workspace::Models => return show(ui, Destination::Models, tx),
++        Workspace::Meetings => return show(ui, Destination::Meetings(None), tx),
++        Workspace::Lab(feature) => return labs::reveal_card(ui, labs::Lab::Feature(feature), tx),
++    }, tx);
++}
++
+ /// Where the menu bar, a meeting, or a `hex window show` sends the window.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub(crate) enum Destination {
+@@ -514,6 +524,7 @@
+     /// Whether the window is actually visible on screen (not hidden, minimized,
+     /// or fully occluded by another window), updated via `App::on_visibility`.
+     on_screen: bool,
++    transform: flow_panes::Transform,
+     /// The poll clock when the next timed check is due.
+     tick_at: f64,
+     view: Option<ServiceView>,
+@@ -766,6 +777,7 @@
+             restart_hold: None,
+             window: None,
+             on_screen: true,
++            transform: Default::default(),
+             tick_at: 0.0,
+         }
+     }
+@@ -1177,6 +1189,12 @@
+     /// End just the interactions that belong to the outgoing view. Labs
+     /// shares General's pane value, but it still leaves General's controls.
+     fn leave_pane(&mut self) {
++        if self.pane == Pane::Transforms {
++            self.transform.release();
++        }
++        if matches!(self.pane, Pane::Ask | Pane::ComputerUse) {
++            flow_panes::leave();
++        }
+         self.flush_drafts();
+         settings::cancel_capture(self);
+         self.open = None;
+@@ -1541,6 +1559,9 @@
+             Vec::new(),
+             output::pane(ui, p, cx.is_reduced_motion(), &mut layer),
+         ),
++        Pane::Ask | Pane::ComputerUse => (vec![], flow_panes::workspace(ui.pane)),
++        Pane::Transforms => flow_panes::transforms(ui, p),
++        Pane::Modes if !ui.settings.labs.modes_editor => flow_panes::writing(ui, p, &mut layer),
+         Pane::Modes => modes::pane(ui, p, &mut layer),
+         Pane::History => history::pane(ui, p, &mut layer),
+         Pane::Meetings => meetings::pane(ui, p, &mut layer),

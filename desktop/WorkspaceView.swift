@@ -2,35 +2,32 @@ import SwiftUI
 
 struct WorkspaceView: View {
     @ObservedObject var model: VoiceModel
-    @StateObject private var listener = ContinuousListener()
+    @ObservedObject var listener: ContinuousListener
 
     var body: some View {
-        HStack(spacing: 0) {
-            Sidebar(model: model).frame(width: 218)
-            Rectangle().fill(Color.hairline).frame(width: 1)
-            VStack(spacing: 0) {
-                header
-                Rectangle().fill(Color.hairline).frame(height: 1)
-                if model.mode == .computer && model.computerMode == .tasks {
-                    ContinuousBar(listener: listener, model: model)
-                    Divider()
-                }
-                if model.mode == .ask { askContent } else { computerContent }
-                if !model.error.isEmpty {
-                    HStack(alignment: .top) {
-                        Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
-                        Text(model.error).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        Button { model.error = "" } label: { Image(systemName: "xmark") }
-                            .buttonStyle(.plain).accessibilityLabel("Dismiss")
-                    }.font(.system(size: 13)).padding(.horizontal, 32).padding(.vertical, 10)
-                }
-                if ![.reviewing, .paused, .task].contains(model.phase) {
-                    Composer(model: model, listening: listener.active, holding: listener.holding).padding(.horizontal, 28).padding(.bottom, 19)
-                }
-            }.background(Color.paper)
-        }
-        .frame(minWidth: 834, minHeight: 590)
+        VStack(spacing: 0) {
+            header
+            Rectangle().fill(Color.hairline).frame(height: 1)
+            if model.mode == .computer && model.computerMode == .tasks {
+                ContinuousBar(listener: listener, model: model)
+                Divider()
+            }
+            if model.mode == .ask { askContent } else { computerContent }
+            if !model.error.isEmpty {
+                HStack(alignment: .top) {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+                    Text(model.error).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button { model.error = "" } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain).accessibilityLabel("Dismiss")
+                }.font(.system(size: 13)).padding(.horizontal, 32).padding(.vertical, 10)
+            }
+            if ![.reviewing, .paused, .task].contains(model.phase) {
+                Composer(model: model, listening: listener.active, holding: listener.holding).padding(.horizontal, 28).padding(.bottom, 19)
+            }
+        }.background(Color.paper)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: model.mode) { model.showingTools = false }
         .foregroundStyle(Color.ink).tint(Color.violet).ignoresSafeArea()
         .sheet(isPresented: $model.showTaskHistory) {
             TaskHistoryView(executable: model.flowExecutable, replay: model.replayTask)
@@ -55,7 +52,14 @@ struct WorkspaceView: View {
     private var header: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(model.mode.rawValue).font(.system(size: 19, weight: .semibold)).foregroundStyle(Color.ink)
+                Button { model.showingTools.toggle() } label: {
+                    Label(model.mode == .ask ? "Conversations" : "Task tools", systemImage: model.mode == .ask ? "bubble.left.and.bubble.right" : "clock.arrow.circlepath")
+                        .font(.system(size: 13, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $model.showingTools, arrowEdge: .bottom) {
+                    Sidebar(model: model, showing: $model.showingTools).frame(width: 284, height: 500)
+                }
                 if model.mode == .ask {
                     Text(model.project.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "No project selected")
                         .help(model.project?.path ?? "Choose a Git checkout")
@@ -65,7 +69,7 @@ struct WorkspaceView: View {
                     Text(verbatim: model.target.map { "\($0.name)  ·  PID \($0.id)" } ?? "No app selected")
                 }
             }.lineLimit(1).truncationMode(.middle).font(.system(size: 12)).foregroundStyle(Color.muted)
-            Spacer(minLength: 10)
+            Spacer(minLength: 6)
             if model.mode == .ask {
                 if model.loading { ProgressView().controlSize(.small) }
                 if model.project != nil {
@@ -79,7 +83,7 @@ struct WorkspaceView: View {
                 }.labelsHidden().pickerStyle(.segmented).fixedSize().disabled(!model.idle || model.connecting)
                 if !model.options.browser { controllerButton }
             }
-        }.padding(.horizontal, 28).padding(.top, 18).frame(height: 86)
+        }.padding(.horizontal, 20).frame(height: 66)
     }
 
     private var controllerButton: some View {

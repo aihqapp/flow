@@ -1,0 +1,12 @@
+--- a/src/macos_rune.rs
++++ b/src/macos_rune.rs
+@@ -1464,6 +1464,9 @@
+         /// closed, in which case this launch's activation is ignored too.
+         #[unsafe(method(applicationDidFinishLaunching:))]
+         fn application_did_finish_launching(&self, _notification: Option<&AnyObject>) {
++            unsafe extern "C" { fn flow_sync_start(); }
++            // SAFETY: AppKit calls this once on the app main thread, including login launches.
++            unsafe { flow_sync_start() };
+             let login_item = launched_as_login_item();
+             if at_launch().opens(login_item) {
+                 with_window(bring_forward);

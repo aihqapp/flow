@@ -10,17 +10,21 @@ for speech.
 
 - Base the desktop on [pinned Hex source](../integration/UPSTREAM.md). Build
   a disposable copy with the [identity](../integration/identity.patch),
-  [navigation](../integration/desktop.patch) and
-  [workspace](../integration/workspace.patch) changes. Keep the snapshot
+  [navigation](../integration/desktop.patch),
+  [workspace](../integration/workspace.patch) and
+  [recording](../integration/recording.patch) changes. Keep the snapshot
   byte-identical to the selected upstream inputs. Test every proposed
   update before adoption and keep a rollback path. Flow owns releases.
 - Use Hex for speech models, voice input, ordinary dictation, settings and
   indicators. Accept differences in dictation behavior to keep upgrades
   practical. Preserve the upstream Labs and Meetings experience, including
-  platform and hardware gates. Flow does not switch these features on.
+  platform and hardware gates. Flow changes the initial defaults only for
+  Keep recordings and History actions. Existing preferences and retention
+  remain under user control.
 - Keep Writing styles for recurring output preferences and Transforms for
-  one-time rewrites. A future Jira Transform should format text for review.
-  The template and any external connection remain undecided.
+  one-time rewrites. Jira drafts are for review. The current line-based
+  format stays local. Jira also serves as an editable prompt example.
+  No external Jira connection is planned in this step.
 - Ask should use the selected checkout's instructions, relevant skills,
   tools and conventions. Keep questions separate from implementation
   requests and permission to operate a desktop.
@@ -32,10 +36,11 @@ for speech.
 ## Delivery status
 
 The [compatibility record](compatibility.md) explains what was tested.
-The macOS bundle runs Rune and SwiftUI in one process. The main window
-contains the upstream settings, Labs and Meetings and opens a shared
-workspace for Ask and Computer Use. Its helpers provide the Rust task
-engine and native controller. Voice input always produces a draft
+The main window hosts Ask and Computer Use in Rune’s native view slot.
+The shared sidebar stays visible across these panes, settings, Labs and
+Meetings. The former second workspace window is superseded. Flow Practice
+is a separate, opt-in test target. Helpers provide the Rust task engine
+and native controller. Voice input always produces a draft
 for review. A transcript alone cannot send a question or press a button.
 
 - Ask supports one-off and named Codex conversations. Each turn requires
@@ -62,6 +67,19 @@ for review. A transcript alone cannot send a question or press a button.
   spans tasks, with a separate persistence option. Browser undo ends with
   the session. Neither can reverse arbitrary website or app side effects.
 
+## Feature ownership and remaining differences
+
+| User experience | Reused or added | Remaining limits |
+|---|---|---|
+| Dictation destination | Flow’s Liquid Glass recording bar and menu bar Pin remember a particular macOS Accessibility editor and window. When unpinned, the original Hex paste policy applies. | Supported text fields only. No generic window activation, terminal fallback, automatic Send or restoration of a pin after quit. Pin is independent of a Computer Use target. |
+| Writing styles | Hex Dictation style supplies Polished, Casual, Notes and Verbatim. Flow adds a style override to the existing Hex app and website mode. Unset modes inherit Global. | No import of original Flow style profiles or custom style library. Provider-backed rewrites can require setup. |
+| Transforms | Flow supplies selection capture, preview, Copy, guarded replacement and the History handoff. Lowercase and No final period reuse Hex built-ins. Bullets and line-based Jira run locally. Named prompts and an editable Jira preset use an explicit isolated Codex preview. | Selection uses accessible editable fields and up to 48 KiB of UTF-8. No Jira submission or global prompt shortcut palette. |
+| Dictation history | Hex supplies retained text, Play, Transcribe again and optional History actions. Flow enables recording and actions for new profiles, with Playback setup and Open in Transforms. | Text retention and audio retention are distinct. Playback needs a saved recording. Ask conversations and task history remain separate. |
+| Scratchpad | Up to five local draft tabs with autosave, Copy and Open in Transforms. | Plain text. Compact view, rich formatting and an archive remain open. |
+| Settings transfer | The [Google sync sheet](settings-sync.md) links an account. Eligible Labs, writing styles, prompts and supported preferences merge at sign-in and in the background. | Requires a configured Google desktop client. The Finish setting up this Mac checklist detects missing local prerequisites and opens the related settings. Three profiles on one Mac verified app style and prompt changes and deletions through live Drive. Testing with two physical Macs remains open. |
+| Attribution | Labs and What's new credit Hex and link to its source. What's new explains the split and credits the copyright holder. The app ships the upstream license and notices. | This feed describes bundled Hex highlights. A separate Flow release feed is future work. |
+| Workspace | Ask and Computer Use mount in the same native slot. The Conversations and Task tools popovers replace the second sidebar. | Switching panes stops continuous listening and cancels active controls. A submitted question can finish in the background. Closing the window releases the workspace and unsaved drafts. |
+
 ## Proposed work
 
 | Next experiment | Completion evidence |
@@ -72,6 +90,11 @@ for review. A transcript alone cannot send a question or press a button.
 | Writing | Check per-app style, selection, preview, undo and exactly one landing. Preserve the input on error. |
 | Annotate | Verify the reviewed crop reaches only the intended conversation. Measure idle overhead and cancellation before adding clips. |
 
-Notes, global activity history, spoken replies, transfer and sync remain future work.
-The local desktop build uses an ad hoc signature. Distribution signing,
-installers, Windows UI and release date remain open. The optional driver is built into the bundle. Installing or replacing a system audio driver is a separate user decision.
+Scratchpad follows the tabbed, autosaving workflow in [Wispr’s guide](https://docs.wisprflow.ai/articles/9618237082-Using-the-Scratchpad-to-save-and-edit-notes).
+The prompt workflow was informed by [Wispr Transforms](https://docs.wisprflow.ai/articles/8068950331-how-to-use-transforms-beta).
+Global activity history and spoken replies remain future work. Google sync supersedes the earlier manual-only backup decision. Keep the sync schema explicit when adopting new Hex settings.
+For Annotate, prioritize a still image with optional markup, voice and a reviewed
+handoff to an agent or documentation. Keep video a separate explicit action.
+Local rebuilds reuse a [per-user development certificate](compatibility.md#local-updates-and-macos-permissions).
+Distribution signing, installers, Windows UI and release date remain open.
+The optional driver is built into the bundle. Installing or replacing a system audio driver is a separate user decision.

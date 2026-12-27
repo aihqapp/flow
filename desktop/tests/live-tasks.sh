@@ -24,3 +24,5 @@ else
     /usr/bin/env -i HOME="$work/home" CFFIXED_USER_HOME="$work/home" \
         TMPDIR="$work/tmp" PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$work/live-tasks"
 fi
+swiftc -swift-version 5 -parse-as-library desktop/DictationPin.swift desktop/tests/PinTest.swift -o "$work/pin-test"
+"$work/pin-test" "$app/Contents/Helpers/Flow Practice.app/Contents/MacOS/FlowPractice"

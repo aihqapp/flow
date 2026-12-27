@@ -1,4 +1,5 @@
-use super::{INSTRUCTIONS, LIMIT, TIMEOUT, check, schema};
+//! One ephemeral provider request. Callers supply a fixed task and a strict response schema.
+
 use crate::process::{bounded_text, command, terminate_group};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -11,12 +12,26 @@ use std::{
         process::CommandExt,
     },
     path::PathBuf,
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
 
-pub(super) fn request(data: &str, png: Option<&str>, cancelled: &AtomicBool) -> Result<String> {
+pub(crate) fn check(cancelled: &AtomicBool) -> Result<()> {
+    ensure!(
+        !cancelled.load(Ordering::Acquire) && !crate::interrupted(),
+        "Cancelled"
+    );
+    Ok(())
+}
+
+pub(crate) fn request(
+    instructions: &str,
+    data: &str,
+    schema: serde_json::Value,
+    png: Option<&str>,
+    cancelled: &AtomicBool,
+) -> Result<String> {
     let scratch = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()?;
@@ -43,11 +58,11 @@ pub(super) fn request(data: &str, png: Option<&str>, cancelled: &AtomicBool) -> 
         })
         .context("Cannot find Codex on PATH")?;
     let mut input = tempfile::tempfile()?;
-    writeln!(input, "{INSTRUCTIONS}\n{data}")?;
+    writeln!(input, "{instructions}\n{data}")?;
     input.rewind()?;
     let response = dir.join("answer");
     let spec = dir.join("schema.json");
-    fs::write(&spec, schema().to_string())?;
+    fs::write(&spec, schema.to_string())?;
     let mut cmd = command(&executable, &work);
     // Isolate HOME too: Codex can otherwise discover skills outside CODEX_HOME.
     // Permit account auth via the link above or the CLI's API key environment.
@@ -108,10 +123,10 @@ pub(super) fn request(data: &str, png: Option<&str>, cancelled: &AtomicBool) -> 
     }
     check(cancelled)?;
     cmd.arg("-").stdin(input);
-    supervise(&mut cmd, cancelled, TIMEOUT)?;
+    supervise(&mut cmd, cancelled, Duration::from_secs(90))?;
     bounded_text(
-        File::open(response).context("Missing planner reply")?,
-        LIMIT,
+        File::open(response).context("Missing Codex reply")?,
+        64 * 1024,
     )
 }
 
@@ -128,7 +143,7 @@ fn supervise(
             break Err(error);
         }
         if start.elapsed() >= timeout {
-            break Err(anyhow::anyhow!("Codex planner timed out"));
+            break Err(anyhow::anyhow!("Codex request timed out"));
         }
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
@@ -141,7 +156,7 @@ fn supervise(
     }
     ensure!(
         result?.success(),
-        "Codex planner failed. Check Codex installation and sign-in."
+        "Codex request failed. Check Codex installation and sign-in."
     );
     Ok(())
 }

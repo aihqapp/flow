@@ -3,24 +3,11 @@ import SwiftUI
 struct Sidebar: View {
     @ObservedObject var model: VoiceModel
 
+    @Binding var showing: Bool
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                FlowMark()
-                Text("Flow").font(.system(size: 23, weight: .bold, design: .rounded))
-            }.padding(.leading, 9).padding(.top, 42).padding(.bottom, 14)
-            if let returnToMain = FlowWorkspace.shared.returnToMain {
-                row("Dictation & settings", icon: "waveform", selected: false, perform: returnToMain)
-                    .padding(.bottom, 4)
-            }
             Group {
-                ForEach(Mode.allCases, id: \.self) { mode in
-                    row(mode.rawValue, icon: mode.symbol, selected: model.mode == mode) {
-                        model.selectMode(mode)
-                    }.padding(.bottom, 4)
-                }
-                Rectangle().fill(Color.hairline).frame(height: 1)
-                    .padding(.vertical, 18).padding(.horizontal, 9)
                 if model.mode == .ask {
                     HStack {
                         Text("CONVERSATIONS").font(.system(size: 10.5, weight: .semibold)).tracking(0.8)
@@ -30,7 +17,7 @@ struct Sidebar: View {
                                 Image(systemName: "arrow.clockwise").font(.system(size: 13))
                             }.buttonStyle(.plain).help("Refresh conversations").accessibilityLabel("Refresh conversations")
                         }
-                        Button { model.openChat(nil) } label: {
+                        Button { showing = false; model.openChat(nil) } label: {
                             Image(systemName: "square.and.pencil").font(.system(size: 15))
                         }.buttonStyle(.plain).help("New conversation").accessibilityLabel("New conversation")
                         .keyboardShortcut("n").disabled(model.project == nil)
@@ -45,7 +32,7 @@ struct Sidebar: View {
                                 ForEach(model.names, id: \.self) { name in
                                     row(model.title(name), icon: "bubble.left",
                                         selected: name == model.conversation, compact: true) {
-                                        model.openChat(name)
+                                        showing = false; model.openChat(name)
                                     }.help(name)
                                 }
                             }
@@ -53,14 +40,14 @@ struct Sidebar: View {
                     }
                 } else {
                     row("Task history", icon: "clock.arrow.circlepath", selected: false) {
-                        model.showTaskHistory = true
+                        showing = false; model.showTaskHistory = true
                     }.help("Search tasks and configure local storage")
                     Text("Mac window actions").font(.caption).foregroundStyle(Color.muted)
                     HStack(spacing: 16) {
-                        Button { model.undoLast(redo: false) } label: {
+                        Button { showing = false; model.undoLast(redo: false) } label: {
                             Label("Undo last", systemImage: "arrow.uturn.backward")
                         }.help("Review the last reversible native action. Browser undo stays in its session.")
-                        Button { model.undoLast(redo: true) } label: {
+                        Button { showing = false; model.undoLast(redo: true) } label: {
                             Label("Redo", systemImage: "arrow.uturn.forward")
                         }
                     }.buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.violet)
@@ -78,7 +65,7 @@ struct Sidebar: View {
             }.disabled(!model.idle || model.connecting || model.loading)
             Spacer(minLength: 14)
             if !model.watches.isEmpty {
-                Button { model.showWatches = true } label: {
+                Button { showing = false; model.showWatches = true } label: {
                     HStack {
                         Label("Watches", systemImage: model.matchedCount > 0 ? "bell.badge.fill" : "bell")
                         Spacer()
@@ -93,7 +80,7 @@ struct Sidebar: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(model.hexVersion == nil ? (model.checking ? "Checking voice" : "Voice unavailable") : "Voice ready")
                         .font(.system(size: 13, weight: .medium))
-                    Text(model.hexVersion.map { "Engine " + $0 } ?? "Check dictation settings")
+                    Text(model.hexVersion.map { "Hex " + $0 } ?? "Check dictation settings")
                         .font(.system(size: 11.5)).foregroundStyle(Color.muted)
                 }
                 Spacer()
@@ -101,7 +88,7 @@ struct Sidebar: View {
                     .buttonStyle(.plain).foregroundStyle(Color.muted).disabled(model.checking)
                     .help("Check voice again").accessibilityLabel("Check voice again")
             }.padding(.horizontal, 10).padding(.bottom, 23)
-        }.padding(.horizontal, 14).frame(maxHeight: .infinity).background(Color.rail)
+        }.padding(.top, 20).padding(.horizontal, 14).frame(maxHeight: .infinity).background(Color.rail)
     }
 
     private var steps: [String] {

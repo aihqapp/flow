@@ -335,3 +335,45 @@ fn bundled_capture_checks_the_sibling_process_before_authentication() {
         String::from_utf8_lossy(&result.stdout)
     );
 }
+
+#[test]
+fn rewrite_returns_only_a_preview_and_rejects_invalid_inputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    script(
+        dir,
+        "codex",
+        r#"
+test "$1 $2" = 'exec --ephemeral'
+test "$PWD" = "$HOME/task"
+case "$*" in *'--sandbox read-only'*'--disable shell_tool'*'--disable apps'*) ;; *) exit 3 ;; esac
+data=$(cat)
+case "$data" in *'Make brief'*'Draft only'*) ;; *) exit 4 ;; esac
+while [ "$1" != "--output-last-message" ]; do shift; done
+echo '{"text":"Preview only"}' > "$2"
+"#,
+    );
+    let run = |prompt: &str, text: &str| {
+        finish(start(
+            dir,
+            json!({"op":"rewrite","prompt":prompt,"text":text}),
+        ))
+    };
+    assert_eq!(
+        run("Make brief", "Draft only"),
+        json!({"event":"preview","text":"Preview only"})
+    );
+    for (prompt, text) in [("Make brief", "  "), ("", "Draft only"), ("x", "\0")] {
+        assert_eq!(run(prompt, text)["event"], "error");
+    }
+    script(
+        dir,
+        "codex",
+        r#"while [ "$1" != "--output-last-message" ]; do shift; done
+echo '{"text":"private","steps":[1]}' > "$2""#,
+    );
+    let malformed = run("Make brief", "Draft only");
+    assert_eq!(malformed["event"], "error");
+    assert!(!malformed.to_string().contains("private"));
+    assert!(!dir.join("links").exists());
+}

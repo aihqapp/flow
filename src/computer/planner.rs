@@ -2,12 +2,9 @@
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
-};
+use std::{sync::atomic::AtomicBool, time::Duration};
 
-mod codex;
+use crate::isolated::check;
 mod local;
 #[cfg(test)]
 mod tests;
@@ -61,14 +58,6 @@ fn schema() -> Value {
     })
 }
 
-fn check(cancelled: &AtomicBool) -> Result<()> {
-    ensure!(
-        !cancelled.load(Ordering::Acquire) && !crate::interrupted(),
-        "Cancelled"
-    );
-    Ok(())
-}
-
 pub fn plan(
     provider: &str,
     goal: &str,
@@ -90,7 +79,7 @@ pub fn plan(
         );
     }
     let output = if provider == "codex" {
-        codex::request(&data, png, cancelled)?
+        crate::isolated::request(INSTRUCTIONS, &data, schema(), png, cancelled)?
     } else {
         let endpoint = provider
             .strip_prefix("local:")

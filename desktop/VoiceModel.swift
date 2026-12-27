@@ -78,6 +78,7 @@ final class VoiceModel: ObservableObject {
     private var observers = [UUID: Bridge]()
     private let executable: URL?
     var flowExecutable: URL { executable ?? Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/flow") }
+    @Published var showingTools = false
     @Published var showTaskHistory = false
     private let undoStack = UndoStack()
     var matchedCount: Int { watches.filter { $0.state == .matched }.count }

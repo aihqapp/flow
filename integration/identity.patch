@@ -362,24 +362,50 @@
  </plist>
 --- a/src/app_settings/capture.rs
 +++ b/src/app_settings/capture.rs
-@@ -96,7 +96,7 @@
+@@ -86,19 +86,13 @@
+         &self.0
+     }
+ 
+-    /// Runtime router configuration: `HEX_AGENT_HOST` / `HEX_AGENT_OPENCODE`
+-    /// override everything, falling back silently to `SCRAWL_AGENT_HOST` /
+-    /// `SCRAWL_AGENT_OPENCODE`, then Hex's own `capture.routing` settings, and
+-    /// finally legacy `~/.config/scrawl/config.json` only when Hex's own
+-    /// `agent_host` isn't set.
++    /// Flow uses its own routing settings and explicit agent environment overrides.
++    /// Never load credentials or destination settings from a legacy Scrawl file.
+     pub fn effective_config(&self) -> scrawl_capture::RouterConfig {
+         if cfg!(test) {
              return self.0.clone();
          }
-         let legacy = (!crate::app_paths::is_macos_test_build()
+-        let legacy = (!crate::app_paths::is_macos_test_build()
 -            && std::env::var_os("HEX_APPLICATION_SUPPORT_DIR").is_none())
-+            && std::env::var_os("FLOW_ENGINE_DIR").is_none())
-         .then(scrawl_capture::handoff::default_config_path);
-         self.effective_config_with(legacy.as_deref(), |name| std::env::var(name).ok())
+-        .then(scrawl_capture::handoff::default_config_path);
+-        self.effective_config_with(legacy.as_deref(), |name| std::env::var(name).ok())
++        self.effective_config_with(None, |name| std::env::var(name).ok())
      }
-@@ -145,7 +145,7 @@
-         if self.folder.is_none()
-             && !cfg!(test)
-             && !crate::app_paths::is_macos_test_build()
+ 
+     pub fn effective_config_with(
+@@ -138,18 +132,9 @@
+             .unwrap_or_else(|| crate::app_paths::annotations_dir().unwrap_or_default())
+     }
+ 
+-    /// Only discovery gets the old default as well. A custom data root (a
+-    /// fixture or a test build) must never enumerate the user's library.
++    /// Discover annotations only in Flow's folder or the user's chosen folder.
+     pub fn annotation_roots(&self) -> Vec<PathBuf> {
+-        let mut roots = vec![self.captures_dir()];
+-        if self.folder.is_none()
+-            && !cfg!(test)
+-            && !crate::app_paths::is_macos_test_build()
 -            && std::env::var_os("HEX_APPLICATION_SUPPORT_DIR").is_none()
-+            && std::env::var_os("FLOW_ENGINE_DIR").is_none()
-         {
-             roots.push(scrawl_capture::handoff::builtin_captures_dir());
-         }
+-        {
+-            roots.push(scrawl_capture::handoff::builtin_captures_dir());
+-        }
+-        roots
++        vec![self.captures_dir()]
+     }
+ 
+     pub fn retention(&self) -> scrawl_capture::retention::Policy {
 --- a/src/labs.rs
 +++ b/src/labs.rs
 @@ -100,6 +100,8 @@
