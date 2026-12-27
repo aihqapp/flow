@@ -1,5 +1,7 @@
-//! A single, reviewed Accessibility press through an external controller.
+//! Reviewed Accessibility presses through an external controller.
 mod controller;
+mod plan;
+pub use plan::Plan;
 #[cfg(test)]
 mod tests;
 
@@ -41,7 +43,7 @@ fn label(text: &str) -> Result<&str> {
     Ok(name)
 }
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq)]
 struct Bounds {
     x: f64,
     y: f64,
@@ -49,7 +51,7 @@ struct Bounds {
     height: f64,
 }
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq)]
 struct Window {
     pid: u32,
     window_id: u32,
@@ -215,21 +217,17 @@ impl Task {
     }
 }
 
-impl Reviewed for Task {
+impl Target {
     fn preview(&self) -> String {
-        let Some((_, target)) = &self.pending else {
-            return "No native action pending.".into();
-        };
         format!(
             "Press {:?} once in {:?} (PID {}, window {})?",
-            target.button.name, target.window.app_name, target.window.pid, target.window.window_id
+            self.button.name, self.window.app_name, self.window.pid, self.window.window_id
         )
     }
 
-    fn approve(&mut self) -> Result<String> {
-        let (mut controller, target) = self.pending.take().context("No native action pending.")?;
-        let current = inspect(&mut controller, target.window.pid, &target.button.name)?;
-        ensure!(current == target, "Target changed. Start a new task.");
+    fn press(&self, controller: &mut Controller) -> Result<String> {
+        let current = inspect(controller, self.window.pid, &self.button.name)?;
+        ensure!(current == *self, "Target changed. Start a new task.");
         let response = controller
             .request(json!({"cmd":"ax_press","ref": current.button.reference}))
             .context("Press unconfirmed. Check the app before trying again.")?;
@@ -238,6 +236,20 @@ impl Reviewed for Task {
             "Press unconfirmed. Check the app before trying again."
         );
         Ok("Controller confirmed one button press.".into())
+    }
+}
+
+impl Reviewed for Task {
+    fn preview(&self) -> String {
+        let Some((_, target)) = &self.pending else {
+            return "No native action pending.".into();
+        };
+        target.preview()
+    }
+
+    fn approve(&mut self) -> Result<String> {
+        let (mut controller, target) = self.pending.take().context("No native action pending.")?;
+        target.press(&mut controller)
     }
 
     fn stop(&mut self) {

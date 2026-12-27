@@ -24,6 +24,44 @@ enum VoiceModelTests {
             } else {
                 try emit(["event": "list", "key": repo, "threads": ["review": "existing"]])
             }
+        case "history":
+            precondition(input["repo"] as? String == input["key"] as? String)
+            precondition(input["expected"] as? String == "existing")
+            precondition(input["conversation"] as? String == "review")
+            let offset = input["offset"] as! Int
+            if offset == 0 {
+                try emit(["event": "history", "thread": "existing", "next": 1,
+                          "turns": [["question": "first", "answer": "one"]]])
+            } else {
+                precondition(offset == 1)
+                let changed = (input["repo"] as! String).hasSuffix("changed")
+                try emit(["event": "history", "thread": changed ? "other" : "existing",
+                          "turns": [["question": "second", "answer": "two"]]])
+            }
+        case "start":
+            precondition(input["text"] as? String == "test task")
+            try emit(["event": "progress", "steps": ["inspect"], "text": "Planning"])
+            let pause = try request()
+            precondition(pause["op"] as? String == "pause")
+            try emit(["event": "progress", "steps": ["inspect"], "paused": true])
+            let resume = try request()
+            precondition(resume["op"] as? String == "resume" && resume["text"] as? String == "continue")
+            try emit(["event": "question", "token": "q1", "text": "Which?"])
+            let answer = try request()
+            precondition(answer["op"] as? String == "answer" && answer["token"] as? String == "q1"
+                         && answer["text"] as? String == "first")
+            for token in ["a1", "a2"] {
+                try emit(["event": "approval", "token": token, "text": "Do it?",
+                          "actions": [["name": "press", "details": "Blue"]]])
+                let decision = try request()
+                if decision["op"] as? String == "cancel" {
+                    try emit(["event": "cancelled", "text": "Stopped"])
+                    return
+                }
+                precondition(decision["op"] as? String == (token == "a1" ? "deny" : "approve"))
+                precondition(decision["token"] as? String == token)
+            }
+            try emit(["event": "result", "text": "Confirmed"])
         case "ask":
             precondition(input["repo"] as? String == input["key"] as? String)
             precondition(input["trust"] as? Bool == true)
@@ -61,6 +99,28 @@ enum VoiceModelTests {
 
     @MainActor static func main() async throws {
         if CommandLine.arguments.dropFirst().first == "desktop" { try fixture(); return }
+        if CommandLine.arguments.dropFirst().first == "runtime" {
+            let model = VoiceModel()
+            defer { model.shutdown() }
+            model.selectMode(.computer)
+            model.selectComputerMode(.tasks)
+            model.selectEngine(URL(fileURLWithPath: CommandLine.arguments[2]))
+            model.draft = "approval"
+            model.submit()
+            guard let task = model.task, task.stage == .review else { exit(1) }
+            task.start()
+            try await wait { task.stage == .approval || task.stage == .failed }
+            guard task.stage == .approval else {
+                print(task.status)
+                exit(2)
+            }
+            task.respond(.approve, prompt: task.promptID)
+            try await wait { task.stage == .question }
+            task.respond(.answer, text: "Yes", prompt: task.promptID)
+            try await wait { task.stage == .finished }
+            precondition(task.status == "Verified")
+            return
+        }
         let domain = "app.aihq.flow.test." + UUID().uuidString
         let prefs = UserDefaults(suiteName: domain)!
         defer { prefs.removePersistentDomain(forName: domain) }
@@ -75,6 +135,11 @@ enum VoiceModelTests {
         try await wait { !model.loading && !model.checking }
         precondition(model.hexVersion == "test" && model.names == ["review"])
         model.openChat("review")
+        precondition(model.phase == .restoring)
+        model.record()
+        try await wait { model.idle }
+        precondition(model.turns.map(\.question) == ["first", "second"])
+        precondition(model.turns.map(\.answer) == ["one", "two"])
         model.draft = "prefix"
         model.record()
         try await wait { model.phase == .recording }
@@ -82,26 +147,27 @@ enum VoiceModelTests {
         precondition(model.mode == .ask)
         model.finish()
         try await wait { model.idle }
-        precondition(model.draft == "prefix recorded words" && model.turns.isEmpty)
+        precondition(model.draft == "prefix recorded words" && model.turns.count == 2)
         model.draft += " edited"
         model.submit()
         model.submit()
         try await wait { model.idle }
-        precondition(model.turns.count == 1 && model.turns[0].answer == "review prefix recorded words edited")
+        precondition(model.turns.count == 3 && model.turns[2].answer == "review prefix recorded words edited")
         model.openChat(nil)
         model.draft = "separate"
         model.submit()
         try await wait { model.idle }
         precondition(model.conversation?.hasPrefix("voice-") == true && model.turns.count == 1)
         model.openChat("review")
-        precondition(model.turns.first?.question == "prefix recorded words edited")
+        try await wait { model.idle }
+        precondition(model.turns.first?.question == "first")
         model.draft = "slow"
         model.submit()
         model.cancel()
         model.draft = "fail"
         model.submit()
         try await wait { model.idle }
-        precondition(model.draft == "fail" && model.error == "Failed" && model.turns.count == 1)
+        precondition(model.draft == "fail" && model.error == "Failed" && model.turns.count == 2)
         model.record()
         try await wait { model.phase == .recording }
         model.cancel()
@@ -120,7 +186,46 @@ enum VoiceModelTests {
         next.launch()
         try await wait { !next.loading }
         precondition(next.project == model.project && next.names.contains("review"))
+        next.openChat("review")
+        try await wait { next.idle }
+        precondition(next.turns.map(\.answer) == ["one", "two"])
+        next.selectProject(root.appending(path: "changed"))
+        try await wait { !next.loading }
+        next.openChat("review")
+        try await wait { next.idle }
+        precondition(next.historyUnavailable && !next.ready && next.turns.isEmpty)
+        next.openChat(nil)
+        precondition(next.ready)
         next.shutdown()
+
+        for cancel in [false, true] {
+            let task = FlowTask(goal: "test task", location: root) { Bridge(executable: executable) }
+            precondition(task.stage == .review)
+            task.start()
+            task.start()
+            try await wait { task.status == "Planning" }
+            task.respond(.pause)
+            try await wait { task.stage == .paused }
+            task.respond(.resume, text: "continue")
+            try await wait { task.stage == .question }
+            task.respond(.answer, text: "first", prompt: task.promptID)
+            try await wait { task.stage == .approval }
+            let id = task.promptID
+            task.respond(.deny, prompt: id)
+            try await wait { task.stage == .approval && task.promptID != id }
+            task.respond(.approve, prompt: id)
+            precondition(task.stage == .approval)
+            if cancel {
+                task.stop()
+                try await wait { task.stage == .failed }
+                precondition(task.status == "Stopped")
+            } else {
+                task.respond(.approve, prompt: task.promptID)
+                try await wait { task.stage == .finished }
+                precondition(task.status == "Confirmed")
+            }
+            task.shutdown()
+        }
         print("Voice model tests passed")
     }
 }

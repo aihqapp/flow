@@ -35,6 +35,26 @@ subsequent approval. A separate check drove the packaged window buttons
 through recording, draft review and submission with a fixture host and
 disposable Ask provider. The physical microphone was not used.
 
+The multi-step pass used synthetic “Click Blue, then click Green” through
+stock Hex file transcription, a loopback capture fixture and the native
+controller. After cancellation, a new review, approval, pause, resume and
+the second approval, the independent Practice outline showed 2 and
+Blue → Green. A stale approval did nothing. The Ask pass used real Codex
+CLI 0.174.0 with a disposable home. Recreating the model twice restored
+both complete question/answer pairs, including a follow-up after deleting
+the source file. Only linked local exec rollouts are supported. Archives,
+unrelated sessions, traces and incomplete turns are excluded.
+
+Flow Tasks ran the original manager and direct vision runner with a
+disposable profile, fixed planner replies and a synthetic image. The
+SwiftUI model received stock Hex file transcription through a capture
+fixture. Each approval let the original native controller press a real
+button. The fixture restricted Accessibility calls to the test process
+and rejected coordinate fallback. A separate read confirmed two presses
+in order. Denial, cancellation, pause and replan used simulated actions.
+Live model planning over a personal desktop, physical microphone input
+and permission prompts on another Mac remain untested.
+
 On the desktop a selected conversation has to retain the same Codex
 thread ID. Refresh the sidebar after forgetting or replacing a link
 elsewhere. The controller connection also records the resolved path and
@@ -126,8 +146,15 @@ FLOW_TEST_CONTROLLER="$CONTROLLER" cargo test --locked --test native -- --ignore
 - [Input](../src/input.rs) owns the terminal, timing and explicit review.
 - [Desktop protocol](../src/desktop.rs) and [Swift bridge](../desktop/Bridge.swift)
   own the private JSONL transport. [VoiceModel](../desktop/VoiceModel.swift)
-  owns the UI transitions. Keep provider invocation, target inspection
-  and Hex requests in Rust.
+  owns the UI transitions. Keep Codex invocation, Buttons targeting and
+  Hex requests in Rust.
+- [Flow Tasks](../desktop/FlowTask.swift) uses the same Swift bridge to
+  launch a trusted external interpreter. The [one-task adapter](../desktop/runtime/FlowRuntime.py)
+  is the integration boundary for the original planner, its models and
+  desktop controls. The adapter depends on the manager's task state and
+  enriches direct action previews inside its disposable process. It never
+  writes to the original source. Check this contract after engine updates
+  and fail closed if a batch cannot be described completely.
 - [Ask](../src/ask.rs) and [Computer Use](../src/computer.rs) receive text.
   Neither depends on Hex's internal UI or settings.
 - [Conversation storage](../src/ask/conversations.rs) validates provider

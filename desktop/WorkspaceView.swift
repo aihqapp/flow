@@ -20,7 +20,7 @@ struct WorkspaceView: View {
                             .buttonStyle(.plain).accessibilityLabel("Dismiss")
                     }.font(.system(size: 13)).padding(.horizontal, 32).padding(.vertical, 10)
                 }
-                if model.phase != .reviewing {
+                if ![.reviewing, .paused, .task].contains(model.phase) {
                     Composer(model: model).padding(.horizontal, 28).padding(.bottom, 19)
                 }
             }.background(Color.paper)
@@ -44,7 +44,7 @@ struct WorkspaceView: View {
                     Text(model.project.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "No project selected")
                         .help(model.project?.path ?? "Choose a Git checkout")
                 } else {
-                    Text(verbatim: model.target.map { "\($0.name)  ·  PID \($0.id)" } ?? "No app selected")
+                    Text(verbatim: model.computerMode == .tasks ? "Across apps  ·  Original Flow" : model.target.map { "\($0.name)  ·  PID \($0.id)" } ?? "No app selected")
                 }
             }.lineLimit(1).truncationMode(.middle).font(.system(size: 12)).foregroundStyle(Color.muted)
             Spacer(minLength: 10)
@@ -56,12 +56,36 @@ struct WorkspaceView: View {
                     }.buttonStyle(ActionStyle()).disabled(!model.idle || model.loading)
                 }
             } else {
-                Button { model.showController = true } label: {
-                    Label(model.controller == nil ? "Controller" : "Connected",
-                          systemImage: model.controller == nil ? "gearshape" : "checkmark.shield")
-                }.buttonStyle(ActionStyle()).disabled(!model.idle || model.connecting)
+                Picker("Control mode", selection: Binding(get: { model.computerMode }, set: model.selectComputerMode)) {
+                    ForEach(ComputerMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.labelsHidden().pickerStyle(.segmented).fixedSize().disabled(!model.idle || model.connecting)
+                if model.computerMode == .tasks {
+                    Button(action: chooseEngine) { Image(systemName: "folder") }
+                        .buttonStyle(ActionStyle()).disabled(!model.idle).help("Select original Flow checkout")
+                        .accessibilityLabel("Select original Flow checkout")
+                } else {
+                    controllerButton
+                }
             }
         }.padding(.horizontal, 28).padding(.top, 18).frame(height: 86)
+    }
+
+    private var controllerButton: some View {
+        Button { model.showController = true } label: {
+            Label(model.controller == nil ? "Controller" : "Connected",
+                  systemImage: model.controller == nil ? "gearshape" : "checkmark.shield")
+        }.buttonStyle(ActionStyle()).disabled(!model.idle || model.connecting)
+    }
+
+    private func chooseEngine() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose the original Flow checkout you trust, including its .venv. Flow will run its code when you start a task."
+        panel.prompt = "Select Flow"
+        panel.directoryURL = model.engineSuggestion
+        if panel.runModal() == .OK, let folder = panel.url { model.selectEngine(folder) }
     }
 
     private func chooseProject() {
@@ -83,15 +107,22 @@ struct WorkspaceView: View {
                     Label("Choose project", systemImage: "folder.badge.plus")
                 }.buttonStyle(ActionStyle(main: true)).disabled(model.loading)
             }
+        } else if model.phase == .restoring {
+            Spacer()
+            Text("Reading the local Codex transcript…").foregroundStyle(Color.muted)
+            Spacer()
+        } else if model.historyUnavailable {
+            Intro(title: "Conversation unavailable",
+                  caption: "Check the Codex session and project, then refresh. Your draft is still here.") {
+                Button("Refresh conversations") {
+                    if let project = model.project { model.selectProject(project) }
+                }.buttonStyle(ActionStyle(main: true)).disabled(model.loading)
+            }
         } else if model.turns.isEmpty {
-            Intro(title: model.conversation == nil ? "What would you like to know?" : "Continue this conversation",
-                  caption: model.conversation == nil
-                    ? "Record a question or start with a suggestion. You can edit your words before sending."
-                    : "Codex keeps the earlier context. New answers will appear here.") {
-                if model.conversation == nil {
-                    Button("How does this project work?") { model.draft = "How does this project work?" }
-                    Button("What changed recently?") { model.draft = "What changed recently?" }
-                }
+            Intro(title: "What would you like to know?",
+                  caption: "Record a question or start with a suggestion. You can edit your words before sending.") {
+                Button("How does this project work?") { model.draft = "How does this project work?" }
+                Button("What changed recently?") { model.draft = "What changed recently?" }
             }.buttonStyle(ActionStyle()).disabled(!model.idle || !model.text.isEmpty)
         } else {
             ConversationView(model: model)
@@ -99,29 +130,34 @@ struct WorkspaceView: View {
     }
 
     @ViewBuilder private var computerContent: some View {
-        if model.phase == .reviewing {
-            VStack(spacing: 20) {
-                Image(systemName: "checkmark.shield").font(.system(size: 36)).foregroundStyle(Color.violet)
-                Text("Confirm one action").font(.system(size: 25, weight: .semibold, design: .rounded))
-                Text(verbatim: model.preview).font(.system(size: 17, weight: .medium))
-                    .textSelection(.enabled).multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("Check the app, window and button. A press cannot be undone.")
-                    .foregroundStyle(Color.muted).multilineTextAlignment(.center)
-                HStack(spacing: 16) {
-                    Button("Cancel", action: model.cancel).keyboardShortcut(.cancelAction)
-                    Button("Approve once", action: model.approve).buttonStyle(ActionStyle(main: true))
-                }.buttonStyle(ActionStyle())
-            }.padding(.horizontal, 34).frame(maxWidth: .infinity, maxHeight: .infinity)
+        if model.computerMode == .tasks {
+            if let task = model.task {
+                TaskView(task: task, dismiss: model.dismissTask)
+            } else if let engine = model.engine {
+                Intro(title: "What should Flow do?",
+                      caption: "Describe the full task. Flow can plan, act across apps and ask you for input.") {
+                    Label((engine.root.path as NSString).abbreviatingWithTildeInPath, systemImage: "folder")
+                        .lineLimit(1).truncationMode(.middle).foregroundStyle(Color.muted)
+                }
+            } else {
+                Intro(title: "Work across apps",
+                      caption: "Use your original Flow checkout and its Computer Use models and controllers. Choose a folder whose code you trust.") {
+                    Button(action: chooseEngine) {
+                        Label("Choose original Flow", systemImage: "folder")
+                    }.buttonStyle(ActionStyle(main: true))
+                }
+            }
+        } else if model.phase == .reviewing || model.phase == .paused {
+            SequenceView(model: model, id: model.reviewID).id(model.reviewID)
         } else if model.controller == nil {
             Intro(title: "Control a Mac app by voice",
-                  caption: "Connect your Flow controller to press a named button. You review the app and button before every press.") {
+                  caption: "Connect your Flow controller to press a sequence of named buttons. Review the target before each press.") {
                 Button { model.showController = true } label: {
                     Label(model.connecting ? "Connecting…" : "Connect controller", systemImage: "link")
                 }.buttonStyle(ActionStyle(main: true)).disabled(model.connecting)
             }
         } else {
-            Intro(title: model.target == nil ? "Choose a target" : (model.result.isEmpty ? "Which button should I press?" : "Press sent"),
+            Intro(title: model.target == nil ? "Choose a target" : (model.result.isEmpty ? "Which buttons should I press?" : "Sequence ended"),
                   caption: computerCaption) {
                 Button(action: model.practice) {
                     Label("Open practice window", systemImage: "target")
@@ -138,8 +174,8 @@ struct WorkspaceView: View {
         if !model.result.isEmpty {
             return model.result + (target.isPractice ? " Check the counter in Flow Practice." : " Check the target app for the result.")
         }
-        return target.isPractice ? "Say “Click the blue button.” After approval, the counter in Flow Practice should increase by one."
-            : "Say “Press” followed by the exact button name in \(target.name). Use a short English label."
+        return target.isPractice ? "Say “Click Blue, then click Green.” Review each press and check the order in Flow Practice."
+            : "Say “Press” followed by the exact button name in \(target.name). Use “then” between actions."
     }
 }
 
@@ -198,10 +234,17 @@ private struct ConversationView: View {
     @ObservedObject var model: VoiceModel
     var body: some View {
         ScrollViewReader { reader in
+            HStack {
+                Text("\(model.turns.count) " + (model.turns.count == 1 ? "turn" : "turns"))
+                Spacer()
+                Button("First") { if let id = model.turns.first?.id { reader.scrollTo(id, anchor: .top) } }
+                Button("Latest") { if let id = model.turns.last?.id { reader.scrollTo(id, anchor: .top) } }
+            }.buttonStyle(.plain).font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color.muted).padding(.horizontal, 32).padding(.top, 12)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
                     ForEach(model.turns) { turn in
-                        Text(turn.question).padding(.horizontal, 16).padding(.vertical, 11)
+                        Text(verbatim: turn.question).padding(.horizontal, 16).padding(.vertical, 11)
                             .background(Color.wash, in: RoundedRectangle(cornerRadius: 16))
                             .frame(maxWidth: .infinity, alignment: .trailing)
                             .padding(.leading, 44).id(turn.id)

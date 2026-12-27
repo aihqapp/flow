@@ -4,10 +4,11 @@ import AppKit
 @MainActor
 final class Practice: NSObject, NSApplicationDelegate {
     private let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 300, height: 232),
+        contentRect: NSRect(x: 0, y: 0, width: 320, height: 248),
         styleMask: [.titled, .closable], backing: .buffered, defer: false)
     private let counter = NSTextField(labelWithString: "0")
     private var presses = 0
+    private let sequence = NSTextField(labelWithString: "Click Blue, then click Green.")
 
     static func main() {
         let app = NSApplication.shared
@@ -38,16 +39,21 @@ final class Practice: NSObject, NSApplicationDelegate {
         counter.textColor = NSColor(srgbRed: 0.09, green: 0.10, blue: 0.21, alpha: 1)
         counter.setAccessibilityLabel("Button presses")
 
-        let blue = NSButton(title: "Blue", target: self, action: #selector(pressed))
-        blue.setAccessibilityLabel("Blue")
-        blue.controlSize = .large
-        blue.bezelColor = accent
-        blue.widthAnchor.constraint(equalToConstant: 180).isActive = true
-
-        let hint = NSTextField(labelWithString: "Try saying “Click Blue” in Flow.")
-        hint.font = .systemFont(ofSize: 13)
-        hint.textColor = .secondaryLabelColor
-        let stack = NSStackView(views: [caption, counter, blue, hint])
+        let buttons = NSStackView()
+        buttons.spacing = 8
+        for title in ["Blue", "Green", "Reset"] {
+            let button = NSButton(title: title, target: self, action: #selector(pressed(_:)))
+            button.setAccessibilityLabel(title)
+            button.controlSize = .large
+            if title != "Reset" { button.bezelColor = title == "Blue" ? accent : .systemGreen }
+            button.widthAnchor.constraint(equalToConstant: 82).isActive = true
+            buttons.addArrangedSubview(button)
+        }
+        sequence.font = .systemFont(ofSize: 13)
+        sequence.textColor = .secondaryLabelColor
+        sequence.lineBreakMode = .byTruncatingHead
+        sequence.widthAnchor.constraint(lessThanOrEqualToConstant: 288).isActive = true
+        let stack = NSStackView(views: [caption, counter, buttons, sequence])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 12
@@ -67,8 +73,10 @@ final class Practice: NSObject, NSApplicationDelegate {
         window.orderFrontRegardless()
     }
 
-    @objc private func pressed() {
-        presses += 1
+    @objc private func pressed(_ sender: NSButton) {
+        presses = sender.title == "Reset" ? 0 : presses + 1
+        let previous = String(sequence.stringValue.suffix(80))
+        sequence.stringValue = presses <= 1 ? sender.title : previous + " → " + sender.title
         counter.stringValue = String(presses)
     }
 

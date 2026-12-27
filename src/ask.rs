@@ -1,6 +1,7 @@
 //! Questions in a trusted Git worktree. Codex discovers the project's
 //! instructions and skills itself. Flow never grants persistent project trust.
 mod conversations;
+mod history;
 
 use crate::process::{bounded_text, capture, command, run};
 use anyhow::{Context, Result, ensure};
@@ -17,7 +18,7 @@ use tempfile::tempdir;
 use tempfile::tempfile;
 
 const ASK_TIMEOUT: Duration = Duration::from_secs(180);
-const INSTRUCTIONS: &str = "Answer this question about the current Git worktree. Follow applicable project instructions, relevant local skills and conventions. Inspect current files including uncommitted changes. Cite repository-relative paths for verified facts, distinguish inferences, and disclose missing access or unavailable skills. Answer only. Do not modify files, take external actions, request additional permissions or disclose secrets.";
+const INSTRUCTIONS: &str = "Answer this question about the current Git worktree. Follow applicable project instructions, relevant local skills and conventions. Inspect current files including uncommitted changes. Cite repository-relative paths for verified facts, distinguish inferences, and disclose missing access or unavailable skills. Answer only. Do not modify files, take external actions, request additional permissions or disclose secrets.\n\nQuestion:\n";
 
 pub enum ThreadSelection<'a> {
     ByName,
@@ -115,7 +116,7 @@ impl Workspace {
     ) -> Result<Answer> {
         ensure!(!question.trim().is_empty(), "Enter a question");
         let mut input = tempfile()?;
-        write!(input, "{INSTRUCTIONS}\n\nQuestion:\n{question}")?;
+        write!(input, "{INSTRUCTIONS}{question}")?;
         input.rewind()?;
 
         // Only the final message belongs in the answer. Keep the provider's

@@ -11,7 +11,7 @@ struct Composer: View {
         VStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 14) {
                 if model.idle {
-                    TextField(ask ? "Ask a question or record your voice…" : "Describe the button to press…",
+                    TextField(ask ? "Ask a question or record your voice…" : (model.computerMode == .tasks ? "Describe a task across apps…" : "Click Blue, then click Green…"),
                               text: $model.draft, axis: .vertical)
                         .font(.system(size: 15)).textFieldStyle(.plain)
                         .lineLimit(2...5).focused($focused)
@@ -27,7 +27,7 @@ struct Composer: View {
                         }
                         Spacer()
                         Button(action: model.submit) {
-                            Label(ask ? "Send to Codex" : "Review action", systemImage: ask ? "arrow.up" : "scope")
+                            Label(ask ? "Send to Codex" : (model.computerMode == .tasks ? "Review task" : "Review steps"), systemImage: ask ? "arrow.up" : "scope")
                         }.buttonStyle(ActionStyle(main: !model.text.isEmpty)).keyboardShortcut(.return, modifiers: .command)
                             .disabled(!model.ready || model.text.isEmpty)
                     }
@@ -52,7 +52,8 @@ struct Composer: View {
             return model.text.isEmpty ? "You can review every question before sending."
                 : "Sending lets Codex read this project and its instructions and save this conversation."
         }
-        return "Only a separate approval can press a button."
+        if model.computerMode == .tasks { return "You’ll review the task before Flow starts." }
+        return "Only a separate approval can press each button."
     }
 
     @ViewBuilder private var progress: some View {

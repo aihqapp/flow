@@ -25,21 +25,27 @@ starts with a stock Hex companion. There is no downstream Hex fork.
 The [compatibility record](compatibility.md) explains what was tested.
 Stock Hex supplies its own desktop UI. Flow Voice provides a separate
 macOS window for Ask and Computer Use. Both the window and optional CLI
-use the same Rust implementation. Voice input always produces a draft
+share the Rust speech, project and controller code. Flow Tasks also
+uses a separately installed original Flow runtime. Voice input always produces a draft
 for review. A transcript alone cannot send a question or press a button.
 
 - Ask supports one-off and named Codex conversations. Each turn requires
   explicit trust in the selected project. Flow checks the directory,
   checkout, Git metadata, Codex home and resolved executable path before
   resuming a saved thread. It cannot detect account changes inside the
-  same home. Conversation content belongs to Codex.
-- Computer Use defaults to simulation in the CLI. The desktop app
-  requires an explicitly connected controller and a selected app. Flow
-  Practice provides a disposable target with a real button and counter.
-  Each approval permits one macOS Accessibility button press. Flow checks
-  the window and target again after approval. The external helper is
-  required. Multi-step planning, typing, scrolling, screen capture,
-  continuous control and recovery are outside this implementation.
+  same home. Reopening a linked conversation loads the completed questions
+  and answers from Codex's local exec session. No new transcript store.
+- Computer Use defaults to simulation in the CLI. Desktop Buttons uses
+  a pinned app and window, one approval per step and no automatic retry.
+  Flow Practice reports count and order. Pause and replan affect pending
+  steps only.
+- Desktop Flow Tasks uses a trusted external Flow checkout for the actual
+  planner, controllers, verification and recovery. Review the goal before
+  starting. Approvals may cover a group of actions. Use pause, resume,
+  replan, answer, skip and stop within a single task. Persistent watchers,
+  overlay commands, locks and cross-task undo stay in the original app.
+  This is a migration bridge. Whether to distribute or replace the
+  external runtime is open.
 - Speech uses Hex's desktop API for live capture and its CLI for files.
   Neither command consumes ordinary dictation or meeting events.
 
@@ -49,11 +55,11 @@ for review. A transcript alone cannot send a question or press a button.
 |---|---|
 | Physical voice and upgrades | Run both input paths on two stock releases. Verify opt-out, cancellation, busy devices, microphone recovery and rollback. |
 | Repo-aware Ask | Verify account changes and recovery after CLI upgrades. Surface unavailable skills explicitly. Test longer conversations and project changes. |
-| Computer Use | Define a distributable helper contract, verify post-action state and test takeover and recovery before adding more actions. Measure continuous speech separately. |
+| Computer Use | Define a distributable helper contract, validate live planning, post-action verification and manual takeover on a dedicated Mac. Measure continuous speech separately. |
 | Writing | Check per-app style, selection, preview, undo and exactly one landing. Preserve the input on error. |
 | Annotate | Verify the reviewed crop reaches only the intended conversation. Measure idle overhead and cancellation before adding clips. |
 
-Notes, history, spoken replies, transfer and sync remain future work.
+Notes, global activity history, spoken replies, transfer and sync remain future work.
 The local companion build uses an ad hoc signature. Distribution signing,
 installers, Windows UI, update policy and release date remain open.
 Keep the companion independent of Hex's repository and release cycle.
