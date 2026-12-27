@@ -1,0 +1,67 @@
+# Checking a stock Hex release
+
+Keep the desktop installation independent. Flow has no dependency on a
+Hex source checkout, patched binary, private settings layout or model files.
+
+## Observations from the first trial
+
+The initial live checks used macOS on Apple silicon, Hex desktop and CLI
+3.9.1, local API 2, CLI schema 6, Codex CLI 0.174.0 and Rust 1.100.1.
+
+| Check | Evidence | Limit |
+|---|---|---|
+| Desktop | `doctor --json` reported matching versions, `serviceCapture: true` and `dictationPartials: false`. | This host advertises whole-turn capture. Partial transcripts can vary with host and model. |
+| Ask | Synthetic speech through `hex transcribe` and real Codex answered the same question differently in two disposable Git repositories. Each cited the right uncommitted condition and included distinct root, subdirectory and skill references. | One turn per checkout. A passing fixture does not guarantee every project skill is discovered. |
+| Computer Use | Synthetic speech through the installed CLI resulted in zero simulated clicks after denial and one after approval. | No real desktop effects. |
+| Microphone protocol | Loopback fixtures covered authentication, ownership, heartbeat, finish, cancellation and interruption. A separate simulated terminal run verified those actions at the CLI. | No physical microphone or live call test. File transcription and live recording are different paths. |
+| Upgrades | Compared [3.9.0 to 3.9.1](https://github.com/anomalyco/hex/compare/v3.9.0...v3.9.1) at source level. The local API entry point and dictation route matched. Labs gained four entries, including two macOS meeting features. A simulated newer host with extra fields passed the v2 check. | Only 3.9.1 ran live. No install, rollback or cross-version guarantee. |
+
+## Recheck on each candidate
+
+1. Record the installed desktop version, CLI version, platform, model,
+   channel and Flow revision. Use disposable profiles for update and rollback
+   experiments. Keep a restorable copy of the prior profile.
+2. Test the same Flow commit on the previous host and candidate. Verify
+   the [desktop contract](https://github.com/anomalyco/hex/blob/v3.9.1/sdk/typescript/README.md#L174-L221)
+   and [file transcription contract](https://github.com/anomalyco/hex/blob/v3.9.1/docs/cli.md#L225-L253)
+   at the candidate tag. Review CLI version, capabilities, auth, lease,
+   error behavior and retention. Unsupported schemas need review before
+   changing version checks.
+3. Run the offline suite and host checks below. For the live checks, use
+   macOS with the Samantha voice, a running Hex desktop, an installed English
+   model and a signed-in Codex CLI. The second test sends synthetic fixture
+   content to Codex and can use paid quota.
+
+```sh
+cargo test --locked
+cargo run --locked -- doctor --json
+cargo test --locked --test stock stock_hex_to_computer_simulation -- --ignored --nocapture
+cargo test --locked --test stock stock_hex_to_two_codex_workspaces -- --ignored --nocapture
+```
+
+4. With consent, test `--voice` in a terminal. Verify initial capture,
+   a hold longer than one heartbeat, finish, cancellation and Ctrl+C.
+   Test a busy host, missing model, Bluetooth device loss and interrupted
+   speech. Inspect whether text, clipboard, Paste last, History, audio or
+   logs changed after restart. Confirm the user's other recording survives.
+5. Compare the available Labs, device choices, meeting setup, recording,
+   transcript, export and retention against the same stock release. Check
+   idle behavior and opt-in choices. Do not enable features just to make a
+   test pass. A meeting must never dispatch a command.
+6. Record pass, failure or untested for each platform. Test rollback with
+   the corresponding profile copy. Keep the previous known-good combination
+   available if a required path regresses. A successful doctor report alone
+   does not qualify a release.
+
+## Where to make changes
+
+- [Desktop adapter](../src/hex.rs) owns discovery, capability checks,
+  credentials, capture leases and cleanup.
+- [CLI adapter](../src/hex/cli.rs) owns the file transcript schema and
+  matching CLI check. File input can work independently of live capture.
+- [Input](../src/input.rs) owns the terminal, timing and explicit review.
+- [Ask](../src/ask.rs) and [Computer Use](../src/computer.rs) receive text.
+  Neither depends on Hex's internal UI or settings.
+
+Collect only synthetic or redacted evidence. Keep discovery files, private
+recordings, credentials and local project paths out of commits and issues.
