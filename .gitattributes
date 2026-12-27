@@ -1,0 +1,2 @@
+upstream/hex/** -text -whitespace linguist-vendored
+integration/*.patch -whitespace
