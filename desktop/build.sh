@@ -1,10 +1,11 @@
 #!/bin/bash
-# The controller is built from this checkout and ships inside the signed bundle.
+# Build the integrated desktop from pinned sources. No installed Hex is used.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export MACOSX_DEPLOYMENT_TARGET=14.0
+export MACOSX_DEPLOYMENT_TARGET=15.0
 out="${CARGO_TARGET_DIR:-target}"
 cargo build --locked --release
+out=$(cd "$out" && pwd -P)
 work=$(mktemp -d "$out/desktop.XXXXXXXX")
 trap 'rm -r "$work"' EXIT
 app="$work/Flow Voice.app"
@@ -16,15 +17,20 @@ cp desktop/Info.plist "$app/Contents/Info.plist"
 cp "$out/release/flow" "$bin/flow"
 cp "$out/release/flow-control" "$bin/flow-control"
 swiftc -swift-version 5 -parse-as-library -O desktop/Practice/Practice.swift -o "$practice/Contents/MacOS/FlowPractice"
-swiftc -swift-version 5 -parse-as-library -O desktop/*.swift -o "$bin/FlowVoice"
+stage=$work/engine
+integration/stage.sh "$stage"
+integration/build.sh "$stage" "$out/engine"
+cp "$out/engine/release/hex" "$bin/FlowVoice"
+cp "$out/engine/release/scrawl-helper" "$bin/scrawl-helper"
+cp "$stage/LICENSE" "$app/Contents/Resources/Hex-LICENSE"
+cp "$stage/THIRD_PARTY_NOTICES.md" integration/source.lock "$app/Contents/Resources/"
+HEX_SKIP_INSTALL_SCRIPT=1 HEX_CODESIGN_IDENTITY= HEX_TEAM_ID= \
+    bash "$stage/scripts/build-hex-microphone-driver.sh" "$app/Contents/Library"
 swiftc -swift-version 5 -parse-as-library desktop/Design.swift desktop/tools/Icon.swift -o "$work/icon"
 "$work/icon" "$work/Flow.iconset"
 iconutil -c icns "$work/Flow.iconset" -o "$app/Contents/Resources/Flow.icns"
-codesign --force --sign - --identifier app.aihq.flow.control "$bin/flow-control"
-codesign --force --sign - "$bin/flow"
-codesign --force --sign - "$practice"
-codesign --force --sign - "$app"
-codesign --verify --deep --strict "$app"
+/usr/bin/python3 desktop/sign.py "$app" "$out/Flow Voice.app" "$HOME/Applications/Flow Voice.app"
+desktop/tests/bundle.sh "$app"
 if [[ -e "$out/Flow Voice.app" ]]; then
     mv "$out/Flow Voice.app" "$work/previous.app"
 fi

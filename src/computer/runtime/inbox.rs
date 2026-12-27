@@ -14,7 +14,7 @@ use std::{
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
-pub(super) enum Command {
+pub(crate) enum Command {
     Approve {
         token: String,
     },
@@ -36,8 +36,8 @@ pub(super) enum Command {
     Cancel,
 }
 
-pub(super) struct Inbox {
-    rx: Receiver<Command>,
+pub(crate) struct Inbox {
+    rx: Receiver<(Command, String)>,
     started: Instant,
     limit: Option<Duration>,
 }
@@ -62,8 +62,13 @@ impl Inbox {
                 let Ok(cmd) = serde_json::from_slice::<Command>(&line) else {
                     break;
                 };
+                // The reader must keep accepting Stop even while the main
+                // thread is flushing a prior approval to the journal.
                 let stop = matches!(cmd, Command::Cancel);
-                if tx.send(cmd).is_err() || stop {
+                let Ok(raw) = String::from_utf8(line) else {
+                    break;
+                };
+                if tx.send((cmd, raw)).is_err() || stop {
                     break;
                 }
             }
@@ -89,7 +94,13 @@ impl Inbox {
                 .saturating_sub(begin.elapsed())
                 .min(Duration::from_millis(40));
             match self.rx.recv_timeout(timeout) {
-                Ok(cmd) => return Ok(Some(cmd)),
+                // Cancellation is recorded by the terminal event. Never
+                // wait for disk I/O before interrupting a worker.
+                Ok((Command::Cancel, _)) => return Ok(Some(Command::Cancel)),
+                Ok((cmd, line)) => {
+                    crate::computer::history::input(&line)?;
+                    return Ok(Some(cmd));
+                }
                 Err(RecvTimeoutError::Disconnected) => return Ok(Some(Command::Cancel)),
                 Err(RecvTimeoutError::Timeout) if begin.elapsed() >= duration => return Ok(None),
                 _ => {}

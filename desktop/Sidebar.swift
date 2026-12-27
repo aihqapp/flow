@@ -3,20 +3,11 @@ import SwiftUI
 struct Sidebar: View {
     @ObservedObject var model: VoiceModel
 
+    @Binding var showing: Bool
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                FlowMark()
-                Text("Flow").font(.system(size: 23, weight: .bold, design: .rounded))
-            }.padding(.leading, 9).padding(.top, 48).padding(.bottom, 26)
             Group {
-                ForEach(Mode.allCases, id: \.self) { mode in
-                    row(mode.rawValue, icon: mode.symbol, selected: model.mode == mode) {
-                        model.selectMode(mode)
-                    }.padding(.bottom, 4)
-                }
-                Rectangle().fill(Color.hairline).frame(height: 1)
-                    .padding(.vertical, 18).padding(.horizontal, 9)
                 if model.mode == .ask {
                     HStack {
                         Text("CONVERSATIONS").font(.system(size: 10.5, weight: .semibold)).tracking(0.8)
@@ -26,7 +17,7 @@ struct Sidebar: View {
                                 Image(systemName: "arrow.clockwise").font(.system(size: 13))
                             }.buttonStyle(.plain).help("Refresh conversations").accessibilityLabel("Refresh conversations")
                         }
-                        Button { model.openChat(nil) } label: {
+                        Button { showing = false; model.openChat(nil) } label: {
                             Image(systemName: "square.and.pencil").font(.system(size: 15))
                         }.buttonStyle(.plain).help("New conversation").accessibilityLabel("New conversation")
                         .keyboardShortcut("n").disabled(model.project == nil)
@@ -41,13 +32,26 @@ struct Sidebar: View {
                                 ForEach(model.names, id: \.self) { name in
                                     row(model.title(name), icon: "bubble.left",
                                         selected: name == model.conversation, compact: true) {
-                                        model.openChat(name)
+                                        showing = false; model.openChat(name)
                                     }.help(name)
                                 }
                             }
                         }
                     }
                 } else {
+                    row("Task history", icon: "clock.arrow.circlepath", selected: false) {
+                        showing = false; model.showTaskHistory = true
+                    }.help("Search tasks and configure local storage")
+                    Text("Mac window actions").font(.caption).foregroundStyle(Color.muted)
+                    HStack(spacing: 16) {
+                        Button { showing = false; model.undoLast(redo: false) } label: {
+                            Label("Undo last", systemImage: "arrow.uturn.backward")
+                        }.help("Review the last reversible native action. Browser undo stays in its session.")
+                        Button { showing = false; model.undoLast(redo: true) } label: {
+                            Label("Redo", systemImage: "arrow.uturn.forward")
+                        }
+                    }.buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.violet)
+                        .padding(.vertical, 13).disabled(model.controller == nil)
                     Text("HOW TO TRY IT").font(.system(size: 10.5, weight: .semibold)).tracking(0.8)
                         .foregroundStyle(Color.muted).padding(.horizontal, 10).padding(.bottom, 14)
                     ForEach(steps.indices, id: \.self) { i in
@@ -61,7 +65,7 @@ struct Sidebar: View {
             }.disabled(!model.idle || model.connecting || model.loading)
             Spacer(minLength: 14)
             if !model.watches.isEmpty {
-                Button { model.showWatches = true } label: {
+                Button { showing = false; model.showWatches = true } label: {
                     HStack {
                         Label("Watches", systemImage: model.matchedCount > 0 ? "bell.badge.fill" : "bell")
                         Spacer()
@@ -71,35 +75,25 @@ struct Sidebar: View {
                         .background(Color.wash, in: RoundedRectangle(cornerRadius: 10))
                 }.buttonStyle(.plain).padding(.bottom, 12)
             }
-            if model.hexVersion == nil && !model.checking,
-               let hex = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "anomaly.hex") {
-                Button("Open Hex") {
-                    NSWorkspace.shared.openApplication(at: hex, configuration: .init()) { _, _ in
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .seconds(1))
-                            model.checkHex()
-                        }
-                    }
-                }.buttonStyle(ActionStyle()).padding(.leading, 8).padding(.bottom, 12)
-            }
             HStack(spacing: 10) {
                 Circle().fill(model.hexVersion == nil ? Color.orange : .green).frame(width: 8, height: 8)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(model.hexVersion == nil ? (model.checking ? "Checking Hex" : "Hex unavailable") : "Hex connected")
+                    Text(model.hexVersion == nil ? (model.checking ? "Checking voice" : "Voice unavailable") : "Voice ready")
                         .font(.system(size: 13, weight: .medium))
-                    Text(model.hexVersion.map { "Version " + $0 } ?? "Start Hex, then retry")
+                    Text(model.hexVersion.map { "Hex " + $0 } ?? "Check dictation settings")
                         .font(.system(size: 11.5)).foregroundStyle(Color.muted)
                 }
                 Spacer()
                 Button(action: model.checkHex) { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.plain).foregroundStyle(Color.muted).disabled(model.checking)
-                    .help("Check Hex again").accessibilityLabel("Check Hex again")
+                    .help("Check voice again").accessibilityLabel("Check voice again")
             }.padding(.horizontal, 10).padding(.bottom, 23)
-        }.padding(.horizontal, 14).frame(maxHeight: .infinity).background(Color.rail)
+        }.padding(.top, 20).padding(.horizontal, 14).frame(maxHeight: .infinity).background(Color.rail)
     }
 
     private var steps: [String] {
-        model.computerMode == .tasks
+        if model.options.browser { return ["Open a temporary browser session.", "Review a command or use the browser examples.", "Use Undo last before Finish. Browser undo ends with the session."] }
+        return model.computerMode == .tasks
             ? ["Choose one app or open Flow Practice.", "Record a command or pick an example.", "Review the app and planner.", "Approve one step at a time. Pause to change the plan."]
             : ["Open Flow Practice.", "Say “Click Blue, then click Green.”", "Review each press."]
     }

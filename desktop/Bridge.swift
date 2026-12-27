@@ -1,6 +1,15 @@
 import Darwin
 import Foundation
 
+// Use the same absolute search path for Ask and the setup checklist.
+func desktopEnvironment() -> [String: String] {
+    var environment = ProcessInfo.processInfo.environment
+    let absolute = (environment["PATH"] ?? "").split(separator: ":").filter { $0.hasPrefix("/") }
+    let fallback = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    environment["PATH"] = (absolute.map(String.init) + fallback).joined(separator: ":")
+    return environment
+}
+
 struct WindowControl: Decodable {
     struct Bounds: Decodable {
         let x, y, width, height: Double
@@ -50,6 +59,8 @@ struct DesktopEvent: Decodable {
     var paused: Bool?
     var controls: [WindowControl]?
     var actions: [ProposedAction]?
+    var undoEntry: String?
+    var undoChange: String?
 }
 
 @MainActor
@@ -108,11 +119,7 @@ private final class DesktopCall {
             process.standardInput = input
             process.standardOutput = output
             process.standardError = FileHandle.nullDevice
-            var environment = ProcessInfo.processInfo.environment
-            let absolute = (environment["PATH"] ?? "").split(separator: ":").filter { $0.hasPrefix("/") }
-            let fallback = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-            environment["PATH"] = (absolute.map(String.init) + fallback).joined(separator: ":")
-            process.environment = environment
+            process.environment = desktopEnvironment()
 
             let stdin = input.fileHandleForWriting.fileDescriptor
             let stdout = output.fileHandleForReading.fileDescriptor

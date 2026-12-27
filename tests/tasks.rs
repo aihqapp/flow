@@ -16,7 +16,7 @@ fn start(dir: &Path, request: Value) -> Child {
         .env("HOME", dir)
         .env("CODEX_HOME", dir)
         .env("FLOW_DATA_DIR", dir.join("links"))
-        .env("HEX_APPLICATION_SUPPORT_DIR", dir)
+        .env("FLOW_ENGINE_DIR", dir)
         .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -1,0 +1,29 @@
+#!/bin/sh
+# Configure one clone. Leave existing hooks and shared hook directories alone.
+set -eu
+cd "$(dirname "$0")/.."
+test "$(git rev-parse --show-toplevel)" = "$(pwd -P)"
+if git config --get core.hooksPath >/dev/null || test -d .husky; then
+  echo "Existing hook manager detected. Wire the commit gate there." >&2
+  exit 1
+fi
+node .githooks/commit-gate.mjs --self-test
+hook=$(git rev-parse --git-path hooks/commit-msg)
+command='exec node .githooks/commit-gate.mjs "$1"'
+if test -e "$hook" || test -L "$hook"; then
+  if test -L "$hook" || ! test -f "$hook" || ! grep -Fxq "$command" "$hook" || ! test -x "$hook"; then
+    echo "Existing commit-msg hook left untouched. Check its wiring." >&2
+    exit 1
+  fi
+else
+  mkdir -p "$(dirname "$hook")"
+  (set -C; printf '%s\n' '#!/bin/sh' "$command" >"$hook")
+  chmod +x "$hook"
+fi
+git config --local fetch.prune true
+git config --local pull.ff only
+git config --local rerere.enabled true
+git config --local rerere.autoupdate false
+git config --local push.default simple
+git config --local push.autoSetupRemote true
+echo "Local Git defaults and commit gate ready"

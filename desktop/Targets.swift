@@ -7,6 +7,9 @@ struct TargetApp: Identifiable, Equatable {
     fileprivate let application: NSRunningApplication?
     fileprivate let helper: Process?
 
+    static let browser = TargetApp(id: -1, name: "Isolated browser", application: nil, helper: nil)
+    static let previous = TargetApp(id: -2, name: "Previous action", application: nil, helper: nil)
+
     var isPractice: Bool { helper != nil }
 
     // NSRunningApplication equality distinguishes launches even when a PID is reused.

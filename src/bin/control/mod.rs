@@ -45,7 +45,7 @@ struct Node {
     enabled: bool,
     focused: bool,
     secure: bool,
-    #[serde(skip)]
+    identifier: String,
     incomplete_text: bool,
     bounds: Option<Bounds>,
 }
@@ -75,6 +75,11 @@ impl Node {
         }
         Ok(Self {
             reference: format!("c{}", index + 1),
+            identifier: if secure {
+                String::new()
+            } else {
+                element.text("AXIdentifier")
+            },
             role,
             subrole,
             name,

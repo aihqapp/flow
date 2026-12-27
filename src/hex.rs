@@ -1,4 +1,4 @@
-//! Stock Hex desktop local API v2. See anomalyco/hex v3.9.1,
+//! Bundled speech engine local API v2. See anomalyco/hex v3.9.1,
 //! src/local_api/{discovery,dictation}.rs and sdk/typescript/src/client.ts.
 use std::{fs::File, io::Read, path::Path, sync::Arc, thread, time::Duration};
 
@@ -6,9 +6,12 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, de::DeserializeOwned};
 use ureq::{Agent, Body, http::Response};
 
+mod engine;
+use engine::Engine;
+
 const API: &str = "2";
 const CONTROL: Duration = Duration::from_secs(4);
-// Hex gives the recognizer up to 120 seconds to finish.
+// The engine gives the recognizer up to 120 seconds to finish.
 const FINISH: Duration = Duration::from_secs(125);
 
 #[derive(Deserialize)]
@@ -25,6 +28,8 @@ pub struct Hex {
     agent: Agent,
     base: String,
     bearer: String,
+    engine: Engine,
+    pid: u32,
 }
 
 pub struct Status {
@@ -61,10 +66,13 @@ fn valid_token(value: &str) -> bool {
 
 // Never include server bodies, headers or deserialization errors in CLI diagnostics.
 fn check(response: Result<Response<Body>, ureq::Error>, expected: u16) -> Result<Body> {
-    let response =
-        response.map_err(|_| anyhow!("Could not reach Hex. Check that Hex desktop is running."))?;
+    let response = response
+        .map_err(|_| anyhow!("Cannot reach the speech service. Check that Flow is running."))?;
     let status = response.status().as_u16();
-    ensure!(status == expected, "Hex request failed (HTTP {status})");
+    ensure!(
+        status == expected,
+        "Flow engine request failed (HTTP {status})"
+    );
     Ok(response.into_body())
 }
 
@@ -72,25 +80,21 @@ fn decode<T: DeserializeOwned>(mut body: Body) -> Result<T> {
     body.with_config()
         .limit(1024 * 1024)
         .read_json()
-        .map_err(|_| anyhow!("Invalid or oversized Hex response"))
+        .map_err(|_| anyhow!("Invalid or oversized Flow engine response"))
 }
 
 impl Hex {
     pub fn discover() -> Result<Self> {
-        let directory = match std::env::var_os("HEX_APPLICATION_SUPPORT_DIR") {
-            Some(path) => path.into(),
-            None => dirs::data_dir()
-                .context("Could not locate the Hex data directory")?
-                .join("hex"),
-        };
-        ensure!(
-            directory.is_absolute(),
-            "Use an absolute Hex data directory"
-        );
-        Self::from_file(&directory.join("local-api.json"))
+        let engine = Engine::locate()?;
+        Self::connect(&engine.discovery(), engine)
     }
 
+    #[cfg(test)]
     fn from_file(path: &Path) -> Result<Self> {
+        Self::connect(path, Engine::fixture()?)
+    }
+
+    fn connect(path: &Path, engine: Engine) -> Result<Self> {
         let mut options = File::options();
         options.read(true);
         #[cfg(unix)]
@@ -100,11 +104,11 @@ impl Hex {
         }
         let file = options
             .open(path)
-            .context("Cannot read local-api.json. Start Hex desktop first.")?;
+            .context("Cannot read local-api.json. Start Flow first.")?;
         let metadata = file.metadata()?;
         ensure!(
             metadata.is_file() && metadata.len() <= 4096,
-            "Invalid Hex discovery file"
+            "Invalid Flow engine discovery file"
         );
         #[cfg(unix)]
         {
@@ -113,17 +117,20 @@ impl Hex {
             let uid = unsafe { libc::geteuid() };
             ensure!(
                 metadata.uid() == uid && metadata.mode() & 0o077 == 0,
-                "Hex discovery file must be private to your account"
+                "Flow engine discovery file must be private to your account"
             );
         }
         let info: Discovery = serde_json::from_reader(file.take(4096))
-            .map_err(|_| anyhow!("Invalid Hex discovery file"))?;
-        ensure!(info.api_version == API, "Flow requires Hex local API v2");
+            .map_err(|_| anyhow!("Invalid Flow engine discovery file"))?;
+        ensure!(info.api_version == API, "Flow requires speech API v2");
         ensure!(
             info.port != 0 && info.pid != 0 && valid_token(&info.token),
-            "Invalid Hex discovery data"
+            "Invalid Flow engine discovery data"
         );
+        engine.verify(info.pid)?;
         Ok(Self {
+            engine,
+            pid: info.pid,
             agent: Agent::config_builder()
                 .proxy(None)
                 .max_redirects(0)
@@ -137,6 +144,7 @@ impl Hex {
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        self.engine.verify(self.pid)?;
         decode(check(
             self.agent
                 .get(format!("{}{path}", self.base))
@@ -161,7 +169,7 @@ impl Hex {
             dictation_partials: bool,
         }
         let health: Health = self.get("/health")?;
-        ensure!(health.api_version == API, "Flow requires Hex local API v2");
+        ensure!(health.api_version == API, "Flow requires speech API v2");
         ensure!(
             !health.version.is_empty()
                 && health.version.len() <= 64
@@ -169,7 +177,7 @@ impl Hex {
                     .version
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b".-+".contains(&c)),
-            "Invalid Hex version"
+            "Invalid engine version"
         );
         let caps: Capabilities = self.get("/capabilities")?;
         Ok(Status {
@@ -183,19 +191,25 @@ impl Hex {
     pub fn start(&self) -> Result<Recording> {
         ensure!(
             self.status()?.service_capture,
-            "This Hex instance does not offer desktop microphone capture"
+            "This Flow engine does not offer desktop microphone capture"
         );
         ensure!(!crate::interrupted(), "Cancelled");
+        self.engine.verify(self.pid)?;
         let response = self
             .agent
             .post(format!("{}/dictations", self.base))
             .header("Authorization", &self.bearer)
             .header("Content-Type", "application/json")
             .send(r#"{"source":"Flow"}"#);
+        if response.as_ref().is_ok_and(|r| r.status().as_u16() == 409) {
+            bail!(
+                "Flow declined capture. Check for another recording or an unavailable microphone."
+            );
+        }
         let capture: Capture = decode(check(response, 201)?)?;
         ensure!(
             valid_token(&capture.owner_token),
-            "Invalid Hex capture credentials"
+            "Invalid Flow capture credentials"
         );
         Ok(Recording {
             session: Arc::new(Session {
@@ -209,6 +223,7 @@ impl Hex {
 
 impl Session {
     fn command(&self, action: &str, timeout: Duration, expected: u16) -> Result<Body> {
+        self.hex.engine.verify(self.hex.pid)?;
         let response = self
             .hex
             .agent
@@ -245,7 +260,7 @@ impl Recording {
         self.finish_until(crate::interrupted)
     }
 
-    fn finish_until(mut self, stopped: impl Fn() -> bool) -> Result<String> {
+    pub(crate) fn finish_until(mut self, mut stopped: impl FnMut() -> bool) -> Result<String> {
         ensure!(!stopped(), "Cancelled");
         // The blocking request may outlive cancellation. Only this caller can
         // publish a transcript. The worker has no output or cleanup actions.
@@ -266,7 +281,7 @@ impl Recording {
         }
         let transcript = worker
             .join()
-            .map_err(|_| anyhow!("Hex finish worker failed"))??;
+            .map_err(|_| anyhow!("Flow finish worker failed"))??;
         self.active = false;
         ensure!(!stopped(), "Cancelled");
         Ok(transcript)
@@ -291,3 +306,4 @@ impl Drop for Recording {
 mod tests;
 
 pub mod cli;
+mod levels;

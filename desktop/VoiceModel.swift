@@ -15,7 +15,7 @@ enum Phase {
     var label: String {
         switch self {
         case .idle: return ""
-        case .starting: return "Starting Hex…"
+        case .starting: return "Starting voice input…"
         case .recording: return "Listening"
         case .transcribing: return "Transcribing…"
         case .restoring: return "Restoring conversation…"
@@ -77,6 +77,10 @@ final class VoiceModel: ObservableObject {
     @Published private(set) var watches = [WindowWatch]()
     private var observers = [UUID: Bridge]()
     private let executable: URL?
+    var flowExecutable: URL { executable ?? Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/flow") }
+    @Published var showingTools = false
+    @Published var showTaskHistory = false
+    private let undoStack = UndoStack()
     var matchedCount: Int { watches.filter { $0.state == .matched }.count }
     @Published private(set) var task: FlowTask?
     @Published private(set) var steps = [String]()
@@ -115,6 +119,7 @@ final class VoiceModel: ObservableObject {
     var idle: Bool { phase == .idle }
     var ready: Bool {
         if mode == .ask { return workspace != nil && !loading && !historyUnavailable }
+        if computerMode == .tasks && options.browser { return true }
         return controller != nil && target != nil && !connecting
     }
     var text: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -215,6 +220,7 @@ final class VoiceModel: ObservableObject {
         guard idle, !loading, !connecting, mode != next else { return }
         if mode == .ask { drafts[conversation] = draft }
         mode = next
+        options.browser = false
         draft = next == .ask ? drafts[conversation] ?? "" : ""
         error = ""
         result = ""
@@ -236,16 +242,56 @@ final class VoiceModel: ObservableObject {
     func selectComputerMode(_ next: ComputerMode) {
         guard idle, !connecting, mode == .computer, computerMode != next else { return }
         resetSharing()
+        options.browser = false
         computerMode = next
         draft = ""
         result = ""
         error = ""
     }
 
+    enum Surface: String, CaseIterable {
+        case tasks = "Flow Tasks", browser = "Browser", buttons = "Buttons"
+    }
+
+    var surface: Surface { computerMode == .buttons ? .buttons : options.browser ? .browser : .tasks }
+
+    func selectSurface(_ next: Surface) {
+        guard idle, mode == .computer, !connecting, next != surface else { return }
+        selectComputerMode(next == .buttons ? .buttons : .tasks)
+        options.browser = next == .browser
+        resetSharing()
+        error = ""
+        result = ""
+        draft = ""
+        if next != .browser && helper == nil { connect() }
+    }
+
+    func replayTask(_ goal: String, kind: String) {
+        guard mode == .computer, idle, !connecting else { return }
+        selectSurface(kind == "browser" ? .browser : kind == "computer" ? .buttons : .tasks)
+        resetSharing()
+        options.planner = .offline
+        if kind == "watch" {
+            watchText = goal
+            showWatches = true
+        } else { draft = goal }
+    }
+
+    func undoLast(redo: Bool) {
+        guard mode == .computer, idle, !connecting, let helper else { return }
+        error = ""
+        result = ""
+        task = FlowTask(goal: redo ? "Redo the last undone Mac window action" : "Undo the last reversible Mac window action",
+                        target: .previous, options: TaskOptions(), targets: targets,
+                        controller: helper.url, identity: helper.identity, runtime: operation,
+                        stack: undoStack, redo: redo)
+        phase = .task
+    }
+
     func dismissTask() {
         guard let task, [.review, .finished, .failed].contains(task.stage) else { return }
         if task.stage != .review {
-            draft = ""
+            if task.redo == nil { draft = "" }
             resetSharing()
         }
         task.shutdown()
@@ -394,7 +440,7 @@ final class VoiceModel: ObservableObject {
                 }
                 self.phase = .idle
             default:
-                self.failed(event, "Check that Hex is running and has an active speech model.")
+                self.failed(event, "Check your speech model in Dictation & settings.")
                 self.checkHex()
             }
         }
@@ -413,7 +459,17 @@ final class VoiceModel: ObservableObject {
         result = ""
         if mode == .ask { ask(text) }
         else if computerMode == .buttons { inspect(text) }
-        else if let helper, let target, check(target) {
+        else if !options.browser && ["undo last", "undo flow", "redo last", "redo flow"].contains(text.lowercased().trimmingCharacters(in: .punctuationCharacters)) {
+            undoLast(redo: text.lowercased().hasPrefix("redo"))
+        }
+        else {
+            let chosen: TargetApp
+            if options.browser {
+                chosen = .browser
+            } else {
+                guard helper != nil, let target, check(target) else { return }
+                chosen = target
+            }
             if !options.validProvider {
                 error = "Enter the port and model in planner settings, for example 1234/my-model."
                 return
@@ -422,8 +478,9 @@ final class VoiceModel: ObservableObject {
                 error = "Use a shorter task description."
                 return
             }
-            task = FlowTask(goal: text, target: target, options: options, targets: targets,
-                            controller: helper.url, identity: helper.identity, runtime: operation)
+            task = FlowTask(goal: text, target: chosen, options: options, targets: targets,
+                            controller: helper?.url ?? flowExecutable, identity: helper?.identity ?? "",
+                            runtime: operation, stack: undoStack)
             phase = .task
         }
     }
@@ -557,6 +614,7 @@ final class VoiceModel: ObservableObject {
     }
 
     func shutdown() {
+        undoStack.clear()
         for observer in observers.values { observer.cancel() }
         observers.removeAll()
         watches.removeAll()

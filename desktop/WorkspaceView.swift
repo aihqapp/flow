@@ -2,31 +2,39 @@ import SwiftUI
 
 struct WorkspaceView: View {
     @ObservedObject var model: VoiceModel
+    @ObservedObject var listener: ContinuousListener
 
     var body: some View {
-        HStack(spacing: 0) {
-            Sidebar(model: model).frame(width: 218)
-            Rectangle().fill(Color.hairline).frame(width: 1)
-            VStack(spacing: 0) {
-                header
-                Rectangle().fill(Color.hairline).frame(height: 1)
-                if model.mode == .ask { askContent } else { computerContent }
-                if !model.error.isEmpty {
-                    HStack(alignment: .top) {
-                        Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
-                        Text(model.error).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        Button { model.error = "" } label: { Image(systemName: "xmark") }
-                            .buttonStyle(.plain).accessibilityLabel("Dismiss")
-                    }.font(.system(size: 13)).padding(.horizontal, 32).padding(.vertical, 10)
-                }
-                if ![.reviewing, .paused, .task].contains(model.phase) {
-                    Composer(model: model).padding(.horizontal, 28).padding(.bottom, 19)
-                }
-            }.background(Color.paper)
-        }
-        .frame(minWidth: 834, minHeight: 590)
+        VStack(spacing: 0) {
+            header
+            Rectangle().fill(Color.hairline).frame(height: 1)
+            if model.mode == .computer && model.computerMode == .tasks {
+                ContinuousBar(listener: listener, model: model)
+                Divider()
+            }
+            if model.mode == .ask { askContent } else { computerContent }
+            if !model.error.isEmpty {
+                HStack(alignment: .top) {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+                    Text(model.error).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button { model.error = "" } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain).accessibilityLabel("Dismiss")
+                }.font(.system(size: 13)).padding(.horizontal, 32).padding(.vertical, 10)
+            }
+            if ![.reviewing, .paused, .task].contains(model.phase) {
+                Composer(model: model, listening: listener.active, holding: listener.holding).padding(.horizontal, 28).padding(.bottom, 19)
+            }
+        }.background(Color.paper)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: model.mode) { model.showingTools = false }
         .foregroundStyle(Color.ink).tint(Color.violet).ignoresSafeArea()
+        .sheet(isPresented: $model.showTaskHistory) {
+            TaskHistoryView(executable: model.flowExecutable, replay: model.replayTask)
+        }
+        .onChange(of: model.surface) { listener.stop(); listener.reply = "" }
+        .onChange(of: model.showTaskHistory) { if model.showTaskHistory { listener.stop() } }
+        .onDisappear { listener.stop() }
         .sheet(isPresented: $model.showController) { ControllerSheet(model: model) }
         .sheet(isPresented: $model.showWatches) { WatchSheet(model: model) }
         .onChange(of: model.matchedCount) {
@@ -44,15 +52,24 @@ struct WorkspaceView: View {
     private var header: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(model.mode.rawValue).font(.system(size: 19, weight: .semibold)).foregroundStyle(Color.ink)
+                Button { model.showingTools.toggle() } label: {
+                    Label(model.mode == .ask ? "Conversations" : "Task tools", systemImage: model.mode == .ask ? "bubble.left.and.bubble.right" : "clock.arrow.circlepath")
+                        .font(.system(size: 13, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $model.showingTools, arrowEdge: .bottom) {
+                    Sidebar(model: model, showing: $model.showingTools).frame(width: 284, height: 500)
+                }
                 if model.mode == .ask {
                     Text(model.project.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "No project selected")
                         .help(model.project?.path ?? "Choose a Git checkout")
+                } else if model.options.browser {
+                    Text("Private browser session")
                 } else {
                     Text(verbatim: model.target.map { "\($0.name)  ·  PID \($0.id)" } ?? "No app selected")
                 }
             }.lineLimit(1).truncationMode(.middle).font(.system(size: 12)).foregroundStyle(Color.muted)
-            Spacer(minLength: 10)
+            Spacer(minLength: 6)
             if model.mode == .ask {
                 if model.loading { ProgressView().controlSize(.small) }
                 if model.project != nil {
@@ -61,12 +78,12 @@ struct WorkspaceView: View {
                     }.buttonStyle(ActionStyle()).disabled(!model.idle || model.loading)
                 }
             } else {
-                Picker("Control mode", selection: Binding(get: { model.computerMode }, set: model.selectComputerMode)) {
-                    ForEach(ComputerMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                Picker("Control mode", selection: Binding(get: { model.surface }, set: model.selectSurface)) {
+                    ForEach(VoiceModel.Surface.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.labelsHidden().pickerStyle(.segmented).fixedSize().disabled(!model.idle || model.connecting)
-                controllerButton
+                if !model.options.browser { controllerButton }
             }
-        }.padding(.horizontal, 28).padding(.top, 18).frame(height: 86)
+        }.padding(.horizontal, 20).frame(height: 66)
     }
 
     private var controllerButton: some View {
@@ -119,9 +136,25 @@ struct WorkspaceView: View {
 
     @ViewBuilder private var computerContent: some View {
         if let task = model.task {
-            TaskView(task: task, dismiss: model.dismissTask)
+            TaskView(task: task, dismiss: model.dismissTask, listener: listener)
         } else if model.phase == .reviewing || model.phase == .paused {
             SequenceView(model: model, id: model.reviewID).id(model.reviewID)
+        } else if model.options.browser {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Label("Browse with Flow", systemImage: "globe").font(.title2.bold())
+                    Text("Use a temporary browser profile. Start with a URL, then ask Flow to find text, follow a link or fill a form.")
+                        .foregroundStyle(Color.muted)
+                    HStack {
+                        Button("Open a blank tab") { model.draft = "New tab" }
+                            .disabled(!model.text.isEmpty)
+                        Button { model.showPlanner = true } label: {
+                            Label("Planner · " + model.options.planner.rawValue, systemImage: "slider.horizontal.3")
+                        }.popover(isPresented: $model.showPlanner) { PlannerSettings(options: $model.options) }
+                    }.buttonStyle(ActionStyle())
+                    BrowserHelp()
+                }.frame(maxWidth: .infinity, alignment:.leading).padding(28)
+            }.disabled(!model.idle)
         } else if model.controller == nil {
             Intro(title: model.connecting ? "Checking access…" : "Allow Accessibility access",
                   caption: "Flow Voice uses its built-in controller to read and operate the window you choose.") {
@@ -238,12 +271,14 @@ private struct PlannerSettings: View {
                         .textFieldStyle(.roundedBorder)
                 }
                 Text("This model can receive the task, replies and window content. Only choose a provider you trust.")
-                Toggle("Include window screenshots", isOn: $options.vision)
+                if !options.browser { Toggle("Include window screenshots", isOn: $options.vision) }
             }
-            Divider()
-            Toggle("Allow switching apps after approval", isOn: $options.allowSwitch)
-            Text("Use “Focus” followed by the running app’s name to request a switch.")
-                .foregroundStyle(Color.muted)
+            if !options.browser {
+                Divider()
+                Toggle("Allow switching apps after approval", isOn: $options.allowSwitch)
+                Text("Use “Focus” followed by the running app’s name to request a switch.")
+                    .foregroundStyle(Color.muted)
+            }
             HStack { Spacer(); Button("Done") { dismiss() }.buttonStyle(ActionStyle(main: true)) }
         }.frame(width: 340).fixedSize(horizontal: false, vertical: true).padding(20)
     }

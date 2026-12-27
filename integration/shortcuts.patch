@@ -1,0 +1,90 @@
+--- a/src/cli.rs
++++ b/src/cli.rs
+@@ -32,6 +32,9 @@
+         /// Start in the menu bar without opening the window.
+         #[arg(long)]
+         hidden: bool,
++        /// Ignore global shortcuts for this process. Local API capture still works.
++        #[arg(long)]
++        no_shortcuts: bool,
+         /// Capture from this microphone instead of the saved one or the system default.
+         #[arg(long)]
+         device: Option<String>,
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -137,6 +137,18 @@
+     color_eyre::install()?;
+     app_paths::support_dir()?;
+     let cli = Cli::parse_from(mcp_alias_arguments(std::env::args_os().collect()));
++    // Fixtures must never respond to global shortcuts, including in listen mode.
++    if audio::uses_fixture()
++        || matches!(
++            &cli.command,
++            Some(Command::App {
++                no_shortcuts: true,
++                ..
++            })
++        )
++    {
++        shortcut_pause::disable_for_process();
++    }
+     let executable_name = std::env::current_exe()
+         .ok()
+         .and_then(|path| path.file_stem().map(ToOwned::to_owned));
+@@ -224,6 +236,7 @@
+         if bundled_watcher {
+             Command::App {
+                 hidden: false,
++                no_shortcuts: false,
+                 device: None,
+                 rune_args: Vec::new(),
+             }
+--- a/src/shortcut_pause.rs
++++ b/src/shortcut_pause.rs
+@@ -228,10 +228,22 @@
+     with(|machine| machine.reconcile(lab_on));
+ }
+ 
+-/// Whether every capture shortcut stays suspended: paused, or resuming.
++// Independent of the menu pause state. Reloading Labs or choosing Resume
++// must never reactivate a background test process.
++static DISABLED: AtomicBool = AtomicBool::new(false);
++
++pub fn disable_for_process() {
++    DISABLED.store(true, Ordering::Release);
++}
++
++pub fn disabled_for_process() -> bool {
++    DISABLED.load(Ordering::Acquire)
++}
++
++/// Whether every capture shortcut stays suspended: disabled, paused, or resuming.
+ /// Lock-free, because the taps ask it for every key they pass through.
+ pub fn suspended() -> bool {
+-    state() != State::Running
++    disabled_for_process() || state() != State::Running
+ }
+ 
+ /// Advances a pending resume with the keyboard as it is now, and reports
+--- a/src/suppression.rs
++++ b/src/suppression.rs
+@@ -607,6 +607,9 @@
+     event: EventRef,
+     user_info: *mut c_void,
+ ) -> EventRef {
++    if crate::shortcut_pause::disabled_for_process() {
++        return event;
++    }
+     if user_info.is_null() {
+         return event;
+     }
+@@ -724,6 +727,9 @@
+     event: EventRef,
+     user_info: *mut c_void,
+ ) -> EventRef {
++    if crate::shortcut_pause::disabled_for_process() {
++        return event;
++    }
+     if user_info.is_null() {
+         return event;
+     }

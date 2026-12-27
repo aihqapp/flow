@@ -17,10 +17,11 @@ fn fixture() -> TempDir {
     fs::write(dir.path().join("sample clip.wav"), b"synthetic fixture").unwrap();
     script(
         dir.path(),
-        "hex",
+        "FlowVoice",
         r#"
 [ "$#" = 3 ] && [ "$1" = transcribe ] && [ "$2" = --json ] || exit 1
 [ "$3" = "$HOME/sample clip.wav" ]
+[ "$FLOW_ENGINE_DIR" = "$HOME" ]
 echo '{"version":6,"status":"transcript","text":"Click the blue button."}'
 "#,
     );
@@ -48,7 +49,8 @@ fn run<'a>(dir: &TempDir, args: &[&str], input: impl Into<Reply<'a>>, success: b
             .env("HOME", &root)
             .env("CODEX_HOME", root.join(".codex"))
             .env("FLOW_DATA_DIR", root.join("links"))
-            .env("HEX_APPLICATION_SUPPORT_DIR", &root)
+            .env("FLOW_ENGINE_DIR", &root)
+            .env("FLOW_ENGINE_PATH", root.join("FlowVoice"))
             .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
             .args(args),
         input.into(),
@@ -85,7 +87,7 @@ fn unsupported_or_failed_transcription_keeps_diagnostics_private() {
         r#"echo '{"version":6,"status":"error","text":"private-trace"}'"#,
         "echo private-trace >&2; exit 1",
     ] {
-        script(dir.path(), "hex", response);
+        script(dir.path(), "FlowVoice", response);
         let output = run(&dir, &["computer", "--audio", "sample clip.wav"], "", false);
         assert!(!output.contains("click count"));
     }
@@ -231,4 +233,58 @@ echo '{"type":"turn.completed"}'
         true,
     );
     assert!(run(&dir, &list, "", true).is_empty());
+}
+
+#[test]
+fn packaged_speech_uses_only_its_sibling_and_private_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let bin = root.join("Flow.app/Contents/MacOS");
+    fs::create_dir_all(&bin).unwrap();
+    let helper = bin.join("flow");
+    fs::copy(env!("CARGO_BIN_EXE_flow"), &helper).unwrap();
+    fs::write(root.join("fixture.wav"), b"test").unwrap();
+    for decoy in ["hex", "FlowVoice"] {
+        script(
+            &root,
+            decoy,
+            r#"echo called > "$HOME/wrong-engine"; exit 1"#,
+        );
+    }
+    let invoke = |exe: &Path, override_path: bool| {
+        let mut command = Command::new(exe);
+        command
+            .current_dir(&root)
+            .env_clear()
+            .env("HOME", &root)
+            .env("PATH", root.as_os_str())
+            .args(["computer", "--audio", "fixture.wav"]);
+        if override_path {
+            command.env("FLOW_ENGINE_PATH", root.join("FlowVoice"));
+        }
+        interact(&mut command, Reply::Pipe("deny\n"))
+    };
+    assert!(
+        !invoke(Path::new(env!("CARGO_BIN_EXE_flow")), false)
+            .status
+            .success()
+    );
+    assert!(!invoke(&helper, true).status.success());
+    assert!(!root.join("wrong-engine").exists());
+    script(
+        &bin,
+        "FlowVoice",
+        r#"
+[ "$1" = transcribe ] && [ "$2" = --json ]
+[ -z "${FLOW_ENGINE_DIR+x}" ]
+echo sibling > "$HOME/used-engine"
+echo '{"version":6,"status":"transcript","text":"Click the blue button."}'
+"#,
+    );
+    assert!(invoke(&helper, true).status.success());
+    assert!(!root.join("wrong-engine").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("used-engine")).unwrap(),
+        "sibling\n"
+    );
 }

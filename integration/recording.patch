@@ -1,0 +1,398 @@
+--- a/src/app_settings/dictation_processing.rs
++++ b/src/app_settings/dictation_processing.rs
+@@ -33,6 +33,9 @@
+     pub browser_hosts: Vec<String>,
+     pub replacements: Vec<TextReplacement>,
+     pub transformations: Vec<String>,
++    /// Flow stores the optional override with the upstream mode. None follows Global.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub flow_style: Option<super::DictationStyle>,
+     pub post_processing: DictationPostProcessing,
+     /// The speech model and language this mode selects while it matches the
+     /// foreground app (Labs › Switch model with app). None means don't switch.
+--- a/src/app_settings/persistence.rs
++++ b/src/app_settings/persistence.rs
+@@ -245,7 +245,12 @@
+         let data = match fs::read(path) {
+             Ok(data) => data,
+             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+-                return Ok((Self::default(), false, None));
++                // A missing settings file is a new Flow install. Never change
++                // serde defaults for existing profiles or recovery from bad data.
++                let mut settings = Self::default();
++                settings.labs.keep_recordings = true;
++                settings.labs.history_actions = true;
++                return Ok((settings, false, None));
+             }
+             Err(error) => {
+                 tracing::warn!(path = %path.display(), %error, "could not read settings; using defaults without changing the file");
+--- a/src/dictation/cleanup/stage.rs
++++ b/src/dictation/cleanup/stage.rs
+@@ -158,12 +158,18 @@
+ 
+ /// Whether the loaded cleanup tagger will run and punctuate a dictation with
+ /// `processes` (not raw paste or service) in `language`.
+-pub(crate) fn will_punctuate(processes: bool, language: &str) -> bool {
++pub(crate) fn will_punctuate(
++    processes: bool,
++    language: &str,
++    #[cfg(target_os = "macos")] style: Option<DictationStyle>,
++) -> bool {
++    #[cfg(not(target_os = "macos"))]
++    let style = crate::labs::dictation_style();
+     will_punctuate_when(
+         processes,
+         crate::app_settings::clean_up_what_i_say(),
+         language,
+-        crate::labs::dictation_style(),
++        style,
+         super::v2::is_loaded(),
+     )
+ }
+--- a/src/dictation/config.rs
++++ b/src/dictation/config.rs
+@@ -35,6 +35,10 @@
+     // Labs › Rewrite by voice's request carries the browser host, so its lab
+     // asks for the page too.
+     crate::dictation::modes::uses_page(settings) || voice_prompt
++}
++
++pub(crate) fn style_for(context: &crate::dictation::context::ContextSnapshot) -> Option<crate::app_settings::DictationStyle> {
++    dictation_profiles_lock().read().unwrap_or_else(|error| error.into_inner()).style_for(context)
+ }
+ 
+ pub fn dictation_profiles() -> Profiles {
+--- a/src/dictation/processor.rs
++++ b/src/dictation/processor.rs
+@@ -116,6 +116,7 @@
+     /// Restructure this mode's dictations into a prompt for a coding agent
+     /// on this Mac (Labs › Rewrite as a prompt, macOS).
+     prompt_rewrite: bool,
++    flow_style: Option<DictationStyle>,
+     /// Dictations under this many words skip the rewrite while Labs › Paste
+     /// short dictations fast is on; 0 never skips.
+     skip_under_words: u32,
+@@ -135,6 +136,7 @@
+             speech: None,
+             neutral_voice: false,
+             prompt_rewrite: false,
++            flow_style: None,
+             skip_under_words: 0,
+         }
+     }
+@@ -211,6 +213,7 @@
+         .speech(mode.speech.clone());
+         profile.neutral_voice = mode.neutral_voice;
+         profile.prompt_rewrite = mode.prompt_rewrite;
++        profile.flow_style = mode.flow_style;
+         profile
+     }
+ 
+@@ -459,6 +462,10 @@
+             .find(|profile| profile.name.eq_ignore_ascii_case(name))
+     }
+ 
++    pub(crate) fn style_for(&self, context: &ContextSnapshot) -> Option<DictationStyle> {
++        crate::labs::dictation_style().map(|global| self.select(context).flow_style.unwrap_or(global))
++    }
++
+     /// The selected mode's own vocabulary.
+     pub(crate) fn vocabulary_for(&self, context: &ContextSnapshot) -> Vec<VocabularyEntry> {
+         self.select(context).vocabulary.clone()
+@@ -610,6 +617,12 @@
+         labs: DictationLabs,
+     ) -> Processed {
+         let profile = self.select(context);
++        let mut labs = labs;
++        // An override is inert when the Lab is off. Resolve it before cleanup
++        // so Verbatim and the final formatting step use the same choice.
++        if style_dictation && source == Source::Dictation && labs.dictation_style.is_some() {
++            labs.dictation_style = profile.flow_style.or(labs.dictation_style);
++        }
+         // Labs › Spoken formatting, spoken symbols, and filler words only
+         // make sense for speech: typed text starts from what is already
+         // written and skips them.
+--- a/src/macos_rune.rs
++++ b/src/macos_rune.rs
+@@ -940,7 +940,7 @@
+     });
+ }
+ 
+-fn refresh_pin() {
++pub(crate) fn refresh_pin() {
+     // Invalidate the window after a status-menu action, even when inactive.
+     with_window(|window| window.update(|_, tx| tx.settle()));
+ }
+--- a/src/parakeet/hotkey.rs
++++ b/src/parakeet/hotkey.rs
+@@ -9,9 +9,16 @@
+         state.ocr = Some(ocr);
+     }
+ 
++    pub fn freeze_destination(&self) {
++        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
++        state.return_to = crate::flow_pin::finish(state.return_to);
++    }
++
+     /// Drops the hotkey capture's OCR pin when its recording is cancelled.
+     pub fn cancel_hotkey(&self) {
+         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
++        let _ = crate::flow_pin::finish(None);
++        state.return_to = None;
+         state.ocr = None;
+     }
+ }
+--- a/src/parakeet.rs
++++ b/src/parakeet.rs
+@@ -521,6 +521,7 @@
+             stream.set_punctuates_downstream(crate::dictation::cleanup::will_punctuate(
+                 target.processes(),
+                 &language,
++                crate::dictation::config::style_for(&context),
+             ));
+         }
+         // Pause chunks decoded during the hold heard the terms the window
+--- a/src/recognition/capture_actions.rs
++++ b/src/recognition/capture_actions.rs
+@@ -177,6 +177,7 @@
+     stop_phrase: Option<String>,
+     tail: FinishTail,
+ ) -> Result<FinishResult> {
++    worker.freeze_destination();
+     if dictation.become_intentional(action_at)? && pressed_cold {
+         feedback::play(Tone::DictationStart);
+     }
+--- a/src/rune_hud/hover_lock.rs
++++ b/src/rune_hud/hover_lock.rs
+@@ -24,8 +24,8 @@
+ const BTN_SIZE: f32 = 22.0;
+ /// Outer horizontal inset from the pill cap to the adjacent button edge.
+ const BTN_END_INSET: f32 = 3.0;
+-/// Extra wing room for the 22 pt Lock / Submit button (3 pt + 22 pt + 3 pt).
+-pub(super) const SINGLE_WING: f32 = 28.0;
++/// Flow adds Pin alongside the existing Lock / Submit control.
++pub(super) const SINGLE_WING: f32 = 54.0;
+ /// Pointer halo around the pill (and expanded wing) sensed by
+ /// `hud-hover-zone` while recording.
+ const HOVER_HALO: f32 = 8.0;
+@@ -390,6 +390,12 @@
+             (action_btn, geom.action_btn)
+         {
+             let rect = [bx - hx, by - hy, bw, bh];
++            if !hud.model.is_demo()
++                && let Some((id, pinned, refused)) = crate::flow_pin::button()
++            {
++                let pin = [rect[0] - bw * 26.0 / BTN_SIZE, rect[1], bw, bh];
++                zone = zone.child(pin_button(id, pinned, refused, pin, btn_opacity, btn_scale, clickable));
++            }
+             zone = zone.child(hud_action_button(
+                 submit,
+                 rect,
+@@ -503,6 +509,43 @@
+ 
+ fn rgba(r: f32, g: f32, b: f32, a: f32) -> Color {
+     Color { r, g, b, a }
++}
++
++static PIN_ICON: Icon = Icon {
++    name: "flow-hud-pin",
++    view: 16.0,
++    body: r#"<path d="M5 2.5h6M6 2.5v4L3.5 10h9L10 6.5v-4M8 10v4" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>"#,
++};
++
++fn pin_button(
++    id: u64, pinned: bool, refused: bool, [x, y, w, h]: [f32; 4],
++    opacity: f32, scale: f32, clickable: bool,
++) -> El {
++    let (label, tint) = if refused {
++        ("Pin unavailable. Return to the original editable field or use Paste last.",
++         rgba(0.83, 0.22, 0.18, 1.0))
++    } else if pinned {
++        ("Unpin dictation", rgba(0.04, 0.53, 0.40, 1.0))
++    } else {
++        ("Pin dictation to this field", rgba(1.0, 1.0, 1.0, 0.12))
++    };
++    let mut btn = el().key("flow-hud-pin").role("button").label(label).help(label)
++        .absolute(x, y).size(w, h).radius(h * 0.5).center().fill(tint)
++        .opacity(opacity).scale(scale).transition(Transition::none())
++        .child(rune::icon(&PIN_ICON, (h * 0.66).round())
++            .key("pin-glyph").color(rgba(1.0, 1.0, 1.0, 0.98)).a11y_hidden());
++    if clickable {
++        btn = btn.cursor(Cursor::Pointer)
++            .hover(rgba(1.0, 1.0, 1.0, 0.18))
++            .press(rgba(1.0, 1.0, 1.0, 0.28))
++            .on_press(move |hud: &mut Hud| {
++                if hud.can_hover_lock() && !hud.model.is_demo() {
++                    crate::flow_pin::press(id);
++                    hud.animating.store(true, Ordering::Release);
++                }
++            });
++    }
++    btn
+ }
+ 
+ fn hud_action_button(
+--- a/src/rune_ui/find_popover/catalog.rs
++++ b/src/rune_ui/find_popover/catalog.rs
+@@ -97,7 +97,8 @@
+                 Pane::Modes => "apps prompts modes writing styles",
+                 Pane::Ask => "project conversation questions",
+                 Pane::ComputerUse => "browser automation tasks",
+-                Pane::Transforms => "rewrite text format jira",
++                Pane::Transforms => "rewrite text format jira prompts",
++                Pane::Scratchpad => "notes draft scratchpad",
+                 _ => "",
+             },
+         );
+--- a/src/rune_ui/labs.rs
++++ b/src/rune_ui/labs.rs
+@@ -56,6 +56,7 @@
+         panes.push(Pane::Modes);
+     }
+     panes.push(Pane::Transforms);
++    panes.push(Pane::Scratchpad);
+     panes.push(Pane::History);
+     let optional = [
+         Pane::Meetings,
+--- a/src/rune_ui/modes.rs
++++ b/src/rune_ui/modes.rs
+@@ -849,6 +849,33 @@
+     let mut content = page(p, "mode-detail-content");
+     if selection == Selection::Default {
+         content = content.child(super::flow_panes::styles(ui, p, layer));
++    } else if super::flow_panes::available(crate::labs::Feature::DictationStyle) {
++        use crate::app_settings::DictationStyle;
++        if ui.settings.labs.dictation_style {
++            let mut names = vec![format!("Use global ({})", tr(ui.settings.labs.dictation_style_choice.name()))];
++            names.extend(DictationStyle::ALL.iter().map(|s| tr(s.name()).to_owned()));
++            let selected = DictationStyle::ALL.iter()
++                .position(|s| Some(*s) == current.flow_style).map_or(0, |i| i + 1);
++            let picker = super::general::quiet_select(
++                ui, p, Menu::Pick("flow-mode-style"), "flow-mode-style".to_owned(),
++                "Dictation style", names, selected,
++                move |ui, index| {
++                    if ui.modes.selected == selection {
++                        let style = index.checked_sub(1).and_then(|i| DictationStyle::ALL.get(i)).copied();
++                        update_mode(ui, |mode| mode.flow_style = style);
++                    }
++                }, layer,
++            );
++            content = content.child(setting_row(
++                p, "mode-style-row", "Dictation style",
++                Some(current.flow_style.map_or("Follow the global writing style.", |s| s.hint())),
++                picker,
++            ));
++        } else {
++            content = content.child(note(
++                "style-off", "Turn on Dictation style under Global to choose a style for this mode.", p.muted(),
++            ));
++        }
+     }
+     content = content.child(basics(ui, p, selection, current, layer));
+     content = content.child(corrections(ui, p));
+--- a/src/rune_ui/sidebar.rs
++++ b/src/rune_ui/sidebar.rs
+@@ -86,6 +86,7 @@
+     Ask,
+     ComputerUse,
+     Transforms,
++    Scratchpad,
+     WhatsNew,
+ }
+ 
+@@ -160,7 +161,7 @@
+             Pane::VoiceFilter => tr("Voice Filter"),
+             Pane::HudLab => "HUD Lab",
+             Pane::Activity => tr("Activity"),
+-            Pane::Ask | Pane::ComputerUse | Pane::Transforms => self.english(),
++            Pane::Ask | Pane::ComputerUse | Pane::Transforms | Pane::Scratchpad => self.english(),
+             Pane::WhatsNew => tr("What's new"),
+         }
+     }
+@@ -185,6 +186,7 @@
+             Pane::Ask => "Ask",
+             Pane::ComputerUse => "Computer Use",
+             Pane::Transforms => "Transforms",
++            Pane::Scratchpad => "Scratchpad",
+             Pane::WhatsNew => "What's new",
+         }
+     }
+@@ -207,6 +209,7 @@
+             Pane::Ask => "nav-flow-ask",
+             Pane::ComputerUse => "nav-flow-computer-use",
+             Pane::Transforms => "nav-flow-transforms",
++            Pane::Scratchpad => "nav-flow-scratchpad",
+             Pane::WhatsNew => "nav-whats-new",
+         }
+     }
+@@ -229,6 +232,7 @@
+             Pane::Ask => &icons::SPARKLES,
+             Pane::ComputerUse => &icons::MOUSE,
+             Pane::Transforms => &icons::PEN,
++            Pane::Scratchpad => &icons::BOOK,
+             Pane::WhatsNew => &icons::PLAIN_BOOK,
+         }
+     }
+--- a/src/rune_ui.rs
++++ b/src/rune_ui.rs
+@@ -113,6 +113,8 @@
+ mod shortcuts;
+ mod sidebar;
+ pub(crate) mod flow_panes;
++mod flow_writing;
++mod flow_prompts;
+ mod sidebar_update;
+ mod sidebar_v2;
+ mod sound_sets;
+@@ -525,6 +527,7 @@
+     /// or fully occluded by another window), updated via `App::on_visibility`.
+     on_screen: bool,
+     transform: flow_panes::Transform,
++    scratchpad: flow_writing::Scratchpad,
+     /// The poll clock when the next timed check is due.
+     tick_at: f64,
+     view: Option<ServiceView>,
+@@ -777,6 +780,7 @@
+             window: None,
+             on_screen: true,
+             transform: Default::default(),
++            scratchpad: Default::default(),
+             tick_at: 0.0,
+         }
+     }
+@@ -1188,6 +1192,7 @@
+     /// End just the interactions that belong to the outgoing view. Labs
+     /// shares General's pane value, but it still leaves General's controls.
+     fn leave_pane(&mut self) {
++        if self.pane == Pane::Scratchpad { self.scratchpad.flush(); }
+         if self.pane == Pane::Transforms {
+             self.transform.release();
+         }
+@@ -1226,6 +1231,10 @@
+         self.leave_pane();
+         self.labs_open = false;
+         self.pane = pane;
++        if self.live() {
++            if pane == Pane::Scratchpad { self.scratchpad.load(); }
++            if pane == Pane::Transforms { self.transform.prompts.load(); }
++        }
+         match pane {
+             Pane::General => self.host.refresh_login_item(&mut self.platform),
+             Pane::History => self.history.reload(self.settings.labs.history_stats),
+@@ -1388,6 +1397,8 @@
+     }
+     let now = Instant::now();
+     let mut changed = ui.save_drafts(now);
++    if ui.pane == Pane::Scratchpad { changed |= ui.scratchpad.poll(tx); }
++    if ui.pane == Pane::Transforms {changed |= ui.transform.prompts.poll(&ui.transform.source.text);}
+     changed |= paste_access::poll(ui);
+     // The OpenCode catalog is read only while a pane that uses it shows:
+     // Modes, or Meetings › Settings while OpenCode writes the summaries.
+@@ -1560,6 +1571,7 @@
+         ),
+         Pane::Ask | Pane::ComputerUse => (vec![], flow_panes::workspace(ui.pane)),
+         Pane::Transforms => flow_panes::transforms(ui, p),
++        Pane::Scratchpad => flow_writing::scratchpad(ui,p),
+         Pane::Modes if !ui.settings.labs.modes_editor => flow_panes::writing(ui, p, &mut layer),
+         Pane::Modes => modes::pane(ui, p, &mut layer),
+         Pane::History => history::pane(ui, p, &mut layer),

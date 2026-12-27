@@ -2,7 +2,10 @@
 .DS_Store
 .env
 .env.*
+google-desktop.json
+client_secret*.json
 *.log
 *.wav
 *.m4a
 *.mp3
+/.code-review-graph/

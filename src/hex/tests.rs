@@ -11,7 +11,7 @@ fn client(port: u16, version: &str, bearer: &str) -> Result<Hex> {
         file,
         "{}",
         json!({
-            "port": port, "token": bearer, "apiVersion": version, "pid": 42,
+            "port": port, "token": bearer, "apiVersion": version, "pid": std::process::id(),
         })
     )?;
     Hex::from_file(file.path())
@@ -83,7 +83,7 @@ fn failed_finish_attempts_cancel_and_keeps_diagnostics_private() {
         ],
         |hex| {
             let error = hex.start().unwrap().finish().unwrap_err();
-            assert_eq!(error.to_string(), "Hex request failed (HTTP 503)");
+            assert_eq!(error.to_string(), "Flow engine request failed (HTTP 503)");
         },
     );
 }
@@ -162,7 +162,7 @@ fn rejects_symlinked_and_group_readable_credentials() {
     write!(
         file,
         "{}",
-        json!({"port":42,"apiVersion":API,"token":token('a'),"pid":1})
+        json!({"port":42,"apiVersion":API,"token":token('a'),"pid":std::process::id()})
     )
     .unwrap();
     assert!(Hex::from_file(file.path()).is_ok());

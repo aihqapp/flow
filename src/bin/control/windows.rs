@@ -41,20 +41,31 @@ pub struct Window {
     title: String,
     app_name: String,
     bundle_id: String,
+    launched: u64,
 }
 
-fn bundle(pid: i32) -> String {
+fn bundle(pid: i32) -> (String, u64) {
     unsafe {
         let app: *mut AnyObject =
             msg_send![class!(NSRunningApplication),runningApplicationWithProcessIdentifier:pid];
         if app.is_null() {
-            return String::new();
+            return (String::new(), 0);
         }
         let name: *mut AnyObject = msg_send![app, bundleIdentifier];
         // NSString and CFString are toll-free bridged.
-        Object::borrow(name.cast())
-            .and_then(|o| o.text())
-            .unwrap_or_default()
+        let date: *mut AnyObject = msg_send![app, launchDate];
+        let start = if date.is_null() {
+            0
+        } else {
+            let seconds: f64 = msg_send![date, timeIntervalSince1970];
+            (seconds * 1_000_000.) as u64
+        };
+        (
+            Object::borrow(name.cast())
+                .and_then(|o| o.text())
+                .unwrap_or_default(),
+            start,
+        )
     }
 }
 
@@ -90,13 +101,15 @@ pub fn list(filter: Option<i32>) -> Result<Vec<Window>> {
         {
             continue;
         }
+        let (bundle_id, launched) = bundle(pid);
         windows.push(Window {
             pid,
             window_id,
             bounds,
             title: text("kCGWindowName"),
             app_name: text("kCGWindowOwnerName"),
-            bundle_id: bundle(pid),
+            bundle_id,
+            launched,
         });
     }
     Ok(windows)

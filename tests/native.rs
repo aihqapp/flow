@@ -32,8 +32,8 @@ fn ready(target: &mut Child, state: &Path) -> u32 {
 }
 
 #[test]
-#[ignore = "requires Accessibility, Swift and stock Hex with an English model"]
-fn stock_hex_to_native_button() {
+#[ignore = "requires Accessibility, Swift and the bundled FlowVoice engine with an English model"]
+fn flow_engine_to_native_button() {
     let controller = env::var_os("FLOW_TEST_CONTROLLER")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_flow-control")));
@@ -95,7 +95,7 @@ fn stock_hex_to_native_button() {
         // Check the actual fixture identity before answering each fresh challenge.
         let mut lines = BufReader::new(flow.0.stderr.take().unwrap()).lines();
         let mut line = || lines.next().expect("missing review prompt").unwrap();
-        assert!(line().starts_with("Hex heard "));
+        assert!(line().starts_with("Flow heard "));
         assert_eq!(line(), preview);
         let challenge = line();
         let code = challenge

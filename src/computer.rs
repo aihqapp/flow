@@ -1,6 +1,10 @@
 //! The simulated target is the default. Native operation requires an explicit helper and PID.
 
+pub mod browser;
+pub(crate) mod history;
+pub mod listen;
 pub mod native;
+pub(crate) use runtime::undo;
 pub mod planner;
 pub mod runtime;
 

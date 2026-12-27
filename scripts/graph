@@ -1,0 +1,14 @@
+#!/bin/sh
+# Keep the graph and its registry private to this checkout, including worktrees.
+set -eu
+umask 077
+cd "$(dirname "$0")/.."
+root=$(git rev-parse --show-toplevel)
+export CRG_REPO_ROOT="$root" CRG_DATA_DIR="$root/.code-review-graph"
+export CRG_HOME="$CRG_DATA_DIR/home"
+case "${1:-}" in
+  build|update|status|search|query|impact) ;;
+  *) echo 'Usage: scripts/graph {build|update|status|search|query|impact} [options]' >&2; exit 2 ;;
+esac
+exec env RUST_LOG=error uvx --offline --python 3.13 --from code-review-graph==2.3.9 \
+  code-review-graph "$@" --repo "$root"

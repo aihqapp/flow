@@ -57,6 +57,8 @@ pub(super) struct Window {
     pub window_id: u32,
     pub app_name: String,
     pub bundle_id: String,
+    #[serde(default)]
+    pub launched: u64,
     pub title: String,
     pub bounds: Bounds,
 }

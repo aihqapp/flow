@@ -10,6 +10,7 @@ struct TaskOptions {
     var localModel = ""
     var vision = false
     var allowSwitch = false
+    var browser = false
 
     var provider: String {
         switch planner {
@@ -26,7 +27,34 @@ struct TaskOptions {
         return (1...256).contains(parts[1].utf8.count) && parts[1].rangeOfCharacter(from: .controlCharacters) == nil
     }
 
-    var capturesWindow: Bool { planner != .offline && vision }
+    var capturesWindow: Bool { !browser && planner != .offline && vision }
+}
+
+// Receipts stay in memory unless local undo storage was explicitly enabled.
+// Rust always reconstructs and rechecks the exact proposed action.
+@MainActor
+final class UndoStack {
+    private var edits = [String]()
+    private var redos = [String]()
+    func latest(redo: Bool) -> String? { redo ? redos.last : edits.last }
+    func clear() { edits = []; redos = [] }
+
+    func update(_ event: DesktopEvent) {
+        switch event.undoChange {
+        case "stored": clear()
+        case "invalidate": redos = []
+        case "dropUndo": _ = edits.popLast()
+        case "dropRedo": _ = redos.popLast()
+        case "push", "redo":
+            guard let entry = event.undoEntry else { return }
+            if event.undoChange == "push" { redos = [] }
+            edits.append(entry)
+            if edits.count > 25 { edits.removeFirst() }
+        case "undo":
+            if let entry = event.undoEntry { redos.append(entry) }
+        default: break
+        }
+    }
 }
 
 @MainActor
@@ -42,6 +70,8 @@ final class FlowTask: ObservableObject {
     let goal: String
     let target: TargetApp
     let options: TaskOptions
+    let redo: Bool?
+    let stack: UndoStack?
     @Published private(set) var stage = Stage.review
     @Published private(set) var status = ""
     @Published private(set) var steps = [String]()
@@ -54,7 +84,9 @@ final class FlowTask: ObservableObject {
     private let targets: Targets
 
     init(goal: String, target: TargetApp, options: TaskOptions, targets: Targets,
-         controller: URL, identity: String, runtime: Bridge) {
+         controller: URL, identity: String, runtime: Bridge, stack: UndoStack? = nil, redo: Bool? = nil) {
+        self.stack = stack
+        self.redo = redo
         self.goal = goal
         self.target = target
         self.options = options
@@ -66,17 +98,26 @@ final class FlowTask: ObservableObject {
 
     func start() {
         guard stage == .review else { return }
-        guard targets.isCurrent(target), Self.accepts(goal) else {
+        guard options.browser || redo != nil || targets.isCurrent(target), Self.accepts(goal) else {
             stage = .failed
             status = "Check the goal and choose a running app."
             return
         }
         stage = .working
         status = "Starting Flow…"
-        runtime.start(["op": "start", "text": goal, "pid": target.id,
+        var request: [String: Any]
+        if let redo {
+            request = ["op": "undo", "redo": redo, "controller": controller.path, "identity": identity]
+            request["entry"] = stack?.latest(redo: redo)
+        } else if options.browser {
+            request = ["op": "browser", "text": goal, "provider": options.provider]
+        } else {
+            request = ["op": "start", "text": goal, "pid": target.id,
                        "controller": controller.path, "identity": identity,
                        "provider": options.provider, "vision": options.capturesWindow,
-                       "allow_switch": options.allowSwitch]) { [weak self] event in
+                       "allow_switch": options.allowSwitch]
+        }
+        runtime.start(request) { [weak self] event in
             self?.receive(event)
         }
     }
@@ -87,6 +128,7 @@ final class FlowTask: ObservableObject {
 
     private func receive(_ event: DesktopEvent) {
         guard stage != .failed && stage != .finished else { return }
+        stack?.update(event)
         if stage == .stopping {
             guard event.event.terminal else { return }
             stage = .failed

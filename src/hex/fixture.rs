@@ -1,4 +1,4 @@
-//! Scripted stock desktop used by adapter and process-level tests.
+//! Scripted engine used by adapter and process-level tests.
 use serde_json::json;
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -31,7 +31,7 @@ pub const FINISH: Exchange = (
 );
 
 pub fn with_host(
-    script: &'static [Exchange],
+    script: &[(&'static str, u16, &str)],
     run: impl FnOnce(&std::path::Path, std::sync::mpsc::Receiver<()>),
 ) {
     let (stop, interrupted) = std::sync::mpsc::channel();
@@ -42,14 +42,19 @@ pub fn with_host(
     write!(
         file,
         "{}",
-        json!({"port":address.port(),"token":token('a'),"apiVersion":"2","pid":42})
+        json!({"port":address.port(),"token":token('a'),"apiVersion":"2","pid":std::process::id()})
     )
     .unwrap();
     file.persist(directory.path().join("local-api.json"))
         .unwrap();
+    let script: Vec<_> = script
+        .iter()
+        .map(|&(route, status, text)| (route, status, text.to_owned()))
+        .collect();
     let server = thread::spawn(move || {
         let mut pending = None;
-        for &(route, status, response) in script {
+        let mut levels = None;
+        for (route, status, response) in script {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(std::time::Duration::from_secs(4)))
@@ -68,9 +73,7 @@ pub fn with_host(
             assert_eq!(headers["authorization"], format!("Bearer {}", token('a')));
             assert_eq!(
                 headers.get("x-hex-dictation-token").cloned(),
-                route
-                    .starts_with("POST /dictations/47/")
-                    .then(|| token('b'))
+                route.contains(" /dictations/47/").then(|| token('b'))
             );
             let mut body = vec![
                 0;
@@ -79,6 +82,22 @@ pub fn with_host(
                     .map_or(0, |s| s.parse().unwrap())
             ];
             reader.read_exact(&mut body).unwrap();
+            if route == "GET /dictations/47/levels" && status == 200 {
+                assert_eq!(headers["accept"], "text/event-stream");
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
+                if response == "speech" {
+                    for db in [-23, -24, -25, -21] {
+                        writeln!(stream, "data: {{\"rmsDb\":{db}}}\n").unwrap();
+                        thread::sleep(std::time::Duration::from_millis(32));
+                    }
+                    thread::sleep(std::time::Duration::from_millis(900));
+                    writeln!(stream, "data: {{\"rmsDb\":-85}}\n").unwrap();
+                } else {
+                    write!(stream, "{response}").unwrap();
+                }
+                levels = Some(stream);
+                continue;
+            }
             let reply = if route == START.0 {
                 assert_eq!(headers["content-type"], "application/json");
                 assert_eq!(
@@ -90,6 +109,9 @@ pub fn with_host(
                 assert!(body.is_empty());
                 response.to_string()
             };
+            if route == CANCEL.0 || route == FINISH.0 {
+                drop(levels.take());
+            }
             // A zero status models a finish held open while Stop arrives.
             if status == 0 {
                 pending = Some(stream);

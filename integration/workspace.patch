@@ -1,0 +1,180 @@
+--- a/src/rune_ui/general/page.rs
++++ b/src/rune_ui/general/page.rs
+@@ -16,9 +16,7 @@
+     if !ui.records_shortcuts() {
+         content = content.child(s::desktop_commands(ui, p));
+     }
+-    content = content
+-        .child(basics(ui, p, layer))
+-        .child(crate::rune_ui::agent_card::section(ui, p));
++    content = content.child(basics(ui, p, layer));
+     for (key, title, rows) in [
+         ("audio", tr("Audio"), audio(ui, p, layer)),
+         ("more-dictation", tr("Dictation"), dictation(ui, p, layer)),
+--- a/src/rune_ui/general/page_v2.rs
++++ b/src/rune_ui/general/page_v2.rs
+@@ -166,10 +166,6 @@
+         let (group, index) = place(row_key(&row));
+         groups[group].push((index, row));
+     }
+-    // The agent setup sits high, after Shortcut, until it's finished, then
+-    // folds to the end like the other groups.
+-    let agents_done = crate::rune_ui::agent_card::tutorial_done(ui);
+-    let mut agents = Some(crate::rune_ui::agent_card::rows_v2(ui, p));
+     for (index, mut rows) in groups.into_iter().enumerate() {
+         if rows.is_empty() {
+             continue;
+@@ -178,11 +174,7 @@
+         let key = GROUPS.get(index).map_or("more", |(key, _)| key);
+         let rows: Vec<CardRow> = rows.into_iter().map(|(_, row)| row).collect();
+         content = content.child(section(p, key, title(key), rows));
+-        if !agents_done {
+-            content = content.children(agents.take());
+-        }
+-    }
+-    content = content.children(agents);
++    }
+     settings_body(p, "scroll", content)
+ }
+ 
+--- a/src/rune_ui/find_popover/catalog.rs
++++ b/src/rune_ui/find_popover/catalog.rs
+@@ -280,14 +280,6 @@
+     }
+     c.add(g, "transcription", None, tr_both("Speech model"))
+         .keywords("model whisper parakeet transcription engine download");
+-    c.add(
+-        g,
+-        crate::rune_ui::agent_card::Prompt::ALL[0].key(),
+-        Some(tr("Control with an agent")),
+-        tr_both("Control with an agent"),
+-    )
+-    .about(tr("Copies a prompt for your agent"))
+-    .keywords("ai agent opencode claude codex skill prompt setup sheet");
+     let audio = Some(tr("Audio"));
+     c.add(g, "microphone", audio, tr_both("Microphone"))
+         .keywords("mic input device audio source headset");
+--- a/src/rune_ui.rs
++++ b/src/rune_ui.rs
+@@ -682,7 +682,6 @@
+         ui.tour = onboarding::Tour::start(&ui.settings, &ui.platform);
+         onboarding_kit::live::open(&mut ui);
+         ui.platform.set_login_item(host::launch_at_login());
+-        agent_card::refresh(&mut ui);
+         ui
+     }
+ 
+@@ -1661,12 +1660,6 @@
+     explainer::window_focused(ui, focused, tx);
+     if focused {
+         ui.send(Request::Desktop(DesktopAction::WindowFocused));
+-        // An agent installed since, or a link made in a terminal, shows;
+-        // General and the onboarding finale also re-read Launch at login in
+-        // case the user changed approval in OS startup settings.
+-        if ui.pane == Pane::General {
+-            agent_card::refresh(ui);
+-        }
+         if ui.pane == Pane::General || ui.tour.is_some() {
+             ui.host.refresh_login_item(&mut ui.platform);
+         }
+--- a/src/rune_ui/meeting_capsules.rs
++++ b/src/rune_ui/meeting_capsules.rs
+@@ -78,9 +78,9 @@
+ mod waveform;
+ 
+ use auto_started::dismiss_button;
+-pub(super) use panel::meeting_agent_prompt;
++pub(super) use panel::{hex_command, meeting_agent_prompt};
+ use panel::{
+-    agent_prompt, finalizing_window_size, hex_command, ready, ready_window_size, recording,
++    agent_prompt, finalizing_window_size, ready, ready_window_size, recording,
+     recording_window_size,
+ };
+ use placement::{place_capsule, place_on};
+--- a/src/rune_ui/meeting_capsules/panel.rs
++++ b/src/rune_ui/meeting_capsules/panel.rs
+@@ -1268,10 +1268,10 @@
+ }
+ 
+ /// This Hex's executable, to run its `hex meetings` commands.
+-pub(super) fn hex_command() -> String {
++pub(in crate::rune_ui) fn hex_command() -> String {
+     std::env::current_exe()
+         .map(|path| command_for_path(&path.to_string_lossy(), cfg!(target_os = "windows")))
+-        .unwrap_or_else(|_| "hex".to_owned())
++        .unwrap_or_else(|_| "FlowVoice".to_owned())
+ }
+ 
+ /// Tells a coding agent how to read meeting `id` with this Hex executable.
+--- a/src/rune_ui/output.rs
++++ b/src/rune_ui/output.rs
+@@ -806,8 +806,9 @@
+         .map(|id| format!("\"{id}\""))
+         .collect::<Vec<_>>()
+         .join(", ");
++    let engine = super::meeting_capsules::hex_command();
+     format!(
+-        "I use Hex for dictation. Change what it does to my words before it pastes them.\n\
++        "I use Flow Voice for dictation. Change what it does to my words before it pastes them.\n\
+          \n\
+          The steps live in {path} under `dictation_processing`:\n\
+          - `default_mode` runs on every dictation, in this order: `replacements` (a \
+@@ -820,27 +821,27 @@
+          \n\
+          `post_processing` rewrites the text with a model through OpenCode: \
+          {{\"enabled\": true, \"prompt\": \"<how to rewrite>\", \"model\": \
+-         \"<provider/model>\", \"deadline_seconds\": 30}}. Leave `model` out and Hex \
++         \"<provider/model>\", \"deadline_seconds\": 30}}. Leave `model` out and Flow Voice \
+          picks a fast one you have connected; set it only if I ask for a particular \
+          model (`opencode2 models` lists them). \
+-         If the rewrite fails or runs past the deadline, Hex pastes the text without it.\n\
++         If the rewrite fails or runs past the deadline, Flow Voice pastes the text without it.\n\
+          \n\
+-         Built-in transformations: {builtins}. Others are functions in ~/.config/hex/hex.config.ts \
+-         (run `hex commands init` for its typings; the API, including fetch and \
++         Built-in transformations: {builtins}. Others are functions in ~/.config/aihqapp-flow/hex.config.ts \
++         (run `{engine} commands init` for its typings; the API, including fetch and \
+          node:child_process, is documented at {TRANSFORMS_DOCS}).\n\
+          \n\
+-         Names Hex should know (people, products, projects) go in a vocabulary, not in \
+-         replacements. Hex hears them better and the AI rewrite spells them right. The \
+-         shared list covers every app: `hex vocabulary add <term> --sounds-like a,b` \
++         Names Flow Voice should know (people, products, projects) go in a vocabulary, not in \
++         replacements. Flow Voice hears them better and the AI rewrite spells them right. The \
++         shared list covers every app: `{engine} vocabulary add <term> --sounds-like a,b` \
+          (and `list`, `remove`). A mode can add its own in `vocabulary`, a list of \
+          terms (\"Rune\") or {{\"term\", \"sounds_like\": [...]}} for words it's often \
+          heard as. Use replacements for fixed swaps and deletions, such as a word to an \
+          emoji or dropping \"um\".\n\
+          \n\
+-         Read the current value with `hex settings get dictation_processing`, then \
+-         change it with `hex settings set dictation_processing.default_mode '<json>'` \
+-         (or `dictation_processing.modes`), which Hex applies at once. Don't edit the \
+-         file while Hex runs.\n\
++         Read the current value with `{engine} settings get dictation_processing`, then \
++         change it with `{engine} settings set dictation_processing.default_mode '<json>'` \
++         (or `dictation_processing.modes`), which Flow Voice applies at once. Don't edit the \
++         file while Flow Voice runs.\n\
+          \n\
+          What I want: {want}"
+     )
+--- a/src/labs/card.rs
++++ b/src/labs/card.rs
+@@ -428,7 +428,7 @@
+                 "Adds a mute button to meeting recordings. Hex keeps recording the call's audio but leaves out your microphone until you unmute."
+             }
+             Self::MeetingImportCli => {
+-                "Adds hex meetings import, so scripts and Shortcuts can turn an audio file into a meeting, as Import audio… does."
++                "Adds the built-in meetings import command, so scripts and Shortcuts can turn an audio file into a meeting, as Import audio… does."
+             }
+             Self::MeetingPause => {
+                 "Adds Pause to the recording capsule. While paused, Hex leaves out your microphone and the call's audio, and Resume carries on in the same meeting."
+@@ -477,7 +477,7 @@
+                 "Keep a Bluetooth headset's microphone open between dictations so recording starts right away. Headset audio stays in call quality while it's open."
+             }
+             Self::DictationMic => {
+-                "hex dictation start --mic <name> records that dictation from the microphone named. Your saved microphone stays."
++                "The built-in dictation start --mic <name> command records that dictation from the microphone named. Your saved microphone stays."
+             }
+             Self::BackupMicrophone => {
+                 "When your microphone is connected but silent, like a wireless receiver whose transmitter is off, the backup records that dictation. The next one tries your microphone again."
