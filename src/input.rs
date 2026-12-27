@@ -1,11 +1,11 @@
 use crate::{
-    hex::{Hex, cli},
+    hex::{Hex, Recording, cli},
     interrupted,
 };
 use anyhow::{Result, ensure};
 use clap::Args;
 use std::{
-    io::{self, IsTerminal},
+    io::{self, BufRead, IsTerminal, Read},
     path::PathBuf,
     sync::mpsc::{self, RecvTimeoutError},
     thread,
@@ -57,11 +57,13 @@ impl Input {
 
 // A blocked terminal read must not prevent lease renewal or Ctrl+C.
 // Only one reader is active. Timeout or interruption ends the invocation.
-fn next_line(mut tick: impl FnMut() -> Result<()>) -> Result<Option<String>> {
+pub fn next_line(limit: u64, mut tick: impl FnMut() -> Result<()>) -> Result<Option<String>> {
     let (sender, receiver) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut line = String::new();
         let result = io::stdin()
+            .lock()
+            .take(limit)
             .read_line(&mut line)
             .map(|n| (n > 0).then_some(line));
         let _ = sender.send(result);
@@ -76,18 +78,10 @@ fn next_line(mut tick: impl FnMut() -> Result<()>) -> Result<Option<String>> {
     }
 }
 
-fn capture() -> Result<Option<String>> {
-    ensure!(
-        io::stdin().is_terminal(),
-        "--voice needs an interactive terminal"
-    );
-    let hex = Hex::discover()?;
-    ensure!(!interrupted(), "Cancelled");
-    let recording = hex.start()?;
-    eprintln!("Recording through Hex. Press Enter to finish or type cancel. Limit 90 seconds.");
+pub fn recording_line(recording: &Recording, limit: u64) -> Result<Option<String>> {
     let started = Instant::now();
     let mut renewal = started;
-    let line = next_line(|| {
+    next_line(limit, || {
         ensure!(
             started.elapsed() < Duration::from_secs(90),
             "Recording timed out"
@@ -97,7 +91,19 @@ fn capture() -> Result<Option<String>> {
             renewal = Instant::now();
         }
         Ok(())
-    })?;
+    })
+}
+
+fn capture() -> Result<Option<String>> {
+    ensure!(
+        io::stdin().is_terminal(),
+        "--voice needs an interactive terminal"
+    );
+    let hex = Hex::discover()?;
+    ensure!(!interrupted(), "Cancelled");
+    let recording = hex.start()?;
+    eprintln!("Recording through Hex. Press Enter to finish or type cancel. Limit 90 seconds.");
+    let line = recording_line(&recording, u64::MAX)?;
     if interrupted() || line.as_deref().map(str::trim) != Some("") {
         recording.cancel()?;
         eprintln!("Recording cancelled.");
@@ -115,7 +121,7 @@ pub fn confirm(action: &str, word: &str) -> Result<bool> {
         % 1_000_000;
     let expected = format!("{word} {nonce:06}");
     eprintln!("{action}\nType {expected} to continue. Anything else cancels.");
-    let line = next_line(|| Ok(()))?;
+    let line = next_line(u64::MAX, || Ok(()))?;
     Ok(!interrupted() && line.as_deref().map(str::trim) == Some(expected.as_str()))
 }
 

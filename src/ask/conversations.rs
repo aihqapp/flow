@@ -1,9 +1,10 @@
 //! Flow owns only a private name-to-thread binding. Codex owns the transcript.
-use super::{ASK_TIMEOUT, Workspace};
+use super::{ASK_TIMEOUT, Answer, ThreadSelection, Workspace};
 use crate::process::bounded_text;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     env,
     fs::{self, DirBuilder, File},
     io::ErrorKind,
@@ -137,8 +138,24 @@ fn thread_id(events: &str) -> Result<String> {
     id.context("Missing Codex thread ID")
 }
 
+pub struct ConversationList {
+    pub threads: BTreeMap<String, String>,
+    pub skipped: bool,
+}
+
 struct Store {
     dir: PathBuf,
+}
+
+// A concurrently spawned process may still hold a duplicate descriptor
+// between fork and exec. Closing our handle alone can leave the directory
+// locked until that process closes its copy. Release our lock explicitly.
+struct DirectoryLock(File);
+
+impl Drop for DirectoryLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 impl Store {
@@ -191,7 +208,11 @@ impl Store {
         Ok(Some(binding))
     }
 
-    fn locked(&self, workspace: &Workspace, name: &str) -> Result<(File, Option<Binding>)> {
+    fn locked(
+        &self,
+        workspace: &Workspace,
+        name: &str,
+    ) -> Result<(DirectoryLock, Option<Binding>)> {
         // Hold a nonblocking lock through the provider call and commit, including
         // resume turns. Never queue another question behind a running turn.
         let lock = File::options()
@@ -200,6 +221,7 @@ impl Store {
             .open(&self.dir)?;
         lock.try_lock()
             .context("Conversation storage busy or unavailable. Try again")?;
+        let lock = DirectoryLock(lock);
         let binding = self.read(name)?;
         if let Some(saved) = &binding {
             ensure!(
@@ -230,27 +252,23 @@ impl Store {
         })
     }
 
-    fn list(&self, workspace: &Workspace) -> Result<Vec<String>> {
+    fn list(&self, workspace: &Workspace) -> Result<ConversationList> {
         workspace.verify()?;
-        let mut names = Vec::new();
+        let mut threads = BTreeMap::new();
         let mut skipped = false;
         for item in fs::read_dir(&self.dir)? {
             let file = item?.file_name();
             if let Some(name) = file.to_str().and_then(|f| f.strip_suffix(".json")) {
                 match self.read(name) {
                     Ok(Some(binding)) if binding.workspace == *workspace => {
-                        names.push(name.to_owned())
+                        threads.insert(binding.name, binding.thread);
                     }
                     Err(_) => skipped = true,
                     _ => {}
                 }
             }
         }
-        if skipped {
-            eprintln!("Skipped unreadable or invalid conversation mappings.");
-        }
-        names.sort();
-        Ok(names)
+        Ok(ConversationList { threads, skipped })
     }
 
     fn forget(&self, workspace: &Workspace, name: &str) -> Result<()> {
@@ -269,7 +287,7 @@ fn private(meta: &fs::Metadata) -> bool {
 }
 
 pub(super) struct Conversation {
-    _lock: File,
+    _lock: DirectoryLock,
     path: PathBuf,
     name: String,
     provider: Provider,
@@ -286,7 +304,7 @@ impl Conversation {
         Ok(())
     }
 
-    pub(super) fn finish(self, workspace: &Workspace, events: &str) -> Result<()> {
+    pub(super) fn finish(self, workspace: &Workspace, events: &str) -> Result<String> {
         ensure!(!crate::interrupted(), "Cancelled");
         self.provider.verify()?;
         let id = thread_id(events)?;
@@ -295,7 +313,7 @@ impl Conversation {
                 expected == id,
                 "Codex did not resume the saved conversation. The local mapping is unchanged"
             );
-            return Ok(());
+            return Ok(id);
         }
         let mut temp = NamedTempFile::new_in(self.path.parent().unwrap())?;
         serde_json::to_writer(
@@ -304,25 +322,38 @@ impl Conversation {
                 name: self.name,
                 workspace: workspace.clone(),
                 provider: self.provider,
-                thread: id,
+                thread: id.clone(),
             },
         )?;
         temp.as_file().sync_all()?;
         ensure!(!crate::interrupted(), "Cancelled");
         temp.persist_noclobber(self.path).map_err(|e| e.error)?;
-        Ok(())
+        Ok(id)
     }
 }
 
 impl Workspace {
-    pub fn ask_in(&self, name: &str, question: &str) -> Result<String> {
+    pub(super) fn ask_in(
+        &self,
+        name: &str,
+        question: &str,
+        selection: ThreadSelection<'_>,
+    ) -> Result<Answer> {
         let store = Store::local()?;
         let provider = Provider::local()?;
         let conversation = store.select(self, name, &provider)?;
+        // The selected conversation owns the directory lock through finish.
+        // A new name must still be free. A reviewed thread must still exist.
+        if let ThreadSelection::Reviewed(expected) = selection {
+            ensure!(
+                conversation.thread.as_deref() == expected,
+                "Conversation changed. Refresh the list and select the conversation again."
+            );
+        }
         self.turn(&provider.command, question, ASK_TIMEOUT, Some(conversation))
     }
 
-    pub fn conversations(&self) -> Result<Vec<String>> {
+    pub fn conversations(&self) -> Result<ConversationList> {
         Store::local()?.list(self)
     }
 
@@ -386,16 +417,18 @@ mod tests {
         question: &str,
     ) -> Result<String> {
         let conversation = store.select(workspace, "review", fake)?;
-        workspace.turn(
-            &fake.command,
-            question,
-            if question == "timeout" {
-                Duration::from_millis(100)
-            } else {
-                Duration::from_secs(5)
-            },
-            Some(conversation),
-        )
+        workspace
+            .turn(
+                &fake.command,
+                question,
+                if question == "timeout" {
+                    Duration::from_millis(100)
+                } else {
+                    Duration::from_secs(5)
+                },
+                Some(conversation),
+            )
+            .map(|answer| answer.text)
     }
 
     #[test]
@@ -422,11 +455,14 @@ mod tests {
         let store = Store::open(data)?;
         let reopened = Workspace::open(&subdir)?;
         assert_eq!(ask(&store, &fake, &reopened, "again")?, "private-answer");
-        assert_eq!(store.list(&reopened)?, ["review"]);
+        assert_eq!(
+            store.list(&reopened)?.threads.keys().collect::<Vec<_>>(),
+            ["review"]
+        );
         let other = tmp.path().join("other");
         repo(&other, "second")?;
         for wrong in [Workspace::open(&root)?, Workspace::open(&other)?] {
-            assert!(store.list(&wrong)?.is_empty());
+            assert!(store.list(&wrong)?.threads.is_empty());
             assert!(store.select(&wrong, "review", &fake).is_err());
             assert!(store.forget(&wrong, "review").is_err());
         }
@@ -485,9 +521,12 @@ mod tests {
         fs::write(&broken, "unreadable")?;
         fs::set_permissions(&broken, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
         assert!(store.select(&workspace, "broken", &fake).is_err());
-        assert_eq!(store.list(&workspace)?, ["review"]);
+        assert_eq!(
+            store.list(&workspace)?.threads.keys().collect::<Vec<_>>(),
+            ["review"]
+        );
         store.forget(&workspace, "review")?;
-        assert!(store.list(&workspace)?.is_empty());
+        assert!(store.list(&workspace)?.threads.is_empty());
         Ok(())
     }
 
@@ -502,6 +541,22 @@ mod tests {
         let error = ask(&store, &fake, &workspace, "replace").unwrap_err();
         assert!(error.to_string().contains("Workspace changed"));
         assert_eq!(store.dir.read_dir()?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn releasing_a_turn_unlocks_even_with_a_duplicate_handle() -> Result<()> {
+        let tmp = tempdir()?;
+        let root = tmp.path().join("repo");
+        repo(&root, "first")?;
+        let workspace = Workspace::open(&root)?;
+        let store = Store::open(tmp.path().join("data"))?;
+        let (guard, _) = store.locked(&workspace, "review")?;
+        let duplicate = guard.0.try_clone()?;
+        assert!(store.locked(&workspace, "review").is_err());
+        drop(guard);
+        let (_next, _) = store.locked(&workspace, "review")?;
+        drop(duplicate);
         Ok(())
     }
 

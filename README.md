@@ -1,6 +1,7 @@
 # Flow
 
-Flow is a Rust command-line companion for [Hex desktop](https://github.com/anomalyco/hex).
+Flow Voice is a macOS companion for [Hex desktop](https://github.com/anomalyco/hex)
+with a SwiftUI window and a Rust core.
 Ask questions in a specific Git checkout or review a single Computer Use
 action. Hex stays installed and updates independently.
 
@@ -8,12 +9,52 @@ action. Hex stays installed and updates independently.
 |---|---|
 | **Dictation** | Keep using Hex's shortcuts, models, settings, Labs and Meetings. Flow requests a separate transcript only when invoked. |
 | **Ask** | Ask Codex in a trusted checkout. Continue an existing conversation by name. The selected subdirectory, instructions, skills and uncommitted files are available to the agent. |
-| **Computer Use** | Simulate a click by default. With an existing macOS controller, approve one named button press in a selected app. |
+| **Computer Use** | Select an app or open Flow Practice. Approve one named button press through your existing macOS controller. The CLI also offers a simulation. |
 
 This is an early integration trial. The [project map](docs/roadmap.md)
 distinguishes the implemented commands from planned features.
 
-## Try it on macOS
+## Use Flow Voice on macOS
+
+Open **Flow Voice.app** on macOS 14 or later. Keep Hex running with a
+speech model installed and microphone permission enabled. No terminal is
+needed to use a built app. Hex continues to handle ordinary dictation.
+
+**Ask** needs a signed-in Codex CLI. Choose a trusted Git project or a
+folder inside it. Click **Record**, speak, then click **Finish recording**.
+Edit the transcript and click **Send to Codex**. Each send authorizes
+Codex to read the selected project's files and instructions. Ask another
+question to continue the thread. Select the pencil icon for a new one.
+
+**Computer Use** needs an existing trusted `flow-noca-ctrl` executable
+with macOS Accessibility permission. Select **Connect controller**, check
+the suggested path or browse for the executable, then click **Connect**.
+This permission is separate from Hex's microphone access.
+
+1. Open the practice window and leave it visible.
+2. Click **Record**, say “Click the blue button,” then click **Finish recording**.
+3. Click **Review action**. Check that the target is Flow Practice and
+   the button is Blue. Cancel to make no change, or click **Approve once**
+   to increase the counter by one.
+4. To try another app, select **Choose app**. Use an app with one standard
+   window and a harmless, uniquely named button.
+
+Use ⇧⌘R to start or finish recording. Escape cancels a pending operation.
+Stopping after dispatch cannot undo a press. The window also accepts text.
+Flow Voice remembers the last selected project path in macOS preferences.
+The sidebar resumes named Codex threads. Older messages stay with Codex.
+Only the current session's messages are displayed.
+
+## Build the Mac app
+
+With stable Rust, Git and the Swift command-line tools installed, run
+`desktop/build.sh`. Open `target/Flow Voice.app` or copy it into your
+Applications folder. This is an ad hoc signed local build. Hex, Codex
+and the external controller are supplied separately. The bundled Rust
+process looks for tools on the absolute PATH entries and in the usual
+Homebrew locations.
+
+## Optional CLI
 
 Install stable Rust, Git and Hex desktop with a downloaded speech model.
 Start Hex and put its matching `hex` CLI on your PATH. Ask also requires
@@ -128,6 +169,9 @@ which may appear in shell history or process listings.
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+# On macOS
+desktop/test.sh
+desktop/build.sh
 ```
 
 The default suite uses fixtures and a loopback test server. For real

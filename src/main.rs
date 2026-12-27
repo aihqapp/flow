@@ -1,6 +1,7 @@
 //! A small client for stock Hex, with one explicit destination per request.
 mod ask;
 mod computer;
+mod desktop;
 mod hex;
 mod input;
 mod process;
@@ -16,7 +17,7 @@ use std::{
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 fn interrupted() -> bool {
-    INTERRUPTED.load(Ordering::SeqCst)
+    INTERRUPTED.load(Ordering::SeqCst) || desktop::disconnected()
 }
 
 #[derive(Parser)]
@@ -32,6 +33,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Serve one request from the native Flow app over JSON lines.
+    #[command(hide = true)]
+    Desktop,
     /// Check the running Hex host without recording.
     Doctor {
         /// Emit a machine-readable compatibility report.
@@ -81,6 +85,7 @@ fn main() -> Result<()> {
     let args = Cli::parse();
     ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::SeqCst))?;
     match args.command {
+        Action::Desktop => desktop::run()?,
         Action::Doctor { json, controller } => {
             let status = hex::Hex::discover()?.status()?;
             let cli = hex::cli::check(&status.version);
@@ -135,12 +140,13 @@ fn main() -> Result<()> {
                 eprintln!("Cancelled. Nothing sent.");
                 return Ok(());
             }
-            let answer = match conversation {
-                Some(name) => workspace.ask_in(&name, &question)?,
-                None => workspace.ask(&question)?,
-            };
+            let answer = workspace.ask(
+                &question,
+                conversation.as_deref(),
+                ask::ThreadSelection::ByName,
+            )?;
             ensure!(!interrupted(), "Cancelled");
-            println!("{}", input::display_text(&answer));
+            println!("{}", input::display_text(&answer.text));
         }
         Action::Conversations { repo, forget } => {
             let workspace = ask::Workspace::open(&repo)?;
@@ -148,7 +154,11 @@ fn main() -> Result<()> {
                 workspace.forget(&name)?;
                 println!("Forgot {name}. Codex session data is unchanged.");
             } else {
-                for name in workspace.conversations()? {
+                let list = workspace.conversations()?;
+                if list.skipped {
+                    eprintln!("Skipped unreadable or invalid conversation mappings.");
+                }
+                for name in list.threads.keys() {
                     println!("{name}");
                 }
             }

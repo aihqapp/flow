@@ -23,15 +23,20 @@ starts with a stock Hex companion. There is no downstream Hex fork.
 ## Delivery status
 
 The [compatibility record](compatibility.md) explains what was tested.
-Stock Hex supplies the desktop UI. Flow adds the following CLI paths.
+Stock Hex supplies its own desktop UI. Flow Voice provides a separate
+macOS window for Ask and Computer Use. Both the window and optional CLI
+use the same Rust implementation. Voice input always produces a draft
+for review. A transcript alone cannot send a question or press a button.
 
 - Ask supports one-off and named Codex conversations. Each turn requires
   explicit trust in the selected project. Flow checks the directory,
   checkout, Git metadata, Codex home and resolved executable path before
   resuming a saved thread. It cannot detect account changes inside the
   same home. Conversation content belongs to Codex.
-- Computer Use defaults to simulation. An explicit controller and PID
-  enable a single approved macOS Accessibility button press. Flow checks
+- Computer Use defaults to simulation in the CLI. The desktop app
+  requires an explicitly connected controller and a selected app. Flow
+  Practice provides a disposable target with a real button and counter.
+  Each approval permits one macOS Accessibility button press. Flow checks
   the window and target again after approval. The external helper is
   required. Multi-step planning, typing, scrolling, screen capture,
   continuous control and recovery are outside this implementation.
@@ -49,6 +54,6 @@ Stock Hex supplies the desktop UI. Flow adds the following CLI paths.
 | Annotate | Verify the reviewed crop reaches only the intended conversation. Measure idle overhead and cancellation before adding clips. |
 
 Notes, history, spoken replies, transfer and sync remain future work.
-Revisit packaging only if a validated requirement cannot be met by the
-stock interface. A fork, installers, signing, update policy and release
-date are open decisions.
+The local companion build uses an ad hoc signature. Distribution signing,
+installers, Windows UI, update policy and release date remain open.
+Keep the companion independent of Hex's repository and release cycle.

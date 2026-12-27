@@ -18,6 +18,36 @@ The initial live checks used macOS on Apple silicon, Hex desktop and CLI
 | Microphone protocol | Loopback fixtures covered authentication, ownership, heartbeat, finish, cancellation and interruption. A separate simulated terminal run verified those actions at the CLI. | No physical microphone or live call test. File transcription and live recording are different paths. |
 | Upgrades | Compared [3.9.0 to 3.9.1](https://github.com/anomalyco/hex/compare/v3.9.0...v3.9.1) at source level. The local API entry point and dictation route matched. Labs gained four entries, including two macOS meeting features. A simulated newer host with extra fields passed the v2 check. | Only 3.9.1 ran live. No install, rollback or cross-version guarantee. |
 
+## Desktop companion checks
+
+The local macOS build uses the same Rust capture, workspace and controller
+code as the CLI. The UI communicates with the bundled binary over private
+stdin and stdout pipes. Each operation has a separate process. Recording
+and button review keep their process until completion or cancellation.
+
+On macOS, the SwiftUI model and the packaged Rust helper were exercised
+with synthetic speech transcribed by stock Hex 3.9.1. A loopback fixture
+supplied those transcripts to the recording path. A real Codex follow-up
+recalled a deleted random label after recreating the app model. The
+installed controller pressed Blue in Flow Practice. Its Accessibility
+counter independently reported one press after cancellation and a
+subsequent approval. A separate check drove the packaged window buttons
+through recording, draft review and submission with a fixture host and
+disposable Ask provider. The physical microphone was not used.
+
+On the desktop a selected conversation has to retain the same Codex
+thread ID. Refresh the sidebar after forgetting or replacing a link
+elsewhere. The controller connection also records the resolved path and
+file metadata. Reconnect after a helper update. Use only a trusted,
+access-controlled install location. These file checks are not a signature
+verification or a guarantee against replacement during launch.
+
+For a manual pass, follow the [desktop steps](../README.md#use-flow-voice-on-macos).
+Verify that recording cancellation preserves the original draft, a
+follow-up resumes the correct thread, switching projects clears the
+previous conversation, and closing Flow Practice before approval prevents
+the press. Check the microphone and busy-host cases below separately.
+
 ## Upstream validation on 3.9.1
 
 These results apply to the [upstream release](https://github.com/anomalyco/hex/tree/v3.9.1)
@@ -94,6 +124,10 @@ FLOW_TEST_CONTROLLER="$CONTROLLER" cargo test --locked --test native -- --ignore
 - [CLI adapter](../src/hex/cli.rs) owns the file transcript schema and
   matching CLI check. File input can work independently of live capture.
 - [Input](../src/input.rs) owns the terminal, timing and explicit review.
+- [Desktop protocol](../src/desktop.rs) and [Swift bridge](../desktop/Bridge.swift)
+  own the private JSONL transport. [VoiceModel](../desktop/VoiceModel.swift)
+  owns the UI transitions. Keep provider invocation, target inspection
+  and Hex requests in Rust.
 - [Ask](../src/ask.rs) and [Computer Use](../src/computer.rs) receive text.
   Neither depends on Hex's internal UI or settings.
 - [Conversation storage](../src/ask/conversations.rs) validates provider
