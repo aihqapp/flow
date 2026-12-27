@@ -50,11 +50,11 @@ struct Sidebar: View {
                 } else {
                     Text("HOW TO TRY IT").font(.system(size: 10.5, weight: .semibold)).tracking(0.8)
                         .foregroundStyle(Color.muted).padding(.horizontal, 10).padding(.bottom, 14)
-                    ForEach(Self.steps.indices, id: \.self) { i in
+                    ForEach(steps.indices, id: \.self) { i in
                         HStack(alignment: .top, spacing: 9) {
                             Text("\(i + 1)").font(.system(size: 11, weight: .semibold))
                                 .frame(width: 18, height: 18).background(Color.wash, in: Circle()).foregroundStyle(Color.violet)
-                            Text(Self.steps[i]).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+                            Text(steps[i]).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
                         }.padding(.horizontal, 8).padding(.bottom, 13)
                     }
                 }
@@ -87,7 +87,11 @@ struct Sidebar: View {
         }.padding(.horizontal, 14).frame(maxHeight: .infinity).background(Color.rail)
     }
 
-    private static let steps = ["Connect the controller.", "Open Flow Practice.", "Record “Click Blue.”", "Review and approve."]
+    private var steps: [String] {
+        model.computerMode == .tasks
+            ? ["Choose original Flow.", "Record a goal.", "Review and start.", "Pause or change course as needed."]
+            : ["Connect the controller.", "Open Flow Practice.", "Say “Click Blue, then click Green.”", "Review each press."]
+    }
 
     private func row(_ title: String, icon: String, selected: Bool, compact: Bool = false,
                      perform: @escaping () -> Void) -> some View {

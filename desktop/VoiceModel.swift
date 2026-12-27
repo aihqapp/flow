@@ -6,14 +6,21 @@ enum Mode: String, CaseIterable {
     var symbol: String { self == .ask ? "bubble.left.and.text.bubble.right" : "cursorarrow.click.2" }
 }
 
+enum ComputerMode: String, CaseIterable {
+    case tasks = "Flow Tasks", buttons = "Buttons"
+}
+
 enum Phase {
-    case idle, starting, recording, transcribing, asking, inspecting, reviewing, pressing
+    case idle, starting, recording, transcribing, asking, restoring, inspecting, reviewing, paused, pressing, task
     var label: String {
         switch self {
         case .idle: return ""
         case .starting: return "Starting Hex…"
         case .recording: return "Listening"
         case .transcribing: return "Transcribing…"
+        case .restoring: return "Restoring conversation…"
+        case .paused: return "Sequence paused"
+        case .task: return "Flow task"
         case .asking: return "Reading your project…"
         case .inspecting: return "Checking the target…"
         case .reviewing: return "Review this press"
@@ -51,6 +58,13 @@ final class VoiceModel: ObservableObject {
     @Published private(set) var target: TargetApp?
     @Published private(set) var preview = ""
     @Published private(set) var result = ""
+    @Published private(set) var computerMode = ComputerMode.buttons
+    @Published private(set) var engine: FlowEngine?
+    @Published private(set) var task: FlowTask?
+    @Published private(set) var steps = [String]()
+    @Published private(set) var completed = 0
+    @Published private(set) var reviewID = UUID()
+    private var attempted = false
     @Published private(set) var started = Date()
     @Published var error = ""
     @Published var choice = Targets.suggestedController
@@ -60,7 +74,9 @@ final class VoiceModel: ObservableObject {
     let targets = Targets()
     private var threads = [String: String]()
     private var token: String?
-    private var history = [String: [Turn]]()
+    @Published private(set) var historyUnavailable = false
+    private var titles = [String: String]()
+    private var recovered = [Turn]()
     private var drafts = [String?: String]()
     private let operation: Bridge
     private let discovery: Bridge
@@ -78,7 +94,9 @@ final class VoiceModel: ObservableObject {
 
     var idle: Bool { phase == .idle }
     var ready: Bool {
-        mode == .ask ? workspace != nil && !loading : controller != nil && target != nil && !connecting
+        if mode == .ask { return workspace != nil && !loading && !historyUnavailable }
+        if computerMode == .tasks { return engine != nil }
+        return controller != nil && target != nil && !connecting
     }
     var text: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -111,16 +129,18 @@ final class VoiceModel: ObservableObject {
                 return
             }
             if self.workspace?.identity != key {
-                self.history = [:]
+                self.titles = [:]
+                self.historyUnavailable = false
                 self.drafts = [:]
                 self.turns = []
                 self.conversation = nil
                 self.draft = ""
             }
             for (name, previous) in self.threads where threads[name] != previous {
-                self.history[name] = nil
+                self.titles[name] = nil
                 self.drafts[name] = nil
                 if self.conversation == name {
+                    self.historyUnavailable = false
                     self.conversation = nil
                     self.turns = []
                     self.draft = ""
@@ -130,16 +150,46 @@ final class VoiceModel: ObservableObject {
             self.workspace = Selection(url: chosen, identity: key)
             self.defaults.set(chosen.path, forKey: "project")
             self.names = threads.keys.sorted(by: >)
+            if let name = self.conversation { self.openChat(name) }
         }
     }
 
     func openChat(_ name: String?) {
         guard idle, mode == .ask, !loading else { return }
+        if let name, threads[name] == nil { return }
         drafts[conversation] = draft
         conversation = name
         draft = drafts[name] ?? ""
-        turns = name.flatMap { history[$0] } ?? []
+        turns = []
+        recovered = []
         error = ""
+        historyUnavailable = false
+        guard let name, let thread = threads[name], let workspace else { return }
+        phase = .restoring
+        fetchHistory(workspace, name, thread, offset: 0)
+    }
+
+    private func fetchHistory(_ workspace: Selection, _ name: String, _ thread: String, offset: Int) {
+        operation.start(["op": "history", "repo": workspace.url.path, "key": workspace.identity,
+                         "conversation": name, "expected": thread, "offset": offset]) { [weak self] event in
+            guard let self else { return }
+            guard event.event == .history, event.thread == thread, let page = event.turns,
+                  !page.isEmpty, event.next == nil || event.next == offset + page.count else {
+                self.historyUnavailable = true
+                self.recovered = []
+                self.failed(event, "Unable to verify the complete conversation. Refresh and try again.")
+                return
+            }
+            self.recovered.append(contentsOf: page.map { Turn(question: $0.question, answer: $0.answer) })
+            if let next = event.next {
+                self.fetchHistory(workspace, name, thread, offset: next)
+                return
+            }
+            self.turns = self.recovered
+            self.recovered = []
+            self.titles[name] = self.turns.first.map { String($0.question.prefix(64)) }
+            self.phase = .idle
+        }
     }
 
     func selectMode(_ next: Mode) {
@@ -150,6 +200,36 @@ final class VoiceModel: ObservableObject {
         error = ""
         result = ""
         if next == .computer { targets.refresh() }
+    }
+
+    var engineSuggestion: URL? {
+        engine?.root ?? defaults.string(forKey: "runtimeSuggestion").map { URL(fileURLWithPath: $0) }
+    }
+
+    func selectComputerMode(_ next: ComputerMode) {
+        guard idle, !connecting, mode == .computer, computerMode != next else { return }
+        computerMode = next
+        draft = ""
+        result = ""
+        error = ""
+    }
+
+    func selectEngine(_ folder: URL) {
+        guard idle, mode == .computer, computerMode == .tasks else { return }
+        error = ""
+        engine = FlowEngine(folder)
+        guard let engine else {
+            error = "Choose your trusted original Flow checkout with its own .venv and Computer Use installation. Check folder permissions."
+            return
+        }
+        defaults.set(engine.root.path, forKey: "runtimeSuggestion")
+    }
+
+    func dismissTask() {
+        guard let task, [.review, .finished, .failed].contains(task.stage) else { return }
+        if task.stage != .review { draft = "" }
+        self.task = nil
+        phase = .idle
     }
 
     func connect(_ url: URL) {
@@ -183,7 +263,12 @@ final class VoiceModel: ObservableObject {
     }
 
     func record() {
-        guard idle, ready else { return }
+        guard ready else { return }
+        recordReply()
+    }
+
+    func recordReply() {
+        guard idle else { return }
         error = ""
         result = ""
         phase = .starting
@@ -220,7 +305,16 @@ final class VoiceModel: ObservableObject {
         guard idle, ready, !text.isEmpty else { return }
         error = ""
         result = ""
-        if mode == .ask { ask(text) } else { inspect(text) }
+        if mode == .ask { ask(text) }
+        else if computerMode == .buttons { inspect(text) }
+        else if let engine {
+            guard FlowTask.accepts(text) else {
+                error = "Use a shorter task description."
+                return
+            }
+            task = FlowTask(goal: text, location: engine.root, connect: engine.connect)
+            phase = .task
+        }
     }
 
     private func ask(_ question: String) {
@@ -244,7 +338,7 @@ final class VoiceModel: ObservableObject {
             self.draft = ""
             self.conversation = name
             self.turns.append(Turn(question: question, answer: answer))
-            self.history[name] = self.turns
+            self.titles[name] = self.turns.first.map { String($0.question.prefix(64)) }
             self.names.removeAll { $0 == name }
             self.names.insert(name, at: 0)
             self.phase = .idle
@@ -258,14 +352,20 @@ final class VoiceModel: ObservableObject {
             targets.refresh()
             return
         }
+        steps = []
+        completed = 0
+        attempted = false
         phase = .inspecting
         operation.start(["op": "computer", "controller": helper.url.path, "pid": target.id,
                          "identity": helper.identity,
                          "text": command]) { [weak self] event in
             guard let self else { return }
             switch event.event {
-            case .preview:
-                guard self.phase == .inspecting, let description = event.text,
+            case .preview, .paused:
+                let index = self.completed + (self.phase == .pressing ? 1 : 0)
+                guard self.phase == .inspecting || self.phase == .pressing,
+                      let steps = event.steps, steps.indices.contains(index), event.index == index,
+                      let description = event.text,
                       let nonce = event.token, !nonce.isEmpty else {
                     self.cancel()
                     self.error = "The controller returned an invalid preview."
@@ -273,7 +373,10 @@ final class VoiceModel: ObservableObject {
                 }
                 self.preview = description
                 self.token = nonce
-                self.phase = .reviewing
+                self.steps = steps
+                self.completed = index
+                self.reviewID = UUID()
+                self.phase = event.event == .paused ? .paused : .reviewing
             case .result where self.phase == .pressing:
                 self.result = event.text ?? "Check the target app for the result."
                 self.draft = ""
@@ -286,8 +389,16 @@ final class VoiceModel: ObservableObject {
         }
     }
 
-    func approve() {
-        guard phase == .reviewing, let token, let target else { return }
+    enum ButtonCommand: String { case approve, pause, resume, replan }
+
+    func review(_ op: ButtonCommand, id: UUID, text: String = "") {
+        guard let token, let target, id == reviewID else { return }
+        var message: [String: Any] = ["op": op.rawValue, "token": token]
+        switch (op, phase) {
+        case (.approve, .reviewing), (.pause, .reviewing), (.resume, .paused): break
+        case (.replan, .paused) where FlowTask.accepts(text): message["text"] = text
+        default: return
+        }
         guard targets.isCurrent(target) else {
             cancel()
             error = "The target closed. Select it again."
@@ -295,21 +406,41 @@ final class VoiceModel: ObservableObject {
         }
         self.token = nil
         preview = ""
-        phase = .pressing
-        operation.send(["op": "approve", "token": token])
+        if op == .approve {
+            attempted = true
+            draft = ""
+            phase = .pressing
+        } else {
+            phase = .inspecting
+        }
+        operation.send(message)
     }
 
     func cancel() {
         guard !idle else { return }
+        if let task {
+            task.stop()
+            return
+        }
+        if phase == .restoring {
+            historyUnavailable = true
+            recovered = []
+        }
+        let previous = phase
         let dispatched = phase == .pressing
         operation.cancel()
         phase = .idle
         preview = ""
         token = nil
+        if mode == .computer && attempted && [.reviewing, .paused, .inspecting, .pressing].contains(previous) {
+            result = "Stopped. Confirmed presses so far — \(completed)."
+        }
         error = dispatched ? "Press unconfirmed. Check the target before trying again." : ""
     }
 
     func shutdown() {
+        task?.shutdown()
+        task = nil
         cancel()
         projects.cancel()
         controllers.cancel()
@@ -318,6 +449,7 @@ final class VoiceModel: ObservableObject {
     }
 
     private func failed(_ event: DesktopEvent, _ fallback: String) {
+        operation.cancel()
         error = message(event, fallback)
         if phase == .pressing && !error.lowercased().contains("unconfirmed") {
             error += " Check the target before trying again."
@@ -338,7 +470,7 @@ final class VoiceModel: ObservableObject {
     }
 
     func title(_ name: String) -> String {
-        if let first = history[name]?.first { return String(first.question.prefix(64)) }
+        if let title = titles[name] { return title }
         let parts = name.split(separator: "-")
         guard parts.count == 3, parts[0] == "voice", parts[1].count == 10,
               let seconds = TimeInterval(parts[1]), seconds.isFinite else { return name }

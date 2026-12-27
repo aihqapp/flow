@@ -353,6 +353,39 @@ impl Workspace {
         self.turn(&provider.command, question, ASK_TIMEOUT, Some(conversation))
     }
 
+    pub fn history(
+        &self,
+        name: &str,
+        expected: &str,
+        offset: usize,
+    ) -> Result<super::history::Page> {
+        let store = Store::local()?;
+        let provider = Provider::local()?;
+        let conversation = store.select(self, name, &provider)?;
+        ensure!(
+            conversation.thread.as_deref() == Some(expected),
+            "Conversation changed. Refresh the list and select the conversation again."
+        );
+        self.verify()?;
+        provider.verify()?;
+        let page = super::history::read(&provider.home, self.directory(), expected, offset)
+            .context("Could not read this conversation from local Codex history.")?;
+        self.verify()?;
+        ensure!(
+            Provider::local()? == provider,
+            "Codex executable or home changed."
+        );
+        ensure!(
+            store.read(name)?.is_some_and(|binding| {
+                binding.thread == expected
+                    && binding.workspace == *self
+                    && binding.provider == provider
+            }),
+            "Conversation changed. Refresh the list and select the conversation again."
+        );
+        Ok(page)
+    }
+
     pub fn conversations(&self) -> Result<ConversationList> {
         Store::local()?.list(self)
     }

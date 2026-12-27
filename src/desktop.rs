@@ -1,11 +1,6 @@
 //! Private JSONL interface to the native app. Each process serves one operation.
-//! Recording and review retain their original session until the second request.
-use crate::{
-    ask::Workspace,
-    computer::{Reviewed, native},
-    hex::Hex,
-    input, interrupted,
-};
+//! Recording and review keep their session until completion or cancellation.
+use crate::{ask::Workspace, computer::native, hex::Hex, input, interrupted};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -37,6 +32,14 @@ enum Request {
     List {
         repo: PathBuf,
     },
+    History {
+        repo: PathBuf,
+        key: String,
+        conversation: String,
+        expected: String,
+        #[serde(default)]
+        offset: usize,
+    },
     Ask {
         repo: PathBuf,
         key: String,
@@ -54,6 +57,16 @@ enum Request {
         controller: PathBuf,
         identity: String,
         pid: u32,
+        text: String,
+    },
+    Pause {
+        token: String,
+    },
+    Resume {
+        token: String,
+    },
+    Replan {
+        token: String,
         text: String,
     },
     Approve {
@@ -124,6 +137,56 @@ fn controller_identity(
     Ok((resolved, identity))
 }
 
+fn run_plan(plan: &mut native::Plan) -> Result<Value> {
+    let mut paused = false;
+    loop {
+        let steps = plan.steps();
+        let index = plan.completed();
+        if index == steps.len() {
+            let text = if index == 1 {
+                "Controller confirmed one button press.".to_owned()
+            } else {
+                format!("Controller confirmed all {index} button presses.")
+            };
+            return Ok(json!({"event":"result","text":text,"steps":steps}));
+        }
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes)
+            .map_err(|_| anyhow::anyhow!("Could not generate a review token"))?;
+        let token = format!("{:032x}", u128::from_ne_bytes(bytes));
+        let review = if paused { None } else { Some(plan.review()?) };
+        let (event, text) = match &review {
+            Some(current) => ("preview", current.preview()),
+            None => (
+                "paused",
+                format!("Paused. Confirmed presses so far — {index}."),
+            ),
+        };
+        send(json!({"event":event,"text":text,"token":token,"steps":steps,"index":index}))?;
+        match read()? {
+            Request::Approve { token: reply } if !paused && reply == token => {
+                review.context("No pending review.")?.approve()?;
+            }
+            Request::Pause { token: reply } if !paused && reply == token => paused = true,
+            Request::Resume { token: reply } if paused && reply == token => paused = false,
+            Request::Replan { token: reply, text } if reply == token => {
+                plan.replan(words(&text)?)?;
+                paused = false;
+            }
+            _ => return Ok(json!({"event":"cancelled","steps":steps,"index":index})),
+        }
+    }
+}
+
+fn verified_workspace(repo: &std::path::Path, key: &str) -> Result<Workspace> {
+    let workspace = Workspace::open(repo)?;
+    ensure!(
+        serde_json::to_string(&workspace)? == key,
+        "Workspace changed. Select it again."
+    );
+    Ok(workspace)
+}
+
 fn handle(request: Request) -> Result<Value> {
     ensure!(!interrupted(), "Cancelled");
     match request {
@@ -138,6 +201,21 @@ fn handle(request: Request) -> Result<Value> {
             let key = serde_json::to_string(&workspace)?;
             Ok(json!({"event":"list","names":names,"threads":threads,"key":key}))
         }
+        Request::History {
+            repo,
+            key,
+            conversation,
+            expected,
+            offset,
+        } => {
+            let workspace = verified_workspace(&repo, &key)?;
+            let page = workspace.history(&conversation, &expected, offset)?;
+            let mut event = json!({"event":"history","thread":expected,"turns":page.turns});
+            if let Some(next) = page.next {
+                event["next"] = json!(next);
+            }
+            Ok(event)
+        }
         Request::Ask {
             repo,
             key,
@@ -151,11 +229,7 @@ fn handle(request: Request) -> Result<Value> {
                 "Trust this checkout before sending a question to Codex."
             );
             let question = words(&text)?;
-            let workspace = Workspace::open(&repo)?;
-            ensure!(
-                serde_json::to_string(&workspace)? == key,
-                "Workspace changed. Select it again."
-            );
+            let workspace = verified_workspace(&repo, &key)?;
             let answer = workspace.ask(
                 question,
                 conversation.as_deref(),
@@ -196,20 +270,19 @@ fn handle(request: Request) -> Result<Value> {
         } => {
             let command = words(&text)?;
             let (resolved, _) = controller_identity(&controller, Some(&identity))?;
-            let mut task = native::Task::propose(&resolved, pid, command)?;
-            let mut bytes = [0; 16];
-            getrandom::fill(&mut bytes)
-                .map_err(|_| anyhow::anyhow!("Could not generate a review token"))?;
-            let token = format!("{:032x}", u128::from_ne_bytes(bytes));
-            send(json!({"event":"preview","text":task.preview(),"token":token}))?;
-            if !matches!(read()?, Request::Approve { token: reply } if reply == token)
-                || interrupted()
-            {
-                task.stop();
-                return Ok(json!({"event":"cancelled"}));
-            }
-            let result = task.approve()?;
-            Ok(json!({"event":"result","text":result}))
+            let mut plan = native::Plan::new(&resolved, pid, command)?;
+            run_plan(&mut plan).map_err(|error| {
+                let confirmed = plan.completed();
+                let total = plan.steps().len();
+                if total == 1 {
+                    error
+                } else {
+                    anyhow::anyhow!(
+                        "Step {} of {total} stopped. {confirmed} confirmed. {error}",
+                        confirmed + 1
+                    )
+                }
+            })
         }
         Request::Cancel => Ok(json!({"event":"cancelled"})),
         _ => anyhow::bail!("No active recording or review"),

@@ -2,14 +2,13 @@
 
 Flow Voice is a macOS companion for [Hex desktop](https://github.com/anomalyco/hex)
 with a SwiftUI window and a Rust core.
-Ask questions in a specific Git checkout or review a single Computer Use
-action. Hex stays installed and updates independently.
+Ask questions in a specific Git checkout or supervise a multi-step task. Hex stays installed and updates independently.
 
 | Path | What works today |
 |---|---|
 | **Dictation** | Keep using Hex's shortcuts, models, settings, Labs and Meetings. Flow requests a separate transcript only when invoked. |
-| **Ask** | Ask Codex in a trusted checkout. Continue an existing conversation by name. The selected subdirectory, instructions, skills and uncommitted files are available to the agent. |
-| **Computer Use** | Select an app or open Flow Practice. Approve one named button press through your existing macOS controller. The CLI also offers a simulation. |
+| **Ask** | Ask Codex in a trusted checkout. Reopen the full saved conversation by name. The selected subdirectory, instructions, skills and uncommitted files are available to the agent. |
+| **Computer Use** | Use the original Flow planner across apps or review a sequence of named buttons in one window. The CLI keeps its one-press and simulation modes. |
 
 This is an early integration trial. The [project map](docs/roadmap.md)
 distinguishes the implemented commands from planned features.
@@ -26,24 +25,49 @@ Edit the transcript and click **Send to Codex**. Each send authorizes
 Codex to read the selected project's files and instructions. Ask another
 question to continue the thread. Select the pencil icon for a new one.
 
-**Computer Use** needs an existing trusted `flow-noca-ctrl` executable
-with macOS Accessibility permission. Select **Connect controller**, check
-the suggested path or browse for the executable, then click **Connect**.
-This permission is separate from Hex's microphone access.
+Reopen a sidebar conversation to read every completed Flow question and
+answer in its local Codex session. Use **First** and **Latest** to jump.
+Refresh reloads links and the active thread. If the original session is
+missing, changed or unsupported, Flow blocks sending to that conversation
+until it can verify the history. One-off questions have no saved link.
 
-1. Open the practice window and leave it visible.
-2. Click **Record**, say “Click the blue button,” then click **Finish recording**.
-3. Click **Review action**. Check that the target is Flow Practice and
-   the button is Blue. Cancel to make no change, or click **Approve once**
-   to increase the counter by one.
-4. To try another app, select **Choose app**. Use an app with one standard
-   window and a harmless, uniquely named button.
+**Computer Use → Flow Tasks** runs your original Flow installation's
+planner. Select **Choose original Flow** and choose a trusted checkout
+with its own `.venv/bin/python`, installed Computer Use components and
+an enabled profile. This checkout and its dependencies run as you.
+They are separate from the project you select for Ask. The public build
+does not ship a copy of that engine.
 
-Use ⇧⌘R to start or finish recording. Escape cancels a pending operation.
-Stopping after dispatch cannot undo a press. The window also accepts text.
-Flow Voice remembers the last selected project path in macOS preferences.
-The sidebar resumes named Codex threads. Older messages stay with Codex.
-Only the current session's messages are displayed.
+1. Finish any active task in the original app. Record or type the whole
+   goal, review it, and choose **Trust & start task**.
+2. Follow progress, answer questions and approve or skip proposed batches
+   by hand. Skipping a batch lets the planner continue.
+3. Use **Replan** while running or **Pause** to give new instructions
+   before resuming. **Stop task** ends the run. Check the result in the app.
+
+Tasks can read screen content, send it to the configured model and act
+across apps. Some actions can run as soon as you start. A batch can
+include several actions. Use a disposable workspace for testing. The
+original app still handles model settings, persistent watchers, numbered
+overlays and window locks. A new task starts a fresh engine session.
+
+**Computer Use → Buttons** needs a trusted `flow-noca-ctrl` executable
+with macOS Accessibility permission. Click **Connect controller** and
+check the path before connecting.
+
+1. Open Flow Practice and leave it visible.
+2. Click **Record**, say “Click Blue, then click Green,” and finish.
+3. Select **Review steps**. Check the app, window and button before each
+   **Approve once**. Expect two presses in that order.
+4. Try **Pause & edit** to replace the remaining steps or resume unchanged.
+   Stop discards pending steps. Try up to 12 presses, including repeats
+   like “Press Blue twice.” Use **Choose app** for another single-window
+   target with uniquely named buttons.
+
+Use ⇧⌘R to record a new draft. Escape cancels a pending operation.
+Stopping cannot undo an action. Flow Voice remembers the last project and
+the suggested original Flow folder in macOS preferences. Choosing a
+folder alone never starts a task.
 
 ## Build the Mac app
 
@@ -156,7 +180,7 @@ which may appear in shell history or process listings.
   outside your repo (mode `0700`). The resolved CLI path and Codex home
   are checked on resume. Use separate Codex homes for separate accounts.
   A sign-in change within the same home is undetectable to Flow.
-- The native helper runs with your permissions. Flow reads window metadata
+- In Buttons mode the native helper runs with your permissions. Flow reads window metadata
   and an Accessibility outline for targeting. This path requests no
   screenshots and sends no window contents to Ask.
 - Flow shows transcripts and answers in the terminal. Temporary Ask files
