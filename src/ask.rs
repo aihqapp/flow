@@ -19,6 +19,17 @@ use tempfile::tempfile;
 const ASK_TIMEOUT: Duration = Duration::from_secs(180);
 const INSTRUCTIONS: &str = "Answer this question about the current Git worktree. Follow applicable project instructions, relevant local skills and conventions. Inspect current files including uncommitted changes. Cite repository-relative paths for verified facts, distinguish inferences, and disclose missing access or unavailable skills. Answer only. Do not modify files, take external actions, request additional permissions or disclose secrets.";
 
+pub enum ThreadSelection<'a> {
+    ByName,
+    Reviewed(Option<&'a str>),
+}
+
+#[cfg_attr(test, derive(Debug))]
+pub struct Answer {
+    pub text: String,
+    pub thread: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Workspace {
     directory: PathBuf,
@@ -66,7 +77,19 @@ impl Workspace {
         &self.root
     }
 
-    pub fn ask(&self, question: &str) -> Result<String> {
+    pub fn ask(
+        &self,
+        question: &str,
+        name: Option<&str>,
+        selection: ThreadSelection<'_>,
+    ) -> Result<Answer> {
+        if let Some(name) = name {
+            return self.ask_in(name, question, selection);
+        }
+        ensure!(
+            !matches!(selection, ThreadSelection::Reviewed(Some(_))),
+            "Select a conversation to resume."
+        );
         self.turn(
             &conversations::codex_path(&std::env::var_os("PATH").unwrap_or_default())?,
             question,
@@ -89,7 +112,7 @@ impl Workspace {
         question: &str,
         timeout: Duration,
         conversation: Option<Conversation>,
-    ) -> Result<String> {
+    ) -> Result<Answer> {
         ensure!(!question.trim().is_empty(), "Enter a question");
         let mut input = tempfile()?;
         write!(input, "{INSTRUCTIONS}\n\nQuestion:\n{question}")?;
@@ -147,11 +170,13 @@ impl Workspace {
             1024 * 1024,
         )?;
         ensure!(!text.trim().is_empty(), "Codex returned an empty answer");
-        if let Some((conversation, events)) = pending {
+        let thread = if let Some((conversation, events)) = pending {
             self.verify()?;
-            conversation.finish(self, &events)?;
-        }
-        Ok(text)
+            Some(conversation.finish(self, &events)?)
+        } else {
+            None
+        };
+        Ok(Answer { text, thread })
     }
 }
 

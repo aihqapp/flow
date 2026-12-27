@@ -1,0 +1,76 @@
+import AppKit
+
+@main
+@MainActor
+final class Practice: NSObject, NSApplicationDelegate {
+    private let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 300, height: 232),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    private let counter = NSTextField(labelWithString: "0")
+    private var presses = 0
+
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let delegate = Practice()
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // The parent owns the write end. A crash or force quit also closes it.
+        DispatchQueue.global().async {
+            _ = FileHandle.standardInput.readDataToEndOfFile()
+            exit(0)
+        }
+
+        window.title = "Flow Practice"
+        window.appearance = NSAppearance(named: .aqua)
+        window.backgroundColor = NSColor(srgbRed: 0.98, green: 0.98, blue: 1, alpha: 1)
+        window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
+
+        let accent = NSColor(srgbRed: 0.27, green: 0.29, blue: 0.79, alpha: 1)
+        let caption = NSTextField(labelWithString: "Button presses")
+        caption.font = .systemFont(ofSize: 14, weight: .medium)
+        caption.textColor = .secondaryLabelColor
+        counter.font = .monospacedDigitSystemFont(ofSize: 52, weight: .semibold)
+        counter.textColor = NSColor(srgbRed: 0.09, green: 0.10, blue: 0.21, alpha: 1)
+        counter.setAccessibilityLabel("Button presses")
+
+        let blue = NSButton(title: "Blue", target: self, action: #selector(pressed))
+        blue.setAccessibilityLabel("Blue")
+        blue.controlSize = .large
+        blue.bezelColor = accent
+        blue.widthAnchor.constraint(equalToConstant: 180).isActive = true
+
+        let hint = NSTextField(labelWithString: "Try saying “Click Blue” in Flow.")
+        hint.font = .systemFont(ofSize: 13)
+        hint.textColor = .secondaryLabelColor
+        let stack = NSStackView(views: [caption, counter, blue, hint])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 12
+        stack.setCustomSpacing(2, after: caption)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let content = window.contentView!
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+        ])
+
+        if let frame = window.screen?.visibleFrame {
+            window.setFrameOrigin(NSPoint(x: frame.maxX - window.frame.width - 24,
+                                          y: floor(frame.midY - window.frame.height / 2)))
+        }
+        window.orderFrontRegardless()
+    }
+
+    @objc private func pressed() {
+        presses += 1
+        counter.stringValue = String(presses)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}

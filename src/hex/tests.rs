@@ -1,14 +1,9 @@
 use super::*;
 use serde_json::json;
-use std::{
-    io::{BufRead, BufReader, Write},
-    net::TcpListener,
-    thread,
-};
-
-fn token(digit: char) -> String {
-    format!("hex_{}", digit.to_string().repeat(64))
-}
+use std::io::Write;
+#[path = "fixture.rs"]
+mod fixture;
+use fixture::*;
 
 fn client(port: u16, version: &str, bearer: &str) -> Result<Hex> {
     let mut file = tempfile::NamedTempFile::new()?;
@@ -22,20 +17,6 @@ fn client(port: u16, version: &str, bearer: &str) -> Result<Hex> {
     Hex::from_file(file.path())
 }
 
-type Exchange = (&'static str, u16, &'static str);
-const HEALTH: Exchange = (
-    "GET /health",
-    200,
-    r#"{"version":"3.9.1","apiVersion":"2"}"#,
-);
-const CAPS: Exchange = (
-    "GET /capabilities",
-    200,
-    r#"{"serviceCapture":true,"dictationPartials":true}"#,
-);
-const START: Exchange = ("POST /dictations", 201, "");
-const CANCEL: Exchange = ("POST /dictations/47/cancel", 204, "");
-
 fn simulate(script: &'static [Exchange], run: impl FnOnce(Hex)) {
     simulate_with_stop(script, |hex, _| run(hex))
 }
@@ -44,78 +25,11 @@ fn simulate_with_stop(
     script: &'static [Exchange],
     run: impl FnOnce(Hex, std::sync::mpsc::Receiver<()>),
 ) {
-    let (stop, interrupted) = std::sync::mpsc::channel();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let hex = client(address.port(), API, &token('a')).unwrap();
-    assert!(hex.agent.config().proxy().is_none());
-    let server = thread::spawn(move || {
-        let mut pending = None;
-        for &(route, status, response) in script {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(CONTROL)).unwrap();
-            let mut reader = BufReader::new(&stream);
-            let mut lines = reader.by_ref().lines().map(Result::unwrap);
-            assert_eq!(lines.next().unwrap(), format!("{route} HTTP/1.1"));
-            let headers: std::collections::HashMap<_, _> = lines
-                .take_while(|line| !line.is_empty())
-                .map(|line| {
-                    let (name, value) = line.split_once(':').unwrap();
-                    (name.to_ascii_lowercase(), value.trim().to_owned())
-                })
-                .collect();
-            assert_eq!(headers["host"], address.to_string());
-            assert_eq!(headers["authorization"], format!("Bearer {}", token('a')));
-            assert_eq!(
-                headers.get("x-hex-dictation-token").cloned(),
-                route
-                    .starts_with("POST /dictations/47/")
-                    .then(|| token('b'))
-            );
-            let mut body = vec![
-                0;
-                headers
-                    .get("content-length")
-                    .map_or(0, |s| s.parse().unwrap())
-            ];
-            reader.read_exact(&mut body).unwrap();
-            let reply = if route == START.0 {
-                assert_eq!(headers["content-type"], "application/json");
-                assert_eq!(
-                    serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-                    json!({"source":"Flow"})
-                );
-                json!({"id":47,"ownerToken":token('b'),"sampleRate":16000}).to_string()
-            } else {
-                assert!(body.is_empty());
-                response.to_string()
-            };
-            // A zero status models a finish held open while Stop arrives.
-            if status == 0 {
-                pending = Some(stream);
-                stop.send(()).unwrap();
-                continue;
-            }
-            let redirect = if status == 307 {
-                "Location: /wrong\r\n"
-            } else {
-                ""
-            };
-            write!(stream, "HTTP/1.1 {status} Test\r\n{redirect}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
-        }
-        if let Some(mut stream) = pending {
-            let reply = r#"{"transcript":"late text"}"#;
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
-                reply.len()
-            );
-        }
+    with_host(script, |directory, stop| {
+        let hex = Hex::from_file(&directory.join("local-api.json")).unwrap();
+        assert!(hex.agent.config().proxy().is_none());
+        run(hex, stop);
     });
-    run(hex, interrupted);
-    // Wake accept if the client skipped an expected exchange.
-    let _ = std::net::TcpStream::connect(address);
-    server.join().unwrap();
 }
 
 #[test]
@@ -202,13 +116,7 @@ fn refuses_invalid_discovery_redirects_and_unavailable_capture() {
 #[test]
 fn stop_during_finish_cancels_only_our_capture_and_discards_late_text() {
     simulate_with_stop(
-        &[
-            HEALTH,
-            CAPS,
-            START,
-            ("POST /dictations/47/finish", 0, ""),
-            CANCEL,
-        ],
+        &[HEALTH, CAPS, START, (fixture::FINISH.0, 0, ""), CANCEL],
         |hex, stop| {
             let recording = hex.start().unwrap();
             let start = std::time::Instant::now();

@@ -61,7 +61,7 @@ fn same_question_uses_each_worktrees_own_files_and_skills() -> Result<()> {
         assert_eq!(workspace.root(), root.canonicalize()?);
         let answer = workspace.turn(&fake, "$explain why? $(touch injected)", ASK_TIMEOUT, None)?;
         assert_eq!(
-            answer,
+            answer.text,
             format!("needs {condition} / report {condition} / {condition}")
         );
         assert!(!nested.join("injected").exists());

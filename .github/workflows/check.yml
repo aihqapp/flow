@@ -22,3 +22,8 @@ jobs:
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked
+      - name: Build and check the desktop companion
+        if: runner.os == 'macOS'
+        run: |
+          desktop/test.sh
+          desktop/build.sh
