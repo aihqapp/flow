@@ -4,7 +4,10 @@ mod computer;
 mod desktop;
 mod hex;
 mod input;
+mod privacy;
 mod process;
+mod shortcut;
+mod takeover;
 
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
@@ -70,7 +73,7 @@ enum Action {
     },
     /// Simulate a click, or press a named macOS button via --controller and --pid.
     Computer {
-        /// Trusted flow-noca-ctrl executable. Requires --pid.
+        /// Trusted flow-control executable. Requires --pid.
         #[arg(long, requires = "pid", value_name = "ABSOLUTE_PATH")]
         controller: Option<PathBuf>,
         /// Target process with exactly one visible application window.

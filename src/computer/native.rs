@@ -1,5 +1,5 @@
 //! Reviewed Accessibility presses through an external controller.
-mod controller;
+pub(super) mod controller;
 mod plan;
 pub use plan::Plan;
 #[cfg(test)]
@@ -8,7 +8,7 @@ mod tests;
 use super::Reviewed;
 use anyhow::{Context, Result, ensure};
 use controller::Controller;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -43,28 +43,30 @@ fn label(text: &str) -> Result<&str> {
     Ok(name)
 }
 
-#[derive(Clone, Deserialize, PartialEq)]
-struct Bounds {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub(super) struct Bounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
-#[derive(Clone, Deserialize, PartialEq)]
-struct Window {
-    pid: u32,
-    window_id: u32,
-    app_name: String,
-    bundle_id: String,
-    title: String,
-    bounds: Bounds,
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub(super) struct Window {
+    pub pid: u32,
+    pub window_id: u32,
+    pub app_name: String,
+    pub bundle_id: String,
+    pub title: String,
+    pub bounds: Bounds,
 }
 
 #[derive(Deserialize, PartialEq)]
 struct Button {
     #[serde(rename = "ref")]
     reference: String,
+    #[serde(default)]
+    identity: String,
     name: String,
     enabled: bool,
     bounds: Bounds,
@@ -159,7 +161,7 @@ fn inspect(controller: &mut Controller, pid: u32, name: &str) -> Result<Target> 
         .as_array()
         .context("Missing Accessibility outline.")?;
     ensure!(
-        nodes.len() < MAX_NODES,
+        nodes.len() < MAX_NODES && snapshot["truncated"] != true,
         "Accessibility outline may be truncated."
     );
     let ax_title = verify_root(nodes, &expected)?.to_owned();
@@ -226,8 +228,13 @@ impl Target {
     }
 
     fn press(&self, controller: &mut Controller) -> Result<String> {
+        let input = crate::takeover::InputStamp::now();
         let current = inspect(controller, self.window.pid, &self.button.name)?;
         ensure!(current == *self, "Target changed. Start a new task.");
+        ensure!(
+            input.check().is_ok(),
+            "Manual input detected. Review the target again."
+        );
         let response = controller
             .request(json!({"cmd":"ax_press","ref": current.button.reference}))
             .context("Press unconfirmed. Check the app before trying again.")?;

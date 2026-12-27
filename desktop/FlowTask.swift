@@ -1,45 +1,32 @@
 import Combine
-import Darwin
 import Foundation
 
-// A saved location is only a picker suggestion. Review each task before
-// running the original checkout (including its virtual environment).
-struct FlowEngine: Equatable {
-    let root: URL
-    private let interpreter: URL
-    private let stamp: [String]
+struct TaskOptions {
+    enum Planner: String, CaseIterable {
+        case offline = "Offline", codex = "Codex CLI", local = "Local model"
+    }
 
-    init?(_ location: URL) {
-        // URL.standardizedFileURL shortens /private/var and /private/tmp.
-        // Match Python's canonical path without resolving the venv executable.
-        guard let resolved = realpath(location.path, nil) else { return nil }
-        defer { free(resolved) }
-        let root = URL(fileURLWithPath: String(cString: resolved))
-        let files = FileManager.default
-        let python = root.appending(path: ".venv/bin/python")
-        guard files.isExecutableFile(atPath: python.path) else { return nil }
-        var stamp = [String]()
-        for entry in ["", ".venv", ".venv/bin", "flow", "flow/__init__.py", "flow/profile.py",
-                      "flow/noca.py", "flow/noca_direct.py", ".venv/bin/python"] {
-            let url = entry.isEmpty ? root : root.appending(path: entry)
-            guard let info = try? files.attributesOfItem(atPath: url.path),
-                  info[.ownerAccountID] as? UInt32 == getuid(),
-                  let mode = info[.posixPermissions] as? Int,
-                  entry == ".venv/bin/python" || (mode & 0o022 == 0 && info[.type] as? FileAttributeType != .typeSymbolicLink),
-                  let inode = info[.systemFileNumber] as? NSNumber,
-                  let modified = info[.modificationDate] as? Date else { return nil }
-            stamp.append("\(inode)-\(modified.timeIntervalSince1970)")
+    var planner = Planner.offline
+    var localModel = ""
+    var vision = false
+    var allowSwitch = false
+
+    var provider: String {
+        switch planner {
+        case .offline: return "offline"
+        case .codex: return "codex"
+        case .local: return "local:" + localModel.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        self.root = root
-        interpreter = python  // Preserve the venv symlink.
-        self.stamp = stamp
     }
 
-    @MainActor func connect() -> Bridge? {
-        guard FlowEngine(root) == self,
-              let script = Bundle.main.url(forResource: "FlowRuntime", withExtension: "py") else { return nil }
-        return Bridge(executable: interpreter, arguments: ["-I", "-B", "-u", script.path, root.path])
+    var validProvider: Bool {
+        guard planner == .local else { return true }
+        let parts = provider.dropFirst("local:".count).split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, let port = UInt16(parts[0]), port > 0 else { return false }
+        return (1...256).contains(parts[1].utf8.count) && parts[1].rangeOfCharacter(from: .controlCharacters) == nil
     }
+
+    var capturesWindow: Bool { planner != .offline && vision }
 }
 
 @MainActor
@@ -53,33 +40,43 @@ final class FlowTask: ObservableObject {
     }
 
     let goal: String
-    let location: URL
+    let target: TargetApp
+    let options: TaskOptions
     @Published private(set) var stage = Stage.review
     @Published private(set) var status = ""
     @Published private(set) var steps = [String]()
     @Published private(set) var promptID = UUID()
     @Published private(set) var actions = [ProposedAction]()
     private var token: String?
-    private let connect: () -> Bridge?
-    private var runtime: Bridge?
+    private let runtime: Bridge
+    private let controller: URL
+    private let identity: String
+    private let targets: Targets
 
-    init(goal: String, location: URL, connect: @escaping () -> Bridge?) {
+    init(goal: String, target: TargetApp, options: TaskOptions, targets: Targets,
+         controller: URL, identity: String, runtime: Bridge) {
         self.goal = goal
-        self.location = location
-        self.connect = connect
+        self.target = target
+        self.options = options
+        self.targets = targets
+        self.controller = controller
+        self.identity = identity
+        self.runtime = runtime
     }
 
     func start() {
         guard stage == .review else { return }
-        guard let bridge = connect(), Self.accepts(goal) else {
+        guard targets.isCurrent(target), Self.accepts(goal) else {
             stage = .failed
-            status = "Check the task length and reselect your original Flow folder."
+            status = "Check the goal and choose a running app."
             return
         }
-        runtime = bridge
         stage = .working
         status = "Starting Flow…"
-        bridge.start(["op": "start", "text": goal]) { [weak self] event in
+        runtime.start(["op": "start", "text": goal, "pid": target.id,
+                       "controller": controller.path, "identity": identity,
+                       "provider": options.provider, "vision": options.capturesWindow,
+                       "allow_switch": options.allowSwitch]) { [weak self] event in
             self?.receive(event)
         }
     }
@@ -89,7 +86,15 @@ final class FlowTask: ObservableObject {
     }
 
     private func receive(_ event: DesktopEvent) {
-        if stage == .stopping && !event.event.terminal { return }
+        guard stage != .failed && stage != .finished else { return }
+        if stage == .stopping {
+            guard event.event.terminal else { return }
+            stage = .failed
+            steps = event.steps ?? steps
+            status = event.event == .cancelled ? (event.text ?? "Stopped.")
+                : "Stopped. An action may already have run. Check the target before retrying."
+            return
+        }
         token = nil
         actions = event.actions ?? []
         status = event.text ?? ""
@@ -99,15 +104,16 @@ final class FlowTask: ObservableObject {
             stage = event.paused == true ? .paused : .working
         case .question, .approval:
             guard let key = event.token, !key.isEmpty, !status.isEmpty else { return invalid() }
-            if event.event == .approval && actions.isEmpty { return invalid() }
+            if event.event == .approval && actions.count != 1 { return invalid() }
             token = key
             promptID = UUID()
             stage = event.event == .question ? .question : .approval
-        case .result: stage = .finished
+        case .result:
+            steps = event.steps ?? steps
+            stage = .finished
         case .cancelled, .error: stage = .failed
         default: invalid()
         }
-        if event.event.terminal { runtime = nil }
     }
 
     private func invalid() {
@@ -118,7 +124,6 @@ final class FlowTask: ObservableObject {
 
     // Bind each manual decision to the prompt that was actually on screen.
     func respond(_ op: Command, text: String = "", prompt: UUID? = nil) {
-        guard let runtime else { return }
         var message: [String: Any] = ["op": op.rawValue]
         switch (op, stage) {
         case (.approve, .approval), (.deny, .approval), (.answer, .question):
@@ -146,14 +151,23 @@ final class FlowTask: ObservableObject {
     }
 
     func stop() {
-        guard let runtime, stage != .stopping else { return }
+        guard [.working, .approval, .question, .paused].contains(stage) else { return }
         stage = .stopping
         token = nil
         runtime.send(["op": "cancel"])
+        // A stuck peer must not leave the user trapped on the stopping screen.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            guard let self, self.stage == .stopping else { return }
+            self.shutdown()
+            self.status = "Flow did not confirm cancellation. Check the target before retrying."
+        }
     }
 
     func shutdown() {
-        runtime?.cancel()
-        runtime = nil
+        guard stage != .finished && stage != .failed else { return }
+        runtime.cancel()
+        token = nil
+        stage = .failed
     }
 }

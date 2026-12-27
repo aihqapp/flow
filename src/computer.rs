@@ -1,6 +1,8 @@
 //! The simulated target is the default. Native operation requires an explicit helper and PID.
 
 pub mod native;
+pub mod planner;
+pub mod runtime;
 
 use anyhow::{Context, Result, ensure};
 

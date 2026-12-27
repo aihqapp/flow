@@ -11,7 +11,7 @@ struct Composer: View {
         VStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 14) {
                 if model.idle {
-                    TextField(ask ? "Ask a question or record your voice…" : (model.computerMode == .tasks ? "Describe a task across apps…" : "Click Blue, then click Green…"),
+                    TextField(ask ? "Ask a question or record your voice…" : "Click Blue, then click Green…",
                               text: $model.draft, axis: .vertical)
                         .font(.system(size: 15)).textFieldStyle(.plain)
                         .lineLimit(2...5).focused($focused)

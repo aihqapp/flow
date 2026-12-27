@@ -21,18 +21,17 @@ final class Targets: ObservableObject {
     @Published private(set) var apps: [TargetApp] = []
     private var practiceApp: TargetApp?
 
-    static var suggestedController: URL? {
-        let files = FileManager.default
-        return [files.homeDirectoryForCurrentUser, URL(fileURLWithPath: "/")]
-            .map { $0.appending(path: "Applications/Flow.app/Contents/MacOS/flow-noca-ctrl") }
-            .first {
-                files.isExecutableFile(atPath: $0.path)
-                    && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-            }
+    private let practiceExecutable: URL
+    private let runningApps: () -> [NSRunningApplication]
+
+    init(practiceExecutable: URL = Bundle.main.bundleURL.appending(path: "Contents/Helpers/Flow Practice.app/Contents/MacOS/FlowPractice"),
+         runningApps: @escaping () -> [NSRunningApplication] = { NSWorkspace.shared.runningApplications }) {
+        self.practiceExecutable = practiceExecutable
+        self.runningApps = runningApps
     }
 
     func refresh() {
-        var list = NSWorkspace.shared.runningApplications.compactMap { app -> TargetApp? in
+        var list = runningApps().compactMap { app -> TargetApp? in
             let pid = app.processIdentifier
             guard app.activationPolicy == .regular, !app.isTerminated, pid > 0,
                   pid != getpid(), pid != practiceApp?.id else { return nil }
@@ -58,7 +57,7 @@ final class Targets: ObservableObject {
         if let practiceApp, isCurrent(practiceApp) { return practiceApp }
 
         let helper = Process()
-        helper.executableURL = Bundle.main.bundleURL.appending(path: "Contents/Helpers/Flow Practice.app/Contents/MacOS/FlowPractice")
+        helper.executableURL = practiceExecutable
         helper.standardInput = Pipe()
         helper.terminationHandler = { [weak self] process in
             DispatchQueue.main.async {

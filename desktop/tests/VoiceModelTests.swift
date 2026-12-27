@@ -38,8 +38,57 @@ enum VoiceModelTests {
                 try emit(["event": "history", "thread": changed ? "other" : "existing",
                           "turns": [["question": "second", "answer": "two"]]])
             }
-        case "start":
-            precondition(input["text"] as? String == "test task")
+        case "watch":
+            precondition(Set(input.keys) == ["op", "controller", "identity", "pid", "text"])
+            precondition((input["controller"] as! String).hasSuffix("/Contents/MacOS/flow-control"))
+            precondition(input["identity"] as? String == "verified")
+            precondition(input["pid"] as! Int > 0)
+            try emit(["event": "progress", "text": "Monitoring"])
+            switch input["text"] as? String {
+            case "changes": _ = readLine()
+            case "Build complete": try emit(["event": "result", "text": "Found it"])
+            case "closed": try emit(["event": "error", "text": "Window closed"])
+            case "expired": try emit(["event": "cancelled", "text": "Expired"])
+            default: preconditionFailure("unexpected watch condition")
+            }
+        case "computer":
+            precondition((input["controller"] as! String).hasSuffix("/Contents/MacOS/flow-control"))
+            precondition(input["identity"] as? String == "verified")
+            precondition(input["pid"] as! Int > 0)
+            try emit(["event": "preview", "steps": ["Press Blue"], "index": 0,
+                      "text": "Press Blue?", "token": "button"])
+            let approval = try request()
+            precondition(approval["op"] as? String == "approve" && approval["token"] as? String == "button")
+            try emit(["event": "result", "text": "Pressed Blue"])
+        case "controls", "start":
+            precondition((input["controller"] as! String).hasSuffix("/Contents/MacOS/flow-control"))
+            precondition(input["identity"] as? String == "verified")
+            precondition(input["pid"] as! Int > 0)
+            if input["op"] as? String == "controls" {
+                try emit(["event": "controls", "controls": [
+                    ["ref": "c2", "name": "Blue", "role": "button",
+                     "bounds": ["x": -100, "y": 25.5, "width": 50, "height": 30]],
+                    ["ref": "c3", "name": "Green", "role": "button"]]])
+                return
+            }
+            let goal = input["text"] as! String
+            let local = goal == "local test"
+            precondition(input["provider"] as? String == (local ? "local:1234/test" : "offline"))
+            precondition(input["allow_switch"] as? Bool == local)
+            precondition(input["vision"] as? Bool == local)
+            if goal == "late result" {
+                try emit(["event": "progress", "text": "Verifying"])
+                let stop = try request()
+                precondition(stop["op"] as? String == "cancel")
+                try emit(["event": "result", "text": "Confirmed"])
+                return
+            }
+            if goal == "invalid batch" {
+                let action = ["name": "press", "details": "Blue"]
+                try emit(["event": "approval", "token": "bad", "text": "Approve?", "actions": [action, action]])
+                return
+            }
+            precondition(local || goal == "Click control c2 Blue")
             try emit(["event": "progress", "steps": ["inspect"], "text": "Planning"])
             let pause = try request()
             precondition(pause["op"] as? String == "pause")
@@ -82,6 +131,7 @@ enum VoiceModelTests {
             try emit(["event": "transcribing"])
             try emit(["event": "transcript", "text": "recorded words"])
         case "controller":
+            precondition((input["controller"] as! String).hasSuffix("/Contents/MacOS/flow-control"))
             try emit(["event": "ready", "identity": "verified"])
         default:
             preconditionFailure("unexpected request")
@@ -99,33 +149,13 @@ enum VoiceModelTests {
 
     @MainActor static func main() async throws {
         if CommandLine.arguments.dropFirst().first == "desktop" { try fixture(); return }
-        if CommandLine.arguments.dropFirst().first == "runtime" {
-            let model = VoiceModel()
-            defer { model.shutdown() }
-            model.selectMode(.computer)
-            model.selectComputerMode(.tasks)
-            model.selectEngine(URL(fileURLWithPath: CommandLine.arguments[2]))
-            model.draft = "approval"
-            model.submit()
-            guard let task = model.task, task.stage == .review else { exit(1) }
-            task.start()
-            try await wait { task.stage == .approval || task.stage == .failed }
-            guard task.stage == .approval else {
-                print(task.status)
-                exit(2)
-            }
-            task.respond(.approve, prompt: task.promptID)
-            try await wait { task.stage == .question }
-            task.respond(.answer, text: "Yes", prompt: task.promptID)
-            try await wait { task.stage == .finished }
-            precondition(task.status == "Verified")
-            return
-        }
         let domain = "app.aihq.flow.test." + UUID().uuidString
         let prefs = UserDefaults(suiteName: domain)!
         defer { prefs.removePersistentDomain(forName: domain) }
         let executable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
-        let model = VoiceModel(executable: executable, defaults: prefs)
+        // This helper waits on a private pipe and never opens or lists real windows.
+        let targets = Targets(practiceExecutable: URL(fileURLWithPath: "/bin/cat"), runningApps: { [] })
+        let model = VoiceModel(executable: executable, defaults: prefs, targets: targets)
         defer { model.shutdown() }
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         model.launch()
@@ -174,9 +204,12 @@ enum VoiceModelTests {
         precondition(model.draft == "fail")
         model.selectMode(.computer)
         precondition(model.draft.isEmpty && !model.ready)
-        model.connect(executable)
         try await wait { !model.connecting }
-        precondition(model.controller == executable && !model.ready)
+        precondition(model.controller?.lastPathComponent == "flow-control" && !model.ready)
+        precondition(model.computerMode == .tasks)
+        model.selectComputerMode(.buttons)
+        precondition(!model.ready)
+        model.selectComputerMode(.tasks)
         model.selectMode(.ask)
         precondition(model.draft == "fail")
         model.selectProject(root.appending(path: "second"))
@@ -198,12 +231,72 @@ enum VoiceModelTests {
         precondition(next.ready)
         next.shutdown()
 
+        model.selectMode(.computer)
+        try await wait { !model.connecting }
+        model.practice()
+        precondition(model.ready && model.target?.isPractice == true)
+        model.options = TaskOptions(planner: .codex, vision: true)
+        model.draft = "Untouched"
+        for condition in ["   ", String(repeating: "x", count: 513), "changes", "Build complete ", "closed", "expired"] {
+            model.watchText = condition
+            model.startWatch()
+        }
+        try await wait {
+            model.matchedCount == 1 && model.watches.first?.state == .stopped
+                && model.watches[1].state == .failed && model.watches.last?.status == "Monitoring"
+        }
+        precondition(model.watches.count == 4 && model.draft == "Untouched" && model.idle)
+        model.clearFinishedWatches()
+        precondition(model.watches.count == 1 && model.matchedCount == 0)
+        let background = model.watches[0].id
+        model.selectMode(.ask)
+        model.openChat(nil)
+        model.draft = "Another question"
+        model.submit()
+        try await wait { model.idle }
+        precondition(model.turns.last?.question == "Another question" && model.watches[0].state == .watching)
+        model.selectMode(.computer)
+        try await wait { !model.connecting }
+        model.options = TaskOptions()
+        model.selectComputerMode(.buttons)
+        model.draft = "Click Blue"
+        model.submit()
+        try await wait { model.phase == .reviewing }
+        model.review(.approve, id: model.reviewID)
+        try await wait { model.idle }
+        precondition(model.result == "Pressed Blue")
+        model.selectComputerMode(.tasks)
+        model.listControls()
+        try await wait { model.showControls }
+        model.draftControl(WindowControl(ref: "c1", name: "Red then click Green", role: "button"))
+        precondition(model.draft.isEmpty && !model.showControls)
+        model.listControls()
+        try await wait { model.showControls }
+        precondition(model.controls[0].bounds?.x == -100 && model.controls[1].bounds == nil)
+        model.draftControl(model.controls[0])
+        precondition(model.draft == "Click control c2 Blue" && model.task == nil)
+        model.submit()
+        let discarded = model.task!
+        model.cancel()
+        discarded.start()
+        precondition(model.idle && model.task == nil && discarded.stage == .failed)
         for cancel in [false, true] {
-            let task = FlowTask(goal: "test task", location: root) { Bridge(executable: executable) }
+            if cancel {
+                model.options = TaskOptions(planner: .local, localModel: "1234/test", vision: true, allowSwitch: true)
+                model.draft = "local test"
+            }
+            model.submit()
+            let task = model.task!
             precondition(task.stage == .review)
             task.start()
             task.start()
             try await wait { task.status == "Planning" }
+            if !cancel {
+                model.stopWatch(background)
+                precondition(model.watches[0].state == .stopped && task.stage == .working)
+                model.removeWatch(background)
+                precondition(model.watches.isEmpty)
+            }
             task.respond(.pause)
             try await wait { task.stage == .paused }
             task.respond(.resume, text: "continue")
@@ -224,8 +317,39 @@ enum VoiceModelTests {
                 try await wait { task.stage == .finished }
                 precondition(task.status == "Confirmed")
             }
-            task.shutdown()
+            model.dismissTask()
+            precondition(model.idle && !model.options.allowSwitch && !model.options.vision)
         }
+        model.options = TaskOptions()
+        model.draft = "late result"
+        model.submit()
+        let late = model.task!
+        late.start()
+        try await wait { late.status == "Verifying" }
+        late.stop()
+        try await wait { late.stage == .failed }
+        precondition(late.status.contains("may already have run"))
+        model.dismissTask()
+        model.options = TaskOptions(planner: .local, localModel: "0/test")
+        model.draft = "invalid batch"
+        model.submit()
+        precondition(model.idle && model.task == nil && !model.error.isEmpty)
+        model.options = TaskOptions()
+        model.submit()
+        model.task!.start()
+        try await wait { model.task?.stage == .failed }
+        precondition(model.task!.status.contains("Unexpected"))
+        model.dismissTask()
+        model.watchText = "changes"
+        model.startWatch()
+        try await wait { model.watches.first?.status == "Monitoring" }
+        model.draft = "Click Blue"
+        model.submit()
+        targets.stopPractice()
+        model.task!.start()
+        precondition(model.task?.stage == .failed)
+        model.shutdown()
+        precondition(model.watches.isEmpty)
         print("Voice model tests passed")
     }
 }

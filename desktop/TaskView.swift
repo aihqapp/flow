@@ -88,10 +88,24 @@ struct TaskView: View {
                         .frame(maxWidth: .infinity, alignment: .leading).padding(16)
                         .background(Color.wash, in: RoundedRectangle(cornerRadius: 12))
                     if task.stage == .review {
-                        Text("Run code from this checkout and its virtual environment with your Mac permissions.")
-                        Text(verbatim: task.location.path).font(.system(size: 12, design: .monospaced))
-                        Text("Flow can read your screen, send content to its configured model and act across apps. Some actions can run immediately. Other actions require approval, sometimes as a group.")
-                        Text("Finish any active task in the original Flow app first. Stopping cannot undo actions.")
+                        Label("\(task.target.name)  ·  PID \(task.target.id)", systemImage: "macwindow")
+                            .fontWeight(.semibold)
+                        Text(task.options.allowSwitch
+                             ? "Flow may switch to another named app after you approve that step."
+                             : "Flow will stay in one window of this app.")
+                        if task.options.planner == .offline {
+                            Label("Offline commands · No model sharing or screenshots", systemImage: "lock")
+                        } else {
+                            Label(task.options.planner == .codex ? "Codex CLI" : "Local model · " + task.options.localModel,
+                                  systemImage: "network").fontWeight(.semibold)
+                            Text("The planner can receive your goal, replies, steps and window content from each approved app. This may include private information.")
+                            if task.options.allowSwitch {
+                                Text("The planner can also see the names of running apps.")
+                            }
+                            Text(task.options.capturesWindow ? "Window screenshots will also be shared." : "Window screenshots are off.")
+                                .fontWeight(.semibold)
+                        }
+                        Text("Review each step before it runs. Stopping cannot undo a completed action.")
                             .foregroundStyle(Color.muted)
                     } else {
                         Text(verbatim: task.status).font(.system(size: 15, weight: .medium))
@@ -99,7 +113,7 @@ struct TaskView: View {
                             ForEach(task.actions.indices, id: \.self) { index in
                                 let action = task.actions[index]
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text("\(index + 1). " + action.name.replacingOccurrences(of: "_", with: " ").capitalized)
+                                    Text(action.name.replacingOccurrences(of: "_", with: " ").capitalized)
                                         .fontWeight(.semibold)
                                     if !action.details.isEmpty {
                                         Text(verbatim: action.details).font(.system(size: 13, design: .monospaced))
@@ -108,7 +122,7 @@ struct TaskView: View {
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(12).background(Color.rail, in: RoundedRectangle(cornerRadius: 10))
                             }
-                            Text("Approve all listed actions together, skip this batch and keep planning, or stop the task.")
+                            Text("Check the target and action. Approval applies to this step only.")
                                 .foregroundStyle(Color.muted)
                         }
                         ForEach(task.steps.indices, id: \.self) { i in
@@ -128,7 +142,7 @@ struct TaskView: View {
                 case .review:
                     Button("Edit", action: dismiss).keyboardShortcut(.cancelAction)
                     Spacer()
-                    ApprovalButton(title: "Trust & start task", action: task.start)
+                    ApprovalButton(title: "Start task", action: task.start)
                 case .finished, .failed:
                     Spacer()
                     Button("Done", action: dismiss).buttonStyle(ActionStyle(main: true))
@@ -144,8 +158,8 @@ struct TaskView: View {
                     }
                     if task.stage == .approval {
                         let id = task.promptID
-                        Button("Skip batch") { task.respond(.deny, prompt: id) }
-                        ApprovalButton(title: task.actions.count == 1 ? "Approve once" : "Approve batch") { task.respond(.approve, prompt: id) }.id(id)
+                        Button("Skip step") { task.respond(.deny, prompt: id) }
+                        ApprovalButton(title: "Approve once") { task.respond(.approve, prompt: id) }.id(id)
                     }
                 }
             }.buttonStyle(ActionStyle())
@@ -162,7 +176,9 @@ struct TaskView: View {
         case .working:
             ReplyBox(hint: "Change the plan…", submit: "Replan") { task.respond(.replan, text: $0) }
         case .paused:
-            ReplyBox(hint: "Add instructions or resume as planned…", submit: "Resume with changes",
+            Text("You can take over now. Check the window before resuming or replace the remaining plan.")
+                .foregroundStyle(Color.muted)
+            ReplyBox(hint: "New instructions or commands…", submit: "Replan & resume",
                      whenEmpty: "Resume") { task.respond(.resume, text: $0) }
         default: EmptyView()
         }

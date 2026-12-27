@@ -35,6 +35,16 @@ struct Turn: Identifiable {
     let answer: String
 }
 
+struct WindowWatch: Identifiable {
+    enum State { case watching, matched, stopped, failed }
+
+    let id = UUID()
+    let app: String
+    let condition: String
+    var state = State.watching
+    var status = "Starting…"
+}
+
 private struct Selection {
     let url: URL
     let identity: String
@@ -58,8 +68,16 @@ final class VoiceModel: ObservableObject {
     @Published private(set) var target: TargetApp?
     @Published private(set) var preview = ""
     @Published private(set) var result = ""
-    @Published private(set) var computerMode = ComputerMode.buttons
-    @Published private(set) var engine: FlowEngine?
+    @Published private(set) var computerMode = ComputerMode.tasks
+    @Published var options = TaskOptions()
+    @Published private(set) var controls = [WindowControl]()
+    @Published var showControls = false
+    @Published var showWatches = false
+    @Published var watchText = ""
+    @Published private(set) var watches = [WindowWatch]()
+    private var observers = [UUID: Bridge]()
+    private let executable: URL?
+    var matchedCount: Int { watches.filter { $0.state == .matched }.count }
     @Published private(set) var task: FlowTask?
     @Published private(set) var steps = [String]()
     @Published private(set) var completed = 0
@@ -67,11 +85,11 @@ final class VoiceModel: ObservableObject {
     private var attempted = false
     @Published private(set) var started = Date()
     @Published var error = ""
-    @Published var choice = Targets.suggestedController
     @Published var showController = false
+    @Published var showPlanner = false
     @Published var draft = ""
 
-    let targets = Targets()
+    let targets: Targets
     private var threads = [String: String]()
     private var token: String?
     @Published private(set) var historyUnavailable = false
@@ -84,7 +102,9 @@ final class VoiceModel: ObservableObject {
     private let controllers: Bridge
     private let defaults: UserDefaults
 
-    init(executable: URL? = nil, defaults: UserDefaults = .standard) {
+    init(executable: URL? = nil, defaults: UserDefaults = .standard, targets: Targets? = nil) {
+        self.executable = executable
+        self.targets = targets ?? Targets()
         self.defaults = defaults
         operation = Bridge(executable: executable)
         discovery = Bridge(executable: executable)
@@ -95,7 +115,6 @@ final class VoiceModel: ObservableObject {
     var idle: Bool { phase == .idle }
     var ready: Bool {
         if mode == .ask { return workspace != nil && !loading && !historyUnavailable }
-        if computerMode == .tasks { return engine != nil }
         return controller != nil && target != nil && !connecting
     }
     var text: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -199,48 +218,51 @@ final class VoiceModel: ObservableObject {
         draft = next == .ask ? drafts[conversation] ?? "" : ""
         error = ""
         result = ""
-        if next == .computer { targets.refresh() }
+        resetSharing()
+        if next == .computer {
+            targets.refresh()
+            connect()
+        }
     }
 
-    var engineSuggestion: URL? {
-        engine?.root ?? defaults.string(forKey: "runtimeSuggestion").map { URL(fileURLWithPath: $0) }
+    private func resetSharing() {
+        watchText = ""
+        options.vision = false
+        options.allowSwitch = false
+        controls = []
+        showControls = false
     }
 
     func selectComputerMode(_ next: ComputerMode) {
         guard idle, !connecting, mode == .computer, computerMode != next else { return }
+        resetSharing()
         computerMode = next
         draft = ""
         result = ""
         error = ""
     }
 
-    func selectEngine(_ folder: URL) {
-        guard idle, mode == .computer, computerMode == .tasks else { return }
-        error = ""
-        engine = FlowEngine(folder)
-        guard let engine else {
-            error = "Choose your trusted original Flow checkout with its own .venv and Computer Use installation. Check folder permissions."
-            return
-        }
-        defaults.set(engine.root.path, forKey: "runtimeSuggestion")
-    }
-
     func dismissTask() {
         guard let task, [.review, .finished, .failed].contains(task.stage) else { return }
-        if task.stage != .review { draft = "" }
+        if task.stage != .review {
+            draft = ""
+            resetSharing()
+        }
+        task.shutdown()
         self.task = nil
         phase = .idle
     }
 
-    func connect(_ url: URL) {
+    func connect() {
         guard idle, mode == .computer, !connecting else { return }
         error = ""
         helper = nil
+        let url = Bundle.main.bundleURL.appending(path: "Contents/MacOS/flow-control")
         connecting = true
         controllers.start(["op": "controller", "controller": url.path]) { [weak self] event in
             guard let self else { return }
             self.connecting = false
-            if event.event == .ready, let id = event.identity {
+            if event.event == .ready, let id = event.identity, !id.isEmpty {
                 self.helper = Selection(url: url, identity: id)
             } else {
                 self.error = self.message(event, "Check the controller and macOS Accessibility permission.")
@@ -250,7 +272,10 @@ final class VoiceModel: ObservableObject {
 
     func selectTarget(_ app: TargetApp) {
         guard idle, mode == .computer else { return }
-        if app != target { draft = "" }
+        if app != target {
+            draft = ""
+            resetSharing()
+        }
         target = app
         result = ""
         error = ""
@@ -260,6 +285,87 @@ final class VoiceModel: ObservableObject {
         guard idle, mode == .computer else { return }
         do { selectTarget(try targets.practice()) }
         catch { self.error = "Could not open Flow Practice. Reopen the complete app bundle." }
+    }
+
+    var watchCondition: String { watchText.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var validCondition: Bool { (1...512).contains(watchCondition.utf8.count) }
+
+    func startWatch() {
+        guard idle, ready, mode == .computer, computerMode == .tasks, validCondition,
+              let helper, let target, check(target) else { return }
+        let condition = watchCondition
+        let watch = WindowWatch(app: target.name + " · " + String(target.id), condition: condition)
+        let bridge = Bridge(executable: executable)
+        watches.insert(watch, at: 0)
+        observers[watch.id] = bridge
+        watchText = ""
+        bridge.start(["op": "watch", "controller": helper.url.path, "identity": helper.identity,
+                      "pid": target.id, "text": condition]) { [weak self] event in
+            guard let self, let index = self.watches.firstIndex(where: { $0.id == watch.id }) else { return }
+            switch event.event {
+            case .progress: break
+            case .result: self.watches[index].state = .matched
+            case .cancelled: self.watches[index].state = .stopped
+            case .error: self.watches[index].state = .failed
+            default:
+                self.stopWatch(watch.id)
+                self.watches[index].status = "Unexpected response. Watch stopped."
+                return
+            }
+            self.watches[index].status = event.text ?? ""
+            if event.event.terminal { self.observers[watch.id] = nil }
+        }
+    }
+
+    func stopWatch(_ id: UUID) {
+        guard let index = watches.firstIndex(where: { $0.id == id }), watches[index].state == .watching else { return }
+        observers.removeValue(forKey: id)?.cancel()
+        watches[index].state = .stopped
+        watches[index].status = "Stopped"
+    }
+
+    func removeWatch(_ id: UUID) {
+        stopWatch(id)
+        watches.removeAll { $0.id == id }
+    }
+
+    func clearFinishedWatches() {
+        watches.removeAll { $0.state != .watching }
+    }
+
+    func listControls() {
+        guard idle, ready, mode == .computer, computerMode == .tasks,
+              let helper, let target, check(target) else { return }
+        error = ""
+        controls = []
+        phase = .inspecting
+        operation.start(["op": "controls", "controller": helper.url.path, "identity": helper.identity,
+                         "pid": target.id]) { [weak self] event in
+            guard let self else { return }
+            guard event.event == .controls, let controls = event.controls, !controls.isEmpty else {
+                self.failed(event, "No controls found. Check the selected window.")
+                return
+            }
+            self.phase = .idle
+            self.controls = controls
+            self.showControls = true
+        }
+    }
+
+    func draftControl(_ control: WindowControl) {
+        guard idle, showControls, let target, check(target) else { return }
+        // A control label belongs to the target, so never turn it into multiple commands.
+        let delimiters = [" then ", " and click ", " and press ", "; ", "\n", "\r"]
+        guard !control.name.isEmpty, !delimiters.contains(where: control.name.lowercased().contains) else {
+            error = "This label cannot be used in a click command. Choose another control."
+            showControls = false
+            controls = []
+            return
+        }
+        let instruction = "Click control " + control.ref + " " + control.name
+        draft = text.isEmpty ? instruction : text + ", then " + instruction
+        showControls = false
+        controls = []
     }
 
     func record() {
@@ -307,12 +413,17 @@ final class VoiceModel: ObservableObject {
         result = ""
         if mode == .ask { ask(text) }
         else if computerMode == .buttons { inspect(text) }
-        else if let engine {
+        else if let helper, let target, check(target) {
+            if !options.validProvider {
+                error = "Enter the port and model in planner settings, for example 1234/my-model."
+                return
+            }
             guard FlowTask.accepts(text) else {
                 error = "Use a shorter task description."
                 return
             }
-            task = FlowTask(goal: text, location: engine.root, connect: engine.connect)
+            task = FlowTask(goal: text, target: target, options: options, targets: targets,
+                            controller: helper.url, identity: helper.identity, runtime: operation)
             phase = .task
         }
     }
@@ -345,13 +456,19 @@ final class VoiceModel: ObservableObject {
         }
     }
 
-    private func inspect(_ command: String) {
-        guard let helper, let target else { return }
-        guard targets.isCurrent(target) else {
+    private func check(_ app: TargetApp) -> Bool {
+        guard targets.isCurrent(app) else {
             error = "This app has closed. Choose a running app."
             targets.refresh()
-            return
+            target = nil
+            resetSharing()
+            return false
         }
+        return true
+    }
+
+    private func inspect(_ command: String) {
+        guard let helper, let target, check(target) else { return }
         steps = []
         completed = 0
         attempted = false
@@ -419,6 +536,7 @@ final class VoiceModel: ObservableObject {
     func cancel() {
         guard !idle else { return }
         if let task {
+            if task.stage == .review { dismissTask(); return }
             task.stop()
             return
         }
@@ -439,6 +557,11 @@ final class VoiceModel: ObservableObject {
     }
 
     func shutdown() {
+        for observer in observers.values { observer.cancel() }
+        observers.removeAll()
+        watches.removeAll()
+        showWatches = false
+        showControls = false
         task?.shutdown()
         task = nil
         cancel()
