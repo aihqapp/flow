@@ -23,15 +23,28 @@ starts with a stock Hex companion. There is no downstream Hex fork.
 ## Delivery status
 
 The [compatibility record](compatibility.md) explains what was tested.
-The CLI supports single-turn Ask with Codex, speech or file input and one
-simulated task. Stock Hex supplies its own existing UI. There is no Flow
-desktop UI or real action executor in this trial.
+Stock Hex supplies the desktop UI. Flow adds the following CLI paths.
+
+- Ask supports one-off and named Codex conversations. Each turn requires
+  explicit trust in the selected project. Flow checks the directory,
+  checkout, Git metadata, Codex home and resolved executable path before
+  resuming a saved thread. It cannot detect account changes inside the
+  same home. Conversation content belongs to Codex.
+- Computer Use defaults to simulation. An explicit controller and PID
+  enable a single approved macOS Accessibility button press. Flow checks
+  the window and target again after approval. The external helper is
+  required. Multi-step planning, typing, scrolling, screen capture,
+  continuous control and recovery are outside this implementation.
+- Speech uses Hex's desktop API for live capture and its CLI for files.
+  Neither command consumes ordinary dictation or meeting events.
+
+## Proposed work
 
 | Next experiment | Completion evidence |
 |---|---|
 | Physical voice and upgrades | Run both input paths on two stock releases. Verify opt-out, cancellation, busy devices, microphone recovery and rollback. |
-| Repo-aware Ask | Preserve scope across follow-ups, change of defaults and identity changes. Show unavailable skills and keep project access explicit. |
-| Computer Use | Compare the controller against a disposable target. Verify that Stop wins over late results, no action repeats and targeting cannot silently change. Measure continuous speech separately. |
+| Repo-aware Ask | Verify account changes and recovery after CLI upgrades. Surface unavailable skills explicitly. Test longer conversations and project changes. |
+| Computer Use | Define a distributable helper contract, verify post-action state and test takeover and recovery before adding more actions. Measure continuous speech separately. |
 | Writing | Check per-app style, selection, preview, undo and exactly one landing. Preserve the input on error. |
 | Annotate | Verify the reviewed crop reaches only the intended conversation. Measure idle overhead and cancellation before adding clips. |
 

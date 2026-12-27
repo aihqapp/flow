@@ -8,7 +8,7 @@ use std::{
         unix::{net::UnixStream, process::CommandExt},
     },
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -100,15 +100,21 @@ fn supervise(
         }
     })();
     if status.is_err() {
-        // SAFETY: process_group(0) makes this unreaped child the
-        // leader of its own group. Signal its helpers as well.
-        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-        let _ = child.kill();
-        let _ = child.wait();
+        terminate_group(&mut child);
     }
     let status = status?;
     ensure!(status.success(), "{name} failed ({status})");
     Ok(())
+}
+
+/// Terminate a child started with process_group(0) and all of its helpers.
+/// Call before reaping the group leader or closing its IPC handles.
+pub(crate) fn terminate_group(child: &mut Child) {
+    // SAFETY: the child is still owned and unreaped, so its PID is
+    // reserved. Its isolated group has the same ID as its PID.
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[cfg(test)]

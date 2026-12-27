@@ -1,0 +1,564 @@
+//! Flow owns only a private name-to-thread binding. Codex owns the transcript.
+use super::{ASK_TIMEOUT, Workspace};
+use crate::process::bounded_text;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    env,
+    fs::{self, DirBuilder, File},
+    io::ErrorKind,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+use tempfile::NamedTempFile;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Provider {
+    command: PathBuf,
+    home: PathBuf,
+    home_identity: (u64, u64),
+}
+
+pub(super) fn codex_path(path: &std::ffi::OsStr) -> Result<PathBuf> {
+    env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("codex"))
+        .find(|file| {
+            file.metadata()
+                .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
+        })
+        .context("Cannot find Codex on an absolute PATH entry")?
+        .canonicalize()
+        .context("Cannot resolve Codex executable")
+}
+
+impl Provider {
+    fn local() -> Result<Self> {
+        let home = match env::var_os("CODEX_HOME").filter(|s| !s.is_empty()) {
+            Some(path) => PathBuf::from(path),
+            None => dirs::home_dir()
+                .context("Cannot locate Codex home")?
+                .join(".codex"),
+        };
+        ensure!(
+            home.is_absolute(),
+            "Use an absolute CODEX_HOME for named conversations"
+        );
+        Self::resolve(&env::var_os("PATH").unwrap_or_default(), &home)
+    }
+
+    fn resolve(path: &std::ffi::OsStr, home: &Path) -> Result<Self> {
+        let home = home.canonicalize().context("Cannot locate Codex home")?;
+        Ok(Self {
+            command: codex_path(path)?,
+            home_identity: super::identity(&home)?,
+            home,
+        })
+    }
+
+    fn verify(&self) -> Result<()> {
+        ensure!(
+            self.command.canonicalize()? == self.command
+                && self.home.canonicalize()? == self.home
+                && super::identity(&self.home)? == self.home_identity,
+            "Codex executable or home changed"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    name: String,
+    provider: Provider,
+    workspace: Workspace,
+    thread: String,
+}
+
+fn validate(name: &str) -> Result<()> {
+    ensure!(
+        (1..=64).contains(&name.len())
+            && name.bytes().enumerate().all(|(i, c)| c.is_ascii_lowercase()
+                || c.is_ascii_digit()
+                || (i > 0 && matches!(c, b'-' | b'_'))),
+        "Use 1–64 lowercase letters, digits, - or _ for a conversation name, starting with a letter or digit"
+    );
+    Ok(())
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn thread_id(events: &str) -> Result<String> {
+    #[derive(Deserialize)]
+    struct Event {
+        r#type: String,
+        thread_id: Option<String>,
+    }
+    let mut id = None;
+    let mut completed = false;
+    for line in events.lines() {
+        // Deserialization errors can contain private fragments from the trace.
+        let event: Event = serde_json::from_str(line)
+            .ok()
+            .context("Invalid Codex event")?;
+        ensure!(!completed, "Unexpected event after Codex turn");
+        ensure!(
+            !matches!(
+                event.r#type.as_str(),
+                "turn.failed" | "error" | "turn.aborted"
+            ),
+            "Codex turn failed"
+        );
+        if event.r#type == "turn.completed" {
+            ensure!(id.is_some(), "Missing Codex thread ID");
+            completed = true;
+        }
+        if event.r#type == "thread.started" {
+            ensure!(id.is_none(), "Multiple Codex threads returned");
+            id = Some(
+                event
+                    .thread_id
+                    .filter(|s| valid_id(s))
+                    .context("Invalid Codex thread ID")?,
+            );
+        }
+    }
+    ensure!(completed, "Incomplete Codex turn");
+    id.context("Missing Codex thread ID")
+}
+
+struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    fn local() -> Result<Self> {
+        let dir = match env::var_os("FLOW_DATA_DIR") {
+            Some(dir) => PathBuf::from(dir),
+            None => dirs::data_local_dir()
+                .context("Cannot locate local data directory")?
+                .join("aihqapp/flow"),
+        };
+        Self::open(dir)
+    }
+
+    fn open(dir: PathBuf) -> Result<Self> {
+        ensure!(dir.is_absolute(), "FLOW_DATA_DIR must be absolute");
+        DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+        let meta = dir.symlink_metadata()?;
+        ensure!(
+            meta.is_dir() && private(&meta),
+            "Use a private Flow data directory with mode 0700"
+        );
+        Ok(Self { dir })
+    }
+
+    fn read(&self, name: &str) -> Result<Option<Binding>> {
+        validate(name)?;
+        let path = self.dir.join(format!("{name}.json"));
+        let file = match File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let meta = file.metadata()?;
+        ensure!(
+            meta.is_file() && meta.nlink() == 1 && private(&meta),
+            "Unsafe conversation mapping"
+        );
+        let text = bounded_text(file, 32768)?;
+        let binding: Binding = serde_json::from_str(&text)
+            .ok()
+            .context("Invalid conversation mapping")?;
+        ensure!(
+            binding.name == name && valid_id(&binding.thread),
+            "Invalid conversation mapping"
+        );
+        Ok(Some(binding))
+    }
+
+    fn locked(&self, workspace: &Workspace, name: &str) -> Result<(File, Option<Binding>)> {
+        // Hold a nonblocking lock through the provider call and commit, including
+        // resume turns. Never queue another question behind a running turn.
+        let lock = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(&self.dir)?;
+        lock.try_lock()
+            .context("Conversation storage busy or unavailable. Try again")?;
+        let binding = self.read(name)?;
+        if let Some(saved) = &binding {
+            ensure!(
+                saved.workspace == *workspace,
+                "Conversation belongs to another workspace. Select its original directory or choose another name"
+            );
+        }
+        Ok((lock, binding))
+    }
+
+    fn select(
+        &self,
+        workspace: &Workspace,
+        name: &str,
+        provider: &Provider,
+    ) -> Result<Conversation> {
+        let (lock, binding) = self.locked(workspace, name)?;
+        ensure!(
+            binding.as_ref().is_none_or(|b| b.provider == *provider),
+            "Codex executable or home changed. Restore the original provider or choose another name"
+        );
+        Ok(Conversation {
+            _lock: lock,
+            path: self.dir.join(format!("{name}.json")),
+            name: name.to_owned(),
+            provider: provider.clone(),
+            thread: binding.map(|b| b.thread),
+        })
+    }
+
+    fn list(&self, workspace: &Workspace) -> Result<Vec<String>> {
+        workspace.verify()?;
+        let mut names = Vec::new();
+        let mut skipped = false;
+        for item in fs::read_dir(&self.dir)? {
+            let file = item?.file_name();
+            if let Some(name) = file.to_str().and_then(|f| f.strip_suffix(".json")) {
+                match self.read(name) {
+                    Ok(Some(binding)) if binding.workspace == *workspace => {
+                        names.push(name.to_owned())
+                    }
+                    Err(_) => skipped = true,
+                    _ => {}
+                }
+            }
+        }
+        if skipped {
+            eprintln!("Skipped unreadable or invalid conversation mappings.");
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    fn forget(&self, workspace: &Workspace, name: &str) -> Result<()> {
+        let (_lock, binding) = self.locked(workspace, name)?;
+        ensure!(binding.is_some(), "Unknown conversation");
+        workspace.verify()?;
+        ensure!(!crate::interrupted(), "Cancelled");
+        fs::remove_file(self.dir.join(format!("{name}.json")))?;
+        Ok(())
+    }
+}
+
+fn private(meta: &fs::Metadata) -> bool {
+    // SAFETY: geteuid takes no arguments and has no preconditions.
+    meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0
+}
+
+pub(super) struct Conversation {
+    _lock: File,
+    path: PathBuf,
+    name: String,
+    provider: Provider,
+    thread: Option<String>,
+}
+
+impl Conversation {
+    pub(super) fn configure(&self, codex: &mut std::process::Command) -> Result<()> {
+        self.provider.verify()?;
+        codex.env("CODEX_HOME", &self.provider.home);
+        if let Some(thread) = &self.thread {
+            codex.args(["resume", thread]);
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(self, workspace: &Workspace, events: &str) -> Result<()> {
+        ensure!(!crate::interrupted(), "Cancelled");
+        self.provider.verify()?;
+        let id = thread_id(events)?;
+        if let Some(expected) = self.thread {
+            ensure!(
+                expected == id,
+                "Codex did not resume the saved conversation. The local mapping is unchanged"
+            );
+            return Ok(());
+        }
+        let mut temp = NamedTempFile::new_in(self.path.parent().unwrap())?;
+        serde_json::to_writer(
+            &mut temp,
+            &Binding {
+                name: self.name,
+                workspace: workspace.clone(),
+                provider: self.provider,
+                thread: id,
+            },
+        )?;
+        temp.as_file().sync_all()?;
+        ensure!(!crate::interrupted(), "Cancelled");
+        temp.persist_noclobber(self.path).map_err(|e| e.error)?;
+        Ok(())
+    }
+}
+
+impl Workspace {
+    pub fn ask_in(&self, name: &str, question: &str) -> Result<String> {
+        let store = Store::local()?;
+        let provider = Provider::local()?;
+        let conversation = store.select(self, name, &provider)?;
+        self.turn(&provider.command, question, ASK_TIMEOUT, Some(conversation))
+    }
+
+    pub fn conversations(&self) -> Result<Vec<String>> {
+        Store::local()?.list(self)
+    }
+
+    pub fn forget(&self, name: &str) -> Result<()> {
+        Store::local()?.forget(self, name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ask::tests::{provider, repo};
+    use std::{os::unix::fs::symlink, time::Duration};
+    use tempfile::tempdir;
+
+    fn fixture(dir: &Path) -> Result<Provider> {
+        let executable = provider(dir, FAKE)?;
+        symlink(&executable, dir.join("codex"))?;
+        fs::create_dir(dir.join("home"))?;
+        Provider::resolve(dir.as_os_str(), &dir.join("home"))
+    }
+
+    const FAKE: &str = r#"
+        test "$1 $2 $3 $4" = 'exec --json --sandbox read-only'
+        test "$5 $6 $7 $8" = '-c approval_policy="never" -c web_search="disabled"'
+        shift 8
+        test "$1 $2 $3 $4 $5 $6 $7" = '--ignore-user-config --disable apps --disable plugins --disable hooks'
+        shift 7
+        test "$1" = --cd && test "$2" = "$(pwd -P)" && test "$3" = --output-last-message || exit 2
+        answer=$4
+        shift 4
+        id=01930000-1111-7222-aaaa-deadbeef0000
+        test "$(ls -ld "$(dirname "$answer")" | cut -c1-10)" = drwx------
+        question=$(tail -n 1)
+        case "$question" in
+            failed|truncated) : ;;
+            first-secret) test "$*" = '-' ;;
+            again) test "$*" = "resume $id -" ;;
+            missing) echo private >&2; exit 1 ;;
+            mismatch) id=01930000-1111-7222-aaaa-deadbeef0001 ;;
+            invalid) echo private; echo x > "$answer"; exit 0 ;;
+            empty) exit 0 ;;
+            timeout) sleep 20 ;;
+            replace) mv .git .git-old; git init --quiet ;;
+            *) exit 3 ;;
+        esac
+        printf '{"type":"thread.started","thread_id":"%s"}\n' "$id"
+        echo '{"type":"item.completed","text":"private trace"}'
+        printf private-answer > "$answer"
+        case "$question" in
+            failed) echo '{"type":"turn.failed"}' ;;
+            truncated) exit 0 ;;
+            *) echo '{"type":"turn.completed"}' ;;
+        esac
+    "#;
+
+    fn ask(
+        store: &Store,
+        fake: &Provider,
+        workspace: &Workspace,
+        question: &str,
+    ) -> Result<String> {
+        let conversation = store.select(workspace, "review", fake)?;
+        workspace.turn(
+            &fake.command,
+            question,
+            if question == "timeout" {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_secs(5)
+            },
+            Some(conversation),
+        )
+    }
+
+    #[test]
+    fn separate_launches_resume_only_the_bound_checkout_and_directory() -> Result<()> {
+        let tmp = tempdir()?;
+        let root = tmp.path().join("repo");
+        repo(&root, "first")?;
+        let subdir = root.join(".agents");
+        let fake = fixture(tmp.path())?;
+        let data = tmp.path().join("data");
+        let initial = Workspace::open(&subdir)?;
+        assert_eq!(
+            ask(&Store::open(data.clone())?, &fake, &initial, "first-secret")?,
+            "private-answer"
+        );
+        let mapping = data.join("review.json");
+        let saved = fs::read_to_string(&mapping)?;
+        assert!(
+            !saved.contains("private-answer")
+                && !saved.contains("private trace")
+                && !saved.contains("first-secret")
+        );
+        assert_eq!(mapping.metadata()?.mode() & 0o777, 0o600);
+        let store = Store::open(data)?;
+        let reopened = Workspace::open(&subdir)?;
+        assert_eq!(ask(&store, &fake, &reopened, "again")?, "private-answer");
+        assert_eq!(store.list(&reopened)?, ["review"]);
+        let other = tmp.path().join("other");
+        repo(&other, "second")?;
+        for wrong in [Workspace::open(&root)?, Workspace::open(&other)?] {
+            assert!(store.list(&wrong)?.is_empty());
+            assert!(store.select(&wrong, "review", &fake).is_err());
+            assert!(store.forget(&wrong, "review").is_err());
+        }
+        fs::rename(root.join(".git"), root.join("old-git"))?;
+        repo(&root, "third")?;
+        assert!(
+            store
+                .select(&Workspace::open(&subdir)?, "review", &fake)
+                .is_err()
+        );
+        assert!(store.forget(&reopened, "review").is_err());
+        assert_eq!(fs::read_to_string(mapping)?, saved);
+        Ok(())
+    }
+
+    #[test]
+    fn provider_resolution_rejects_drift_but_allows_workspace_cleanup() -> Result<()> {
+        let tmp = tempdir()?;
+        let root = tmp.path().join("repo");
+        repo(&root, "first")?;
+        let workspace = Workspace::open(&root)?;
+        let fake = fixture(tmp.path())?;
+        let store = Store::open(tmp.path().join("data"))?;
+        let path = env::join_paths([Path::new("."), tmp.path()])?;
+        let home = tmp.path().join("home");
+        assert!(codex_path(std::ffi::OsStr::new(".:relative")).is_err());
+        assert_eq!(codex_path(&path)?, fake.command);
+        ask(&store, &fake, &workspace, "first-secret")?;
+        fs::rename(&fake.command, tmp.path().join("old"))?;
+        provider(tmp.path(), FAKE)?;
+        ask(
+            &store,
+            &Provider::resolve(&path, &home)?,
+            &workspace,
+            "again",
+        )?;
+        fs::rename(&home, tmp.path().join("old-home"))?;
+        fs::create_dir(&home)?;
+        assert!(fake.verify().is_err());
+        assert!(
+            store
+                .select(&workspace, "review", &Provider::resolve(&path, &home)?)
+                .is_err()
+        );
+        fs::remove_dir(&home)?;
+        fs::rename(tmp.path().join("old-home"), &home)?;
+        fs::remove_file(tmp.path().join("codex"))?;
+        symlink(tmp.path().join("old"), tmp.path().join("codex"))?;
+        assert!(
+            store
+                .select(&workspace, "review", &Provider::resolve(&path, &home)?)
+                .is_err()
+        );
+        fs::remove_dir(home)?;
+        let broken = store.dir.join("broken.json");
+        fs::write(&broken, "unreadable")?;
+        fs::set_permissions(&broken, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+        assert!(store.select(&workspace, "broken", &fake).is_err());
+        assert_eq!(store.list(&workspace)?, ["review"]);
+        store.forget(&workspace, "review")?;
+        assert!(store.list(&workspace)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn replacement_during_turn_never_binds_the_answer() -> Result<()> {
+        let tmp = tempdir()?;
+        let root = tmp.path().join("repo");
+        repo(&root, "original")?;
+        let workspace = Workspace::open(&root)?;
+        let fake = fixture(tmp.path())?;
+        let store = Store::open(tmp.path().join("data"))?;
+        let error = ask(&store, &fake, &workspace, "replace").unwrap_err();
+        assert!(error.to_string().contains("Workspace changed"));
+        assert_eq!(store.dir.read_dir()?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn errors_release_lock_and_never_change_or_recreate_a_binding() -> Result<()> {
+        let tmp = tempdir()?;
+        let root = tmp.path().join("repo");
+        repo(&root, "first")?;
+        let workspace = Workspace::open(&root)?;
+        let fake = fixture(tmp.path())?;
+        let store = Store::open(tmp.path().join("data"))?;
+        for question in ["invalid", "empty", "timeout", "truncated", "failed"] {
+            let error = ask(&store, &fake, &workspace, question).unwrap_err();
+            assert!(!format!("{error:#}").contains("private"));
+            assert_eq!(store.dir.read_dir()?.count(), 0);
+        }
+        ask(&store, &fake, &workspace, "first-secret")?;
+        let path = store.dir.join("review.json");
+        let before = fs::read(&path)?;
+        for question in ["missing", "mismatch", "invalid", "truncated", "failed"] {
+            let error = ask(&store, &fake, &workspace, question).unwrap_err();
+            assert!(!format!("{error:#}").contains("private"));
+            assert_eq!(fs::read(&path)?, before);
+        }
+        let busy = store.select(&workspace, "review", &fake)?;
+        assert!(store.select(&workspace, "review", &fake).is_err());
+        assert!(store.forget(&workspace, "review").is_err());
+        drop(busy);
+        store.forget(&workspace, "review")?;
+        assert_eq!(store.dir.read_dir()?.count(), 0);
+        assert!(store.forget(&workspace, "review").is_err());
+        let pending = store.select(&workspace, "review", &fake)?;
+        fs::write(&path, "competing write")?;
+        let event =
+            r#"{"type":"thread.started","thread_id":"01930000-1111-7222-aaaa-deadbeef0000"}"#;
+        let events = format!("{event}\n{{\"type\":\"turn.completed\"}}");
+        assert!(pending.finish(&workspace, &events).is_err());
+        assert_eq!(fs::read_to_string(path)?, "competing write");
+        assert_eq!(store.dir.read_dir()?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_unsafe_names_symlinks_and_invalid_or_duplicate_ids() -> Result<()> {
+        let tmp = tempdir()?;
+        let store = Store::open(tmp.path().join("data"))?;
+        for name in ["", "../other", "A", "-bad", "a/b", "a\nb", &"z".repeat(65)] {
+            assert!(store.read(name).is_err());
+        }
+        symlink(tmp.path().join("missing"), store.dir.join("bad.json"))?;
+        assert!(store.read("bad").is_err());
+        assert!(Store::open(PathBuf::from("relative")).is_err());
+        let valid =
+            r#"{"type":"thread.started","thread_id":"01930000-1111-7222-aaaa-deadbeef0000"}"#;
+        assert!(thread_id(&format!("{valid}\n{valid}")).is_err());
+        assert!(thread_id(r#"{"type":"thread.started","thread_id":"--last"}"#).is_err());
+        assert!(thread_id(r#"{"type":"turn.completed"}"#).is_err());
+        Ok(())
+    }
+}

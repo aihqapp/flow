@@ -1,14 +1,14 @@
 # Flow
 
 Flow is a Rust command-line companion for [Hex desktop](https://github.com/anomalyco/hex).
-Use speech to ask a question in a specific Git checkout or try a Computer Use
-command in a simulated window. Hex stays installed and updates independently.
+Ask questions in a specific Git checkout or review a single Computer Use
+action. Hex stays installed and updates independently.
 
 | Path | What works today |
 |---|---|
-| **Dictation** | Keep using Hex's own shortcuts, models, settings, Labs and Meetings. Flow requests a separate transcript only when invoked. |
-| **Ask** | Ask Codex one question in a trusted checkout. The selected subdirectory, local instructions, skills and uncommitted files are available to the agent. |
-| **Computer Use** | Review and approve one simulated blue-button click. No application or physical pointer is controlled. |
+| **Dictation** | Keep using Hex's shortcuts, models, settings, Labs and Meetings. Flow requests a separate transcript only when invoked. |
+| **Ask** | Ask Codex in a trusted checkout. Continue an existing conversation by name. The selected subdirectory, instructions, skills and uncommitted files are available to the agent. |
+| **Computer Use** | Simulate a click by default. With an existing macOS controller, approve one named button press in a selected app. |
 
 This is an early integration trial. The [project map](docs/roadmap.md)
 distinguishes the implemented commands from planned features.
@@ -26,18 +26,35 @@ cargo build --locked
 ./target/debug/flow doctor
 ```
 
-**Ask about this checkout.** Read the project first. Only pass
-`--trust-repo` for a directory whose files and instructions you trust.
+### Ask about this checkout
+
+Read the project first. Only pass `--trust-repo` for a directory whose
+files and instructions you trust. Select a subproject with `--repo path/to/project`.
 
 ```sh
-./target/debug/flow ask --repo . --trust-repo --voice
+./target/debug/flow ask --repo . --trust-repo --conversation review --voice
+./target/debug/flow ask --repo . --trust-repo --conversation review --text "Which tests cover that?"
+./target/debug/flow conversations --repo .
 ```
 
-For example, ask “Where does Flow prevent a second click?” Press Enter to
-finish. Review the transcript and type `send` followed by the displayed
-code. Anything else cancels. Select a subproject with `--repo path/to/subproject`.
+Try asking “Where does Flow prevent a second click?” Press Enter to finish.
+Review the transcript and type `send` followed by the displayed code.
+Anything else cancels. Omit `--conversation` for a one-off question.
 
-**Try Computer Use.**
+A name has 1–64 lowercase letters, digits, hyphens or underscores and begins
+with a letter or digit. Use the same checkout and subdirectory for follow-ups.
+Names are unique per Flow data directory. One named turn can run at a time.
+Switching Git branches within the checkout keeps the conversation, so
+choose a fresh name when you want a separate context.
+
+```sh
+./target/debug/flow conversations --repo . --forget review
+```
+
+Forgetting removes the local link. **Codex retains its own session.** A new
+question with a forgotten name starts a new thread.
+
+### Try Computer Use
 
 ```sh
 ./target/debug/flow computer --voice
@@ -45,15 +62,35 @@ code. Anything else cancels. Select a subproject with `--repo path/to/subproject
 
 Say “Click the blue button.” Press Enter, check the target and type
 `approve` followed by the fresh code. The simulated click count should be
-one. This is the only supported command. Use Ctrl+C to stop, or type
-`cancel` and press Enter while recording. Recordings time out at 90 seconds.
+one. The simulation only understands this command.
 
-**Other inputs.** Pick exactly one of `--voice`, `--audio` or `--text`.
+**An actual press requires a trusted external `flow-noca-ctrl` executable**
+with macOS Accessibility permission. This repo does not distribute it.
+Try the [disposable window test](docs/compatibility.md#live-checks) first.
+Set `CONTROLLER` to the helper's absolute path and `TARGET_PID` to the
+process ID of a test app with one standard window and a harmless Blue button.
+
+```sh
+./target/debug/flow doctor --controller "$CONTROLLER"
+./target/debug/flow computer --controller "$CONTROLLER" --pid "$TARGET_PID" --text "Press Blue"
+```
+
+Check the app name, PID, window number and button before approving. Flow
+matches a single enabled Accessibility button by name, ignoring ASCII case.
+Use `Press NAME`, `Click NAME` or `Click the NAME button`. Short ASCII
+labels only. A changed target, multiple windows or an incomplete outline
+can block the press. There is no coordinate fallback or automatic retry.
+Ctrl+C can stop a pending action. Once sent, a press may have taken effect
+even if confirmation was interrupted. Check the app before trying again.
+
+### Other inputs
+
+Pick exactly one of `--voice`, `--audio` or `--text`. Live capture ends
+after 90 seconds. Type `cancel` and press Enter while recording to cancel.
 
 ```sh
 ./target/debug/flow computer --audio /path/to/command.wav
-./target/debug/flow computer --text "Click the blue button"
-./target/debug/flow ask --repo . --trust-repo --text "How is the Hex capture cancelled?"
+./target/debug/flow ask --repo . --trust-repo --text "How is Hex capture cancelled?"
 ```
 
 `--audio` uses Hex's file transcription command. `--text` skips speech.
@@ -67,13 +104,23 @@ which may appear in shell history or process listings.
   or reads its history or meeting transcripts. Check Hex's own retention
   settings before recording.
 - Ask sends the question and potentially relevant files to the configured
-  Codex provider. It requests a read-only, ephemeral CLI run with approvals,
-  web search, apps, plugins and hooks disabled. Project instructions and
-  skills still matter. This does not limit every read to the selected folder
-  or guarantee provider-side deletion.
+  Codex provider. It requests a read-only CLI run with approvals, web
+  search, apps, plugins and hooks disabled. Project instructions and skills
+  still matter. This does not limit every read to the selected folder or
+  guarantee provider-side deletion.
+- One-off Ask runs use Codex's ephemeral mode. Named runs let Codex store
+  conversation content. Flow stores the name, thread ID, workspace and
+  provider metadata in `~/Library/Application Support/aihqapp/flow` on
+  macOS. To override, set `FLOW_DATA_DIR` to an absolute, private directory
+  outside your repo (mode `0700`). The resolved CLI path and Codex home
+  are checked on resume. Use separate Codex homes for separate accounts.
+  A sign-in change within the same home is undetectable to Flow.
+- The native helper runs with your permissions. Flow reads window metadata
+  and an Accessibility outline for targeting. This path requests no
+  screenshots and sends no window contents to Ask.
 - Flow shows transcripts and answers in the terminal. Temporary Ask files
-  are removed on normal completion. A fresh confirmation code guards against
-  queued input. It does not authenticate the person at the terminal.
+  are removed on normal completion. A fresh confirmation code guards
+  against queued input. It does not authenticate the person at the terminal.
 
 ## Development
 
@@ -83,7 +130,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-The default suite uses fixtures and a loopback test server. For a real
-Hex and Codex trial using synthetic speech, follow the
+The default suite uses fixtures and a loopback test server. For real
+Hex, Codex and controller trials using synthetic speech, follow the
 [compatibility procedure](docs/compatibility.md). Current platform code
 uses Unix process groups and file identities. Windows support is pending.

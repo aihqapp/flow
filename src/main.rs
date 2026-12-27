@@ -37,8 +37,11 @@ enum Action {
         /// Emit a machine-readable compatibility report.
         #[arg(long)]
         json: bool,
+        /// Also check the trusted native helper's Accessibility permission.
+        #[arg(long, value_name = "ABSOLUTE_PATH")]
+        controller: Option<PathBuf>,
     },
-    /// Ask Codex one question in an explicitly trusted Git worktree.
+    /// Ask Codex in a trusted Git worktree. Use --conversation for follow-ups.
     Ask {
         /// Select a checkout or any directory inside it.
         #[arg(long, value_name = "PATH")]
@@ -46,11 +49,29 @@ enum Action {
         /// Allow Codex to read this repo and use its project instructions.
         #[arg(long)]
         trust_repo: bool,
+        /// Persist a named Codex thread or resume it in the same directory.
+        #[arg(long, value_name = "NAME")]
+        conversation: Option<String>,
         #[command(flatten)]
         input: Input,
     },
-    /// Try an approved simulated action. No desktop access.
+    /// List local conversation names for a directory, or forget a name.
+    Conversations {
+        /// Supply the same project directory used for Ask.
+        #[arg(long)]
+        repo: PathBuf,
+        /// Remove only the local link. Codex retains its own session.
+        #[arg(long, value_name = "NAME")]
+        forget: Option<String>,
+    },
+    /// Simulate a click, or press a named macOS button via --controller and --pid.
     Computer {
+        /// Trusted flow-noca-ctrl executable. Requires --pid.
+        #[arg(long, requires = "pid", value_name = "ABSOLUTE_PATH")]
+        controller: Option<PathBuf>,
+        /// Target process with exactly one visible application window.
+        #[arg(long, requires="controller", value_parser=clap::value_parser!(u32).range(1..=2147483647))]
+        pid: Option<u32>,
         #[command(flatten)]
         input: Input,
     },
@@ -60,9 +81,10 @@ fn main() -> Result<()> {
     let args = Cli::parse();
     ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::SeqCst))?;
     match args.command {
-        Action::Doctor { json } => {
+        Action::Doctor { json, controller } => {
             let status = hex::Hex::discover()?.status()?;
             let cli = hex::cli::check(&status.version);
+            let native = controller.as_deref().map(computer::native::check);
             if json {
                 println!(
                     "{}",
@@ -71,7 +93,8 @@ fn main() -> Result<()> {
                         "apiVersion": status.api_version,
                         "serviceCapture": status.service_capture,
                         "dictationPartials": status.dictation_partials,
-                        "cliCompatible": cli.is_ok()
+                        "cliCompatible": cli.is_ok(),
+                        "nativeController": native.as_ref().map(Result::is_ok)
                     })
                 );
             } else {
@@ -79,13 +102,18 @@ fn main() -> Result<()> {
                 println!("Desktop capture  {}", status.service_capture);
                 println!("Live partials    {}", status.dictation_partials);
                 println!("Matching CLI     {}", cli.is_ok());
+                if let Some(check) = &native {
+                    println!("Native controller {}", check.is_ok());
+                }
             }
             ensure!(status.service_capture, "Desktop capture unavailable");
             cli?;
+            native.transpose()?;
         }
         Action::Ask {
             repo,
             trust_repo,
+            conversation,
             input,
         } => {
             ensure!(
@@ -97,6 +125,9 @@ fn main() -> Result<()> {
             if workspace.directory() != workspace.root() {
                 eprintln!("Project directory · {:?}", workspace.directory());
             }
+            if let Some(name) = &conversation {
+                eprintln!("Persistent Codex conversation · {name:?}");
+            }
             let Some(question) = input.read()? else {
                 return Ok(());
             };
@@ -104,15 +135,39 @@ fn main() -> Result<()> {
                 eprintln!("Cancelled. Nothing sent.");
                 return Ok(());
             }
-            let answer = workspace.ask(&question)?;
+            let answer = match conversation {
+                Some(name) => workspace.ask_in(&name, &question)?,
+                None => workspace.ask(&question)?,
+            };
             ensure!(!interrupted(), "Cancelled");
             println!("{}", input::display_text(&answer));
         }
-        Action::Computer { input } => {
+        Action::Conversations { repo, forget } => {
+            let workspace = ask::Workspace::open(&repo)?;
+            if let Some(name) = forget {
+                workspace.forget(&name)?;
+                println!("Forgot {name}. Codex session data is unchanged.");
+            } else {
+                for name in workspace.conversations()? {
+                    println!("{name}");
+                }
+            }
+        }
+        Action::Computer {
+            input,
+            controller,
+            pid,
+        } => {
             let Some(command) = input.read()? else {
                 return Ok(());
             };
-            let mut task = computer::Task::propose(&command)?;
+            let mut task: Box<dyn computer::Reviewed> = match (controller, pid) {
+                (Some(path), Some(pid)) => {
+                    Box::new(computer::native::Task::propose(&path, pid, &command)?)
+                }
+                (None, None) => Box::new(computer::Task::propose(&command)?),
+                _ => anyhow::bail!("Both --controller and --pid are required for native mode"),
+            };
             if confirm(&task.preview(), "approve")? && !interrupted() {
                 println!("{}", task.approve()?);
             } else {

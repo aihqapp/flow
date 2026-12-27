@@ -118,3 +118,61 @@ fn stock_hex_to_two_codex_workspaces() {
         assert!(!compact.contains(other));
     }
 }
+
+#[test]
+#[ignore = "sends synthetic speech to Hex and stores a disposable native session in the active Codex profile"]
+fn stock_hex_resumes_a_named_thread_across_invocations() {
+    run(&["doctor", "--json"], "");
+    let repo = tempfile::tempdir().unwrap();
+    init_repo(repo.path());
+    let data = tempfile::tempdir().unwrap();
+    let media = tempfile::tempdir().unwrap();
+    let marker = format!("iris-{:08x}", getrandom::u32().unwrap());
+    let source = repo.path().join("review.txt");
+    fs::write(&source, &marker).unwrap();
+    let root = repo.path().to_str().unwrap();
+    let invoke = |args: &[&str], reply| {
+        let output = interact(
+            Command::new(env!("CARGO_BIN_EXE_flow"))
+                .env("FLOW_DATA_DIR", data.path().join("links"))
+                .args(args),
+            reply,
+        );
+        assert!(
+            output.status.success(),
+            "Flow failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let ask = |phrase: &str| {
+        let recording = fixture(media.path(), phrase);
+        let reply = invoke(
+            &[
+                "ask",
+                "--repo",
+                root,
+                "--trust-repo",
+                "--conversation",
+                "button-review",
+                "--audio",
+                recording.to_str().unwrap(),
+            ],
+            Reply::Confirm("send"),
+        );
+        fs::remove_file(recording).unwrap();
+        assert!(reply.contains(&marker), "Expected the original label");
+    };
+
+    ask("Read the review file. Remember and repeat the exact label inside.");
+    fs::remove_file(&source).unwrap();
+    let list = ["conversations", "--repo", root];
+    assert_eq!(invoke(&list, Reply::Pipe("")).trim(), "button-review");
+    // The only remaining source of the random marker is Codex's previous turn.
+    ask("From our previous turn, what was the exact label? Repeat it from memory.");
+    invoke(
+        &["conversations", "--repo", root, "--forget", "button-review"],
+        Reply::Pipe(""),
+    );
+    assert!(invoke(&list, Reply::Pipe("")).is_empty());
+}
