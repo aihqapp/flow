@@ -147,6 +147,17 @@ struct Store {
     dir: PathBuf,
 }
 
+// A concurrently spawned process may still hold a duplicate descriptor
+// between fork and exec. Closing our handle alone can leave the directory
+// locked until that process closes its copy. Release our lock explicitly.
+struct DirectoryLock(File);
+
+impl Drop for DirectoryLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 impl Store {
     fn local() -> Result<Self> {
         let dir = match env::var_os("FLOW_DATA_DIR") {
@@ -197,7 +208,11 @@ impl Store {
         Ok(Some(binding))
     }
 
-    fn locked(&self, workspace: &Workspace, name: &str) -> Result<(File, Option<Binding>)> {
+    fn locked(
+        &self,
+        workspace: &Workspace,
+        name: &str,
+    ) -> Result<(DirectoryLock, Option<Binding>)> {
         // Hold a nonblocking lock through the provider call and commit, including
         // resume turns. Never queue another question behind a running turn.
         let lock = File::options()
@@ -206,6 +221,7 @@ impl Store {
             .open(&self.dir)?;
         lock.try_lock()
             .context("Conversation storage busy or unavailable. Try again")?;
+        let lock = DirectoryLock(lock);
         let binding = self.read(name)?;
         if let Some(saved) = &binding {
             ensure!(
@@ -271,7 +287,7 @@ fn private(meta: &fs::Metadata) -> bool {
 }
 
 pub(super) struct Conversation {
-    _lock: File,
+    _lock: DirectoryLock,
     path: PathBuf,
     name: String,
     provider: Provider,
@@ -525,6 +541,22 @@ mod tests {
         let error = ask(&store, &fake, &workspace, "replace").unwrap_err();
         assert!(error.to_string().contains("Workspace changed"));
         assert_eq!(store.dir.read_dir()?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn releasing_a_turn_unlocks_even_with_a_duplicate_handle() -> Result<()> {
+        let tmp = tempdir()?;
+        let root = tmp.path().join("repo");
+        repo(&root, "first")?;
+        let workspace = Workspace::open(&root)?;
+        let store = Store::open(tmp.path().join("data"))?;
+        let (guard, _) = store.locked(&workspace, "review")?;
+        let duplicate = guard.0.try_clone()?;
+        assert!(store.locked(&workspace, "review").is_err());
+        drop(guard);
+        let (_next, _) = store.locked(&workspace, "review")?;
+        drop(duplicate);
         Ok(())
     }
 
