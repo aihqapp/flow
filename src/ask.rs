@@ -1,0 +1,118 @@
+//! One question in a trusted Git worktree. Codex discovers the project's
+//! instructions and skills itself. Flow never grants persistent project trust.
+use crate::process::{bounded_text, capture, command, run};
+use anyhow::{Context, Result, ensure};
+use std::{
+    fs::{self, File},
+    io::{Seek, Write},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tempfile::{tempdir, tempfile};
+
+const ASK_TIMEOUT: Duration = Duration::from_secs(180);
+const INSTRUCTIONS: &str = "Answer this question about the current Git worktree. Follow applicable project instructions, relevant local skills and conventions. Inspect current files including uncommitted changes. Cite repository-relative paths for verified facts, distinguish inferences, and disclose missing access or unavailable skills. Answer only. Do not modify files, take external actions, request additional permissions or disclose secrets.";
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Workspace {
+    directory: PathBuf,
+    selected: (u64, u64),
+    root: PathBuf,
+    checkout: (u64, u64),
+    git_dir: (u64, u64),
+}
+
+fn identity(path: &Path) -> Result<(u64, u64)> {
+    let metadata = fs::metadata(path).context("Cannot inspect workspace")?;
+    ensure!(metadata.is_dir(), "Expected a directory");
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+impl Workspace {
+    pub fn open(path: &Path) -> Result<Self> {
+        ensure!(!path.as_os_str().is_empty(), "Select a Git worktree");
+        let directory = path.canonicalize().context("Cannot locate workspace")?;
+        ensure!(directory.is_dir(), "Select a workspace directory");
+        let mut git = command(Path::new("git"), &directory);
+        git.args(["rev-parse", "--show-toplevel", "--absolute-git-dir"]);
+        let paths = capture(git, Duration::from_secs(5), "Git worktree check", 32768)?;
+        let mut lines = paths.split_terminator('\n');
+        let root = Path::new(lines.next().context("Missing worktree root")?).canonicalize()?;
+        let git_dir = Path::new(lines.next().context("Missing Git directory")?);
+        ensure!(
+            lines.next().is_none() && directory.starts_with(&root) && git_dir.is_absolute(),
+            "Git returned an unexpected workspace"
+        );
+        Ok(Self {
+            selected: identity(&directory)?,
+            directory,
+            checkout: identity(&root)?,
+            git_dir: identity(git_dir)?,
+            root,
+        })
+    }
+
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn ask(&self, question: &str) -> Result<String> {
+        self.ask_with(Path::new("codex"), question, ASK_TIMEOUT)
+    }
+
+    fn ask_with(&self, provider: &Path, question: &str, timeout: Duration) -> Result<String> {
+        ensure!(!question.trim().is_empty(), "Enter a question");
+        let mut input = tempfile()?;
+        write!(input, "{INSTRUCTIONS}\n\nQuestion:\n{question}")?;
+        input.rewind()?;
+
+        // Only the final message belongs in the answer. Keep the provider's
+        // trace and diagnostics (which can include private data) out of Flow.
+        let scratch = tempdir()?;
+        let answer = scratch.path().join("answer");
+        let mut codex = command(provider, &self.directory);
+        codex
+            .args([
+                "exec",
+                "--ephemeral",
+                "--sandbox",
+                "read-only",
+                "-c",
+                "approval_policy=\"never\"",
+                "-c",
+                "web_search=\"disabled\"",
+                "--ignore-user-config",
+                "--disable",
+                "apps",
+                "--disable",
+                "plugins",
+                "--disable",
+                "hooks",
+                "--cd",
+            ])
+            .arg(&self.directory)
+            .arg("--output-last-message")
+            .arg(&answer)
+            .arg("-")
+            .stdin(input);
+        ensure!(
+            Self::open(&self.directory)? == *self,
+            "Workspace changed. Select it again"
+        );
+        run(codex, timeout, "Codex")?;
+        let text = bounded_text(
+            File::open(answer).context("Codex returned no answer")?,
+            1024 * 1024,
+        )?;
+        ensure!(!text.trim().is_empty(), "Codex returned an empty answer");
+        Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests;
