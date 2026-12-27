@@ -157,6 +157,26 @@ fn permission_check_and_uncertain_dispatch_do_not_leak_or_retry() -> Result<()> 
 }
 
 #[test]
+fn empty_accessibility_outline_blocks_review_and_invalidates_approval() -> Result<()> {
+    for index in [2, 5] {
+        let mut data = replies();
+        data[index]["outline"] = json!([]);
+        let fake = Fixture::new(data);
+        let error = if index == 2 {
+            fake.propose().err().expect("must block review")
+        } else {
+            let mut task = fake.propose()?;
+            let error = task.approve().unwrap_err();
+            assert!(task.approve().is_err());
+            error
+        };
+        assert!(error.to_string().contains("Mac is unlocked"));
+        assert_eq!(fake.presses(), 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn reject_unscoped_or_incomplete_proposals() {
     for case in 0..3 {
         let mut data = replies();

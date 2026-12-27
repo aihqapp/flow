@@ -101,9 +101,9 @@ fn window(controller: &mut Controller, pid: u32) -> Result<Window> {
 // independently. The controller emits a breadth-first outline without
 // parent IDs. Require a single matching standard window at its head.
 fn verify_root<'a>(nodes: &'a [Value], window: &Window) -> Result<&'a str> {
-    let (root, rest) = nodes
-        .split_first()
-        .context("Missing Accessibility window.")?;
+    let (root, rest) = nodes.split_first().context(
+        "No Accessibility controls returned. Check that the Mac is unlocked and the target window is available.",
+    )?;
     let title = root["name"]
         .as_str()
         .context("Missing Accessibility window name.")?;

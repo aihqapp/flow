@@ -18,6 +18,23 @@ The initial live checks used macOS on Apple silicon, Hex desktop and CLI
 | Microphone protocol | Loopback fixtures covered authentication, ownership, heartbeat, finish, cancellation and interruption. A separate simulated terminal run verified those actions at the CLI. | No physical microphone or live call test. File transcription and live recording are different paths. |
 | Upgrades | Compared [3.9.0 to 3.9.1](https://github.com/anomalyco/hex/compare/v3.9.0...v3.9.1) at source level. The local API entry point and dictation route matched. Labs gained four entries, including two macOS meeting features. A simulated newer host with extra fields passed the v2 check. | Only 3.9.1 ran live. No install, rollback or cross-version guarantee. |
 
+## Upstream validation on 3.9.1
+
+These results apply to the [upstream release](https://github.com/anomalyco/hex/tree/v3.9.1)
+at `26e54a8`, separately from Flow's tests. Its TypeScript SDK passed
+type checking and all 88 tests. The Rust checks used an isolated build
+with audio disabled and Hex's fallback for unavailable Apple Intelligence.
+The local Swift toolchain lacked the Foundation Models macro plugin.
+
+The full Rust run reported 5,408 passed, 50 ignored and five failures.
+The separate keyboard harness also passed. The two text-processing socket
+tests, overlay hover test and scene isolation test passed on another run.
+The hardware video test repeatedly measured an uncapped H.264 rate below
+the fixture's expected minimum. The capped rate was within its limit.
+These paths are outside Flow's capture and file-transcription calls.
+Keep the upstream failures visible when comparing releases, especially
+before depending on video capture for Annotate.
+
 ## Recheck on each candidate
 
 1. Record the installed desktop version, CLI version, platform, model,
@@ -59,8 +76,10 @@ cargo test --locked --test stock -- --ignored --test-threads=1 --nocapture
 
 For the native test, set `CONTROLLER` to an absolute path to a trusted
 `flow-noca-ctrl` executable with Accessibility access. The test needs
-Swift and a graphical desktop. It creates a temporary AppKit window and
-only approves an action on that fixture. It checks the click count on disk.
+Swift and an unlocked graphical desktop. A locked Mac can return an
+empty Accessibility outline even if the helper passes `doctor`. Flow
+stops before dispatch if this happens. The test creates a temporary AppKit
+window and only approves an action on that fixture. It checks the click count on disk.
 Both live test suites synthesize audio to files. They do not use a microphone.
 
 ```sh
