@@ -1,7 +1,7 @@
 use super::*;
 use std::{os::unix::fs::PermissionsExt, time::Instant};
 
-fn repo(directory: &Path, condition: &str) -> Result<()> {
+pub(super) fn repo(directory: &Path, condition: &str) -> Result<()> {
     fs::create_dir_all(directory)?;
     let mut git = command(Path::new("git"), directory);
     git.args(["init", "--quiet"]);
@@ -21,7 +21,7 @@ fn instructions(directory: &Path, condition: &str) -> Result<()> {
     Ok(())
 }
 
-fn provider(directory: &Path, body: &str) -> Result<PathBuf> {
+pub(super) fn provider(directory: &Path, body: &str) -> Result<PathBuf> {
     let path = directory.join("fake codex");
     fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n"))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
@@ -59,7 +59,7 @@ fn same_question_uses_each_worktrees_own_files_and_skills() -> Result<()> {
         let workspace = Workspace::open(&nested)?;
         assert_eq!(workspace.directory(), nested.canonicalize()?);
         assert_eq!(workspace.root(), root.canonicalize()?);
-        let answer = workspace.ask_with(&fake, "$explain why? $(touch injected)", ASK_TIMEOUT)?;
+        let answer = workspace.turn(&fake, "$explain why? $(touch injected)", ASK_TIMEOUT, None)?;
         assert_eq!(
             answer,
             format!("needs {condition} / report {condition} / {condition}")
@@ -80,7 +80,9 @@ fn rejects_missing_non_repo_and_replaced_worktrees() -> Result<()> {
     fs::rename(&root, scratch.path().join("old"))?;
     repo(&root, "sign-in")?;
     let fake = provider(scratch.path(), "touch invoked")?;
-    let err = workspace.ask_with(&fake, "why?", ASK_TIMEOUT).unwrap_err();
+    let err = workspace
+        .turn(&fake, "why?", ASK_TIMEOUT, None)
+        .unwrap_err();
     assert!(err.to_string().contains("Workspace changed"));
     assert!(!root.join("invoked").exists());
     Ok(())
@@ -93,13 +95,13 @@ fn provider_errors_are_private_and_wait_is_bounded() -> Result<()> {
     let workspace = Workspace::open(scratch.path())?;
     let fake = provider(scratch.path(), "echo private >&2; exit 7")?;
     let err = workspace
-        .ask_with(&fake, "private", ASK_TIMEOUT)
+        .turn(&fake, "private", ASK_TIMEOUT, None)
         .unwrap_err();
     assert!(!format!("{err:#}").contains("private"));
     let fake = provider(scratch.path(), "sleep 15")?;
     let start = Instant::now();
     let err = workspace
-        .ask_with(&fake, "why?", Duration::from_millis(100))
+        .turn(&fake, "why?", Duration::from_millis(100), None)
         .unwrap_err();
     assert!(err.to_string().contains("timed out"));
     assert!(start.elapsed() < Duration::from_secs(5));
@@ -116,7 +118,9 @@ fn rejects_replaced_subdirectory_even_in_same_worktree() -> Result<()> {
     fs::rename(&nested, scratch.path().join("old"))?;
     fs::create_dir(&nested)?;
     let fake = provider(scratch.path(), "touch invoked")?;
-    let err = workspace.ask_with(&fake, "why?", ASK_TIMEOUT).unwrap_err();
+    let err = workspace
+        .turn(&fake, "why?", ASK_TIMEOUT, None)
+        .unwrap_err();
     assert!(err.to_string().contains("Workspace changed"));
     assert!(!nested.join("invoked").exists());
     Ok(())

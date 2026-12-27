@@ -1,4 +1,6 @@
-//! A single simulated window with one blue button. No desktop access.
+//! The simulated target is the default. Native operation requires an explicit helper and PID.
+
+pub mod native;
 
 use anyhow::{Context, Result, ensure};
 
@@ -54,8 +56,10 @@ impl Task {
             desktop,
         })
     }
+}
 
-    pub fn preview(&self) -> String {
+impl Reviewed for Task {
+    fn preview(&self) -> String {
         match self.pending {
             Some(target) => format!(
                 "Simulation only. Click the blue button (#{}) once in window {}?",
@@ -67,7 +71,7 @@ impl Task {
 
     /// Call only on explicit consent. Even a failed target check consumes
     /// this approval so a retry must start with a new proposal.
-    pub fn approve(&mut self) -> Result<String> {
+    fn approve(&mut self) -> Result<String> {
         let target = self
             .pending
             .take()
@@ -76,9 +80,17 @@ impl Task {
     }
 
     /// Denial and cancellation both revoke the pending action.
-    pub fn stop(&mut self) {
+    fn stop(&mut self) {
         self.pending = None;
     }
+}
+
+/// A proposal can be approved once or discarded. The caller chooses
+/// the executor before preview, with no fallback to another target.
+pub trait Reviewed {
+    fn preview(&self) -> String;
+    fn approve(&mut self) -> Result<String>;
+    fn stop(&mut self);
 }
 
 #[cfg(test)]

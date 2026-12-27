@@ -3,7 +3,7 @@
 Keep the desktop installation independent. Flow has no dependency on a
 Hex source checkout, patched binary, private settings layout or model files.
 
-## Observations from the first trial
+## Observations on macOS
 
 The initial live checks used macOS on Apple silicon, Hex desktop and CLI
 3.9.1, local API 2, CLI schema 6, Codex CLI 0.174.0 and Rust 1.100.1.
@@ -11,10 +11,29 @@ The initial live checks used macOS on Apple silicon, Hex desktop and CLI
 | Check | Evidence | Limit |
 |---|---|---|
 | Desktop | `doctor --json` reported matching versions, `serviceCapture: true` and `dictationPartials: false`. | This host advertises whole-turn capture. Partial transcripts can vary with host and model. |
-| Ask | Synthetic speech through `hex transcribe` and real Codex answered the same question differently in two disposable Git repositories. Each cited the right uncommitted condition and included distinct root, subdirectory and skill references. | One turn per checkout. A passing fixture does not guarantee every project skill is discovered. |
-| Computer Use | Synthetic speech through the installed CLI resulted in zero simulated clicks after denial and one after approval. | No real desktop effects. |
+| Ask | Synthetic speech through `hex transcribe` and real Codex answered the same question differently in two disposable Git repositories. Each cited the right uncommitted condition and included distinct root, subdirectory and skill references. | A passing fixture does not guarantee every project skill is discovered. |
+| Named Ask | Two separate CLI processes used one Codex thread. The follow-up repeated a random label after its source file was deleted. Listing and forgetting the name worked. | The test used a temporary Codex home. Flow cannot detect every account or model change. |
+| Computer Use | Synthetic speech through the installed CLI resulted in zero simulated clicks after denial and one after approval. With a real controller, an independent AppKit counter confirmed zero, then one. Closing the window before another approval prevented dispatch. | One standard window and one enabled button. A controller acknowledgement alone cannot prove the intended outcome in another app. |
+| Stop | Subprocess tests interrupted review, target reinspection and an in-flight press. The CLI stopped its helper without a retry or a false success. | A controlled test peer supplied the delayed replies. A press already sent cannot be undone. |
 | Microphone protocol | Loopback fixtures covered authentication, ownership, heartbeat, finish, cancellation and interruption. A separate simulated terminal run verified those actions at the CLI. | No physical microphone or live call test. File transcription and live recording are different paths. |
 | Upgrades | Compared [3.9.0 to 3.9.1](https://github.com/anomalyco/hex/compare/v3.9.0...v3.9.1) at source level. The local API entry point and dictation route matched. Labs gained four entries, including two macOS meeting features. A simulated newer host with extra fields passed the v2 check. | Only 3.9.1 ran live. No install, rollback or cross-version guarantee. |
+
+## Upstream validation on 3.9.1
+
+These results apply to the [upstream release](https://github.com/anomalyco/hex/tree/v3.9.1)
+at `26e54a8`, separately from Flow's tests. Its TypeScript SDK passed
+type checking and all 88 tests. The Rust checks used an isolated build
+with audio disabled and Hex's fallback for unavailable Apple Intelligence.
+The local Swift toolchain lacked the Foundation Models macro plugin.
+
+The full Rust run reported 5,408 passed, 50 ignored and five failures.
+The separate keyboard harness also passed. The two text-processing socket
+tests, overlay hover test and scene isolation test passed on another run.
+The hardware video test repeatedly measured an uncapped H.264 rate below
+the fixture's expected minimum. The capped rate was within its limit.
+These paths are outside Flow's capture and file-transcription calls.
+Keep the upstream failures visible when comparing releases, especially
+before depending on video capture for Annotate.
 
 ## Recheck on each candidate
 
@@ -27,18 +46,7 @@ The initial live checks used macOS on Apple silicon, Hex desktop and CLI
    at the candidate tag. Review CLI version, capabilities, auth, lease,
    error behavior and retention. Unsupported schemas need review before
    changing version checks.
-3. Run the offline suite and host checks below. For the live checks, use
-   macOS with the Samantha voice, a running Hex desktop, an installed English
-   model and a signed-in Codex CLI. The second test sends synthetic fixture
-   content to Codex and can use paid quota.
-
-```sh
-cargo test --locked
-cargo run --locked -- doctor --json
-cargo test --locked --test stock stock_hex_to_computer_simulation -- --ignored --nocapture
-cargo test --locked --test stock stock_hex_to_two_codex_workspaces -- --ignored --nocapture
-```
-
+3. Run the offline suite and [live checks](#live-checks) below.
 4. With consent, test `--voice` in a terminal. Verify initial capture,
    a hold longer than one heartbeat, finish, cancellation and Ctrl+C.
    Test a busy host, missing model, Bluetooth device loss and interrupted
@@ -53,6 +61,32 @@ cargo test --locked --test stock stock_hex_to_two_codex_workspaces -- --ignored 
    available if a required path regresses. A successful doctor report alone
    does not qualify a release.
 
+## Live checks
+
+Use macOS with the Samantha voice, a running Hex desktop, a downloaded
+English model and a signed-in Codex CLI. The stock tests send synthetic
+questions and fixture data to Codex and can use paid quota. Use a disposable
+signed-in Codex profile for the named test because it creates a real session.
+
+```sh
+cargo test --locked
+cargo run --locked -- doctor --json
+cargo test --locked --test stock -- --ignored --test-threads=1 --nocapture
+```
+
+For the native test, set `CONTROLLER` to an absolute path to a trusted
+`flow-noca-ctrl` executable with Accessibility access. The test needs
+Swift and an unlocked graphical desktop. A locked Mac can return an
+empty Accessibility outline even if the helper passes `doctor`. Flow
+stops before dispatch if this happens. The test creates a temporary AppKit
+window and only approves an action on that fixture. It checks the click count on disk.
+Both live test suites synthesize audio to files. They do not use a microphone.
+
+```sh
+cargo run --locked -- doctor --controller "$CONTROLLER"
+FLOW_TEST_CONTROLLER="$CONTROLLER" cargo test --locked --test native -- --ignored --nocapture
+```
+
 ## Where to make changes
 
 - [Desktop adapter](../src/hex.rs) owns discovery, capability checks,
@@ -62,6 +96,11 @@ cargo test --locked --test stock stock_hex_to_two_codex_workspaces -- --ignored 
 - [Input](../src/input.rs) owns the terminal, timing and explicit review.
 - [Ask](../src/ask.rs) and [Computer Use](../src/computer.rs) receive text.
   Neither depends on Hex's internal UI or settings.
+- [Conversation storage](../src/ask/conversations.rs) validates provider
+  events and binds names to workspaces and Codex thread IDs.
+- [Native targeting](../src/computer/native.rs) checks the action and
+  [controller transport](../src/computer/native/controller.rs) owns
+  the short-lived helper process.
 
 Collect only synthetic or redacted evidence. Keep discovery files, private
 recordings, credentials and local project paths out of commits and issues.

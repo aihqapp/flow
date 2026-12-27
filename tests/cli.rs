@@ -13,6 +13,7 @@ fn script(dir: &Path, name: &str, body: &str) {
 
 fn fixture() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join(".codex")).unwrap();
     fs::write(dir.path().join("sample clip.wav"), b"synthetic fixture").unwrap();
     script(
         dir.path(),
@@ -45,6 +46,8 @@ fn run<'a>(dir: &TempDir, args: &[&str], input: impl Into<Reply<'a>>, success: b
             .current_dir(&root)
             .env_clear()
             .env("HOME", &root)
+            .env("CODEX_HOME", root.join(".codex"))
+            .env("FLOW_DATA_DIR", root.join("links"))
             .env("HEX_APPLICATION_SUPPORT_DIR", &root)
             .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
             .args(args),
@@ -130,4 +133,102 @@ fn piped_voice_request_stops_before_desktop_discovery() {
         output.contains("--voice needs an interactive terminal"),
         "{output}"
     );
+}
+
+#[test]
+fn incomplete_native_requests_never_fall_back_to_simulation() {
+    let dir = fixture();
+    let missing = dir.path().join("missing");
+    let path = missing.to_str().unwrap();
+    for options in [
+        vec!["--pid", "1"],
+        vec!["--controller", path],
+        vec!["--controller", path, "--pid", "0"],
+        vec!["--controller", path, "--pid", "1"],
+        vec!["--controller", "relative", "--pid", "1"],
+    ] {
+        let mut args = vec!["computer", "--text", "Click the blue button"];
+        args.extend(options);
+        let result = run(&dir, &args, "", false);
+        assert!(!result.contains("Type approve") && !result.contains("click count"));
+    }
+}
+
+#[test]
+fn named_ask_reviews_audio_then_resumes_and_forgets_only_in_the_same_project() {
+    let dir = fixture();
+    let root = dir.path();
+    init_repo(root);
+    fs::create_dir(root.join("sub")).unwrap();
+    script(
+        root,
+        "codex",
+        r#"
+[ "$1 $2" = 'exec --json' ]
+while [ "$1" != --output-last-message ]; do shift; done
+answer=$2
+shift 2
+id=01930000-1111-7222-aaaa-deadbeef0000
+if [ -e "$HOME/calls" ]; then
+    [ "$*" = "resume $id -" ]
+else
+    [ "$*" = "-" ]
+fi
+echo "$*" >> "$HOME/calls"
+/bin/cat > "$HOME/question"
+echo 'Fixture answer' > "$answer"
+printf '{"type":"thread.started","thread_id":"%s"}\n' "$id"
+echo '{"type":"turn.completed"}'
+"#,
+    );
+    let args = [
+        "ask",
+        "--repo",
+        ".",
+        "--trust-repo",
+        "--conversation",
+        "review",
+        "--audio",
+        "sample clip.wav",
+    ];
+    run(&dir, &args, "deny\n", true);
+    assert!(!root.join("calls").exists() && !root.join("links").exists());
+    assert!(run(&dir, &args, Reply::Confirm("send"), true).contains("Fixture answer"));
+    let list = ["conversations", "--repo", "."];
+    assert_eq!(run(&dir, &list, "", true).trim(), "review");
+    assert!(run(&dir, &["conversations", "--repo", "sub"], "", true).is_empty());
+    let mut other = args;
+    other[2] = "sub";
+    assert!(run(&dir, &other, Reply::Confirm("send"), false).contains("another workspace"));
+    run(
+        &dir,
+        &["conversations", "--repo", "sub", "--forget", "review"],
+        "",
+        false,
+    );
+    let followup = [
+        "ask",
+        "--repo",
+        ".",
+        "--trust-repo",
+        "--conversation",
+        "review",
+        "--text",
+        "Why?",
+    ];
+    assert!(run(&dir, &followup, "", true).contains("Fixture answer"));
+    assert_eq!(
+        fs::read_to_string(root.join("calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    run(
+        &dir,
+        &["conversations", "--repo", ".", "--forget", "review"],
+        "",
+        true,
+    );
+    assert!(run(&dir, &list, "", true).is_empty());
 }

@@ -9,7 +9,7 @@ repository = "https://github.com/aihqapp/flow"
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-ctrlc = "3"
+ctrlc = { version = "3", features = ["termination"] }
 dirs = "6"
 getrandom = "0.4"
 libc = "0.2"

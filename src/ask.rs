@@ -1,20 +1,25 @@
-//! One question in a trusted Git worktree. Codex discovers the project's
+//! Questions in a trusted Git worktree. Codex discovers the project's
 //! instructions and skills itself. Flow never grants persistent project trust.
+mod conversations;
+
 use crate::process::{bounded_text, capture, command, run};
 use anyhow::{Context, Result, ensure};
+use conversations::Conversation;
 use std::{
     fs::{self, File},
     io::{Seek, Write},
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     time::Duration,
 };
-use tempfile::{tempdir, tempfile};
+#[cfg(test)]
+use tempfile::tempdir;
+use tempfile::tempfile;
 
 const ASK_TIMEOUT: Duration = Duration::from_secs(180);
 const INSTRUCTIONS: &str = "Answer this question about the current Git worktree. Follow applicable project instructions, relevant local skills and conventions. Inspect current files including uncommitted changes. Cite repository-relative paths for verified facts, distinguish inferences, and disclose missing access or unavailable skills. Answer only. Do not modify files, take external actions, request additional permissions or disclose secrets.";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Workspace {
     directory: PathBuf,
     selected: (u64, u64),
@@ -62,10 +67,29 @@ impl Workspace {
     }
 
     pub fn ask(&self, question: &str) -> Result<String> {
-        self.ask_with(Path::new("codex"), question, ASK_TIMEOUT)
+        self.turn(
+            &conversations::codex_path(&std::env::var_os("PATH").unwrap_or_default())?,
+            question,
+            ASK_TIMEOUT,
+            None,
+        )
     }
 
-    fn ask_with(&self, provider: &Path, question: &str, timeout: Duration) -> Result<String> {
+    fn verify(&self) -> Result<()> {
+        ensure!(
+            Self::open(&self.directory)? == *self,
+            "Workspace changed. Select it again"
+        );
+        Ok(())
+    }
+
+    fn turn(
+        &self,
+        provider: &Path,
+        question: &str,
+        timeout: Duration,
+        conversation: Option<Conversation>,
+    ) -> Result<String> {
         ensure!(!question.trim().is_empty(), "Enter a question");
         let mut input = tempfile()?;
         write!(input, "{INSTRUCTIONS}\n\nQuestion:\n{question}")?;
@@ -73,13 +97,19 @@ impl Workspace {
 
         // Only the final message belongs in the answer. Keep the provider's
         // trace and diagnostics (which can include private data) out of Flow.
-        let scratch = tempdir()?;
+        let scratch = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()?;
         let answer = scratch.path().join("answer");
         let mut codex = command(provider, &self.directory);
         codex
             .args([
                 "exec",
-                "--ephemeral",
+                if conversation.is_some() {
+                    "--json"
+                } else {
+                    "--ephemeral"
+                },
                 "--sandbox",
                 "read-only",
                 "-c",
@@ -97,19 +127,30 @@ impl Workspace {
             ])
             .arg(&self.directory)
             .arg("--output-last-message")
-            .arg(&answer)
-            .arg("-")
-            .stdin(input);
-        ensure!(
-            Self::open(&self.directory)? == *self,
-            "Workspace changed. Select it again"
-        );
-        run(codex, timeout, "Codex")?;
+            .arg(&answer);
+        if let Some(binding) = &conversation {
+            binding.configure(&mut codex)?;
+        }
+        codex.arg("-").stdin(input);
+        self.verify()?;
+        let pending = if let Some(conversation) = conversation {
+            Some((
+                conversation,
+                capture(codex, timeout, "Codex", 8 * 1024 * 1024)?,
+            ))
+        } else {
+            run(codex, timeout, "Codex")?;
+            None
+        };
         let text = bounded_text(
             File::open(answer).context("Codex returned no answer")?,
             1024 * 1024,
         )?;
         ensure!(!text.trim().is_empty(), "Codex returned an empty answer");
+        if let Some((conversation, events)) = pending {
+            self.verify()?;
+            conversation.finish(self, &events)?;
+        }
         Ok(text)
     }
 }
