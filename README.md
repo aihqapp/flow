@@ -1,12 +1,13 @@
 # Flow
 
-Flow Voice is a macOS companion for [Hex desktop](https://github.com/anomalyco/hex)
-with a SwiftUI window and a Rust core.
-Ask questions in a specific Git checkout or supervise a multi-step task. Hex stays installed and updates independently.
+Flow Voice is one macOS app for dictation, meetings, repository-aware Ask and
+reviewed Computer Use. Its Rust desktop comes from a verified
+[Hex source snapshot](integration/UPSTREAM.md). You install only Flow Voice.
+Flow owns its settings, data, permissions and updates.
 
 | Path | What works today |
 |---|---|
-| **Dictation** | Keep using Hex's shortcuts, models, settings, Labs and Meetings. Flow requests a separate transcript only when invoked. |
+| **Dictation** | Choose your speech model and shortcuts in Flow. Labs and Meetings use the same built-in desktop. |
 | **Ask** | Ask Codex in a trusted checkout. Reopen the full saved conversation by name. The selected subdirectory, instructions, skills and uncommitted files are available to the agent. |
 | **Computer Use** | Use the bundled Rust runtime offline, with Codex, or with a local model. Review each step in the selected window. The CLI keeps its one-press and simulation modes. |
 
@@ -15,9 +16,12 @@ distinguishes the implemented commands from planned features.
 
 ## Use Flow Voice on macOS
 
-Open **Flow Voice.app** on macOS 14 or later. Keep Hex running with a
-speech model installed and microphone permission enabled. No terminal is
-needed to use a built app. Hex continues to handle ordinary dictation.
+Open **Flow Voice.app** on macOS 15 or later. Choose a model and grant
+microphone and dictation permissions during setup. Open **Ask** or
+**Computer Use** from the sidebar or menu bar. Both share a workspace
+window in this app. Use **Dictation & settings** to return. No separate
+Hex app, CLI or original Flow installation is required. If another dictation
+app uses the same shortcut, quit it or choose a different shortcut.
 
 **Ask** needs a signed-in Codex CLI. Choose a trusted Git project or a
 folder inside it. Click **Record**, speak, then click **Finish recording**.
@@ -46,7 +50,20 @@ window capture feature also needs Screen Recording access.
 4. Pause to change the remaining steps. Replan during execution, reply to a
    clarification by voice or text, or skip a step. Skipping a destination
    stops its dependent steps. Stop ends a task and
-   cannot reverse an action already sent. Undo requests the app's Undo shortcut.
+   cannot reverse an action already sent. **Undo last** and **Redo** review a
+   reversible Mac window action, even across tasks. A plain “Undo” sends
+   the selected app's Undo shortcut.
+
+**Listen continuously** turns speech into editable drafts and follow-ups.
+Say “pause listening” or use **Stop mic**. Saying “approve” never approves
+an action. **Task history** lets you opt into local storage, search and
+reuse a goal as a draft. Saving undo values across restarts is a separate
+opt-in. See [limits and retention](docs/computer-use.md).
+
+Select **Browser** to try “Open https://example.org, then read page”.
+Use a supported Chromium browser and public pages. Every session uses a
+temporary profile. Browser undo is available only within that session.
+**Finish** closes the temporary windows. Remote changes can survive.
 
 **Planner** starts in Offline mode. Use Click, Press, Type, Set, Scroll,
 Wait for, Read window and Focus. Separate actions with “then”. Use
@@ -70,23 +87,28 @@ remaining steps. Press ⇧⌘R to dictate a new draft.
 
 ## Build the Mac app
 
-With stable Rust, Git and the Swift command-line tools installed, run
-`desktop/build.sh`. Open `target/Flow Voice.app` or copy it into your
-Applications folder. This is an ad hoc signed local build. Install stock Hex separately
-for voice input and Codex separately for Ask or Codex planning. The bundled Rust
-process looks for tools on the absolute PATH entries and in the usual
-Homebrew locations.
+Install stable Rust, Git, CMake, Python 3 and recent Xcode or Apple Command
+Line Tools. Run `desktop/build.sh`. The first build fetches the locked Rust
+and native dependencies. The app is ad hoc signed. Full Xcode enables
+Apple Intelligence on supported systems. The Command Line Tools build
+uses the existing unavailable-framework fallback.
+
+Open `target/Flow Voice.app` or copy it into Applications. The build checks
+the source pin and signature, then exercises the embedded desktop with
+a disposable profile. See [what to test](docs/compatibility.md).
 
 ## Optional CLI
 
-Install stable Rust, Git and Hex desktop with a downloaded speech model.
-Start Hex and put its matching `hex` CLI on your PATH. Ask also requires
-an authenticated `codex` CLI. See [tested versions](docs/compatibility.md).
+Use the bundled helper for command-line access. For a development binary,
+point it at the same running app as below. Typed inputs work without voice.
 
 ```sh
 git clone https://github.com/aihqapp/flow.git
 cd flow
 cargo build --locked
+desktop/build.sh
+open "target/Flow Voice.app"
+export FLOW_ENGINE_PATH="$PWD/target/Flow Voice.app/Contents/MacOS/FlowVoice"
 ./target/debug/flow doctor
 ```
 
@@ -157,16 +179,17 @@ after 90 seconds. Type `cancel` and press Enter while recording to cancel.
 ./target/debug/flow ask --repo . --trust-repo --text "How is Hex capture cancelled?"
 ```
 
-`--audio` uses Hex's file transcription command. `--text` skips speech.
+`--audio` uses Flow's built-in transcription engine. `--text` skips speech.
 A typed Ask goes straight to Codex. Avoid sensitive command-line arguments,
 which may appear in shell history or process listings.
 
 ## Data and permissions
 
 - `doctor` checks the local desktop and CLI without recording. Live capture
-  uses Hex's authenticated loopback interface. Flow never edits Hex settings
-  or reads its history or meeting transcripts. Check Hex's own retention
-  settings before recording.
+  uses the app's authenticated loopback interface. The helper checks that
+  the running process belongs to this installation. Flow stores speech
+  data under `~/Library/Application Support/aihqapp/flow/engine`.
+  Review dictation and meeting retention in settings before recording.
 - Ask sends the question and potentially relevant files to the configured
   Codex provider. It requests a read-only CLI run with approvals, web
   search, apps, plugins and hooks disabled. Project instructions and skills
@@ -203,6 +226,6 @@ desktop/build.sh
 ```
 
 The default suite uses fixtures and a loopback test server. For real
-Hex, Codex and controller trials using synthetic speech, follow the
+Flow Voice, Codex and controller trials using synthetic speech, follow the
 [compatibility procedure](docs/compatibility.md). Current platform code
 uses Unix process groups and file identities. Windows support is pending.

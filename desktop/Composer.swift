@@ -2,6 +2,8 @@ import SwiftUI
 
 struct Composer: View {
     @ObservedObject var model: VoiceModel
+    let listening: Bool
+    let holding: Bool
     @FocusState private var focused: Bool
 
     private var ask: Bool { model.mode == .ask }
@@ -11,7 +13,7 @@ struct Composer: View {
         VStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 14) {
                 if model.idle {
-                    TextField(ask ? "Ask a question or record your voice…" : "Click Blue, then click Green…",
+                    TextField(ask ? "Ask a question or record your voice…" : (model.options.browser ? "Open a website or describe a browser task…" : "Click Blue, then click Green…"),
                               text: $model.draft, axis: .vertical)
                         .font(.system(size: 15)).textFieldStyle(.plain)
                         .lineLimit(2...5).focused($focused)
@@ -21,7 +23,7 @@ struct Composer: View {
                             Label("Record", systemImage: "mic.fill")
                         }.buttonStyle(ActionStyle(main: model.text.isEmpty))
                             .keyboardShortcut("r", modifiers: [.command, .shift])
-                            .disabled(!model.ready).help("Record with Hex (⇧⌘R)")
+                            .disabled(!model.ready || listening).help("Record with Flow (⇧⌘R)")
                         if !model.draft.isEmpty {
                             Button("Clear") { model.draft = "" }.buttonStyle(.plain).foregroundStyle(Color.muted)
                         }
@@ -29,7 +31,7 @@ struct Composer: View {
                         Button(action: model.submit) {
                             Label(ask ? "Send to Codex" : (model.computerMode == .tasks ? "Review task" : "Review steps"), systemImage: ask ? "arrow.up" : "scope")
                         }.buttonStyle(ActionStyle(main: !model.text.isEmpty)).keyboardShortcut(.return, modifiers: .command)
-                            .disabled(!model.ready || model.text.isEmpty)
+                            .disabled(!model.ready || model.text.isEmpty || holding)
                     }
                 } else {
                     progress
@@ -46,7 +48,7 @@ struct Composer: View {
     }
 
     private var footer: String {
-        if recording { return "Hex is recording. Finish within 90 seconds or cancel to discard." }
+        if recording { return "Flow is recording. Finish within 90 seconds or cancel to discard." }
         if model.phase == .pressing { return "Stopping cannot undo a press already sent." }
         if ask {
             return model.text.isEmpty ? "You can review every question before sending."

@@ -1,172 +1,126 @@
-# Checking a stock Hex release
+# Flow Voice integration and verification
 
-Keep the desktop installation independent. Flow has no dependency on a
-Hex source checkout, patched binary, private settings layout or model files.
+## Shipping boundary
 
-## Observations on macOS
+Ship one `Flow Voice.app` with identifier `app.aihq.flow.voice`. The
+[pin](../integration/source.lock) is the only source of the upstream
+revision. The build uses the verified snapshot, without downloading a Hex
+app or requiring any local Hex checkout.
 
-The initial live checks used macOS on Apple silicon, Hex desktop and CLI
-3.9.1, local API 2, CLI schema 6, Codex CLI 0.174.0 and Rust 1.100.1.
+| Part | Owner and boundary |
+|---|---|
+| Desktop | The source-built Rust executable `FlowVoice` owns the main loop, dictation, models, settings, Labs and Meetings. [Workspace entry points](../integration/desktop.patch) open [SwiftUI](../desktop/Integration.swift) inside that process. Closing the workspace releases its tasks. |
+| Data | Speech uses `~/Library/Application Support/aihqapp/flow/engine`. Commands use `~/.config/aihqapp-flow`. Meeting exports default to `~/Documents/Flow Voice Meetings`. Flow keeps its own privacy grants and URL scheme `flow-voice`. No automatic import of another app’s settings, history or secrets. |
+| Recording | [Speech transport](../src/hex.rs) reads a private discovery file, checks the service process against the bundled executable and uses authenticated loopback API 2. Each recording has an owner token and a heartbeat. Live capture returns whole turns on this version. The file adapter invokes the same executable using CLI schema 6. |
+| Workspace | The [JSON lines bridge](../desktop/Bridge.swift) runs the bundled [helper](../src/desktop.rs) over private pipes. A helper process owns a task, watch or recording. The [native controller](../src/bin/control/mod.rs) is also packaged. There is no original Flow runtime, Python server or separately installed Hex service. |
+| Updates | The upstream updater, legacy app shutdown, legacy grant cleanup, automatic PATH link and standalone skill installer are excluded. The optional virtual microphone uses separate IDs and driver paths. No driver is installed on launch. See the [adoption and rollback procedure](../integration/UPSTREAM.md). |
 
-| Check | Evidence | Limit |
-|---|---|---|
-| Desktop | `doctor --json` reported matching versions, `serviceCapture: true` and `dictationPartials: false`. | This host advertises whole-turn capture. Partial transcripts can vary with host and model. |
-| Ask | Synthetic speech through `hex transcribe` and real Codex answered the same question differently in two disposable Git repositories. Each cited the right uncommitted condition and included distinct root, subdirectory and skill references. | A passing fixture does not guarantee every project skill is discovered. |
-| Named Ask | Two separate CLI processes used one Codex thread. The follow-up repeated a random label after its source file was deleted. Listing and forgetting the name worked. | The test used a temporary Codex home. Flow cannot detect every account or model change. |
-| Computer Use | Synthetic speech through the installed CLI resulted in zero simulated clicks after denial and one after approval. With a real controller, an independent AppKit counter confirmed zero, then one. Closing the window before another approval prevented dispatch. | One standard window and one enabled button. A controller acknowledgement alone cannot prove the intended outcome in another app. |
-| Stop | Subprocess tests interrupted review, target reinspection and an in-flight press. The CLI stopped its helper without a retry or a false success. | A controlled test peer supplied the delayed replies. A press already sent cannot be undone. |
-| Microphone protocol | Loopback fixtures covered authentication, ownership, heartbeat, finish, cancellation and interruption. A separate simulated terminal run verified those actions at the CLI. | No physical microphone or live call test. File transcription and live recording are different paths. |
-| Upgrades | Compared [3.9.0 to 3.9.1](https://github.com/anomalyco/hex/compare/v3.9.0...v3.9.1) at source level. The local API entry point and dictation route matched. Labs gained four entries, including two macOS meeting features. A simulated newer host with extra fields passed the v2 check. | Only 3.9.1 ran live. No install, rollback or cross-version guarantee. |
+## What to test in the app
 
-## Desktop companion checks
+1. Finish **Flow Voice** microphone, speech model and macOS permission setup.
+   In a scratch document, use the shortcut on General, speak one sentence
+   and verify it appears once. Try a different model, restart and verify
+   the selection. Another dictation app using the same shortcut can interfere.
+2. Open **Ask** from the sidebar. Choose a trusted checkout, record a
+   question about a real file and check the draft. Send, ask a follow-up,
+   close and reopen the workspace. Reopen the thread and check both turns.
+   Choose a second repo and check that the original thread disappears.
+3. Open **Computer Use → Flow Tasks → Open practice window**. Say “Click
+   Blue, then click Green.” Reject once, then run and approve each action.
+   Check the count and order. Pause and replan, show controls, test a watch,
+   and stop while a step awaits review. No new press should follow Stop.
+4. Say “Set Note to hello”. After it completes, use **Undo last** then
+   **Redo**. Edit the field manually and check that a stale inverse is
+   refused. Try **Task history** with each storage option, reopen, search,
+   load a draft, then delete the test task. Reusing a goal cannot run it.
+5. Use **Listen continuously** for two phrases separated by silence.
+   Verify drafts, **End turn**, **Pause mic**, **Resume mic** and **Stop mic**.
+   Say “approve” at a pending review and check it cannot authorize the action.
+6. Choose **Browser**. Use a public test page, try links, forms, search, a
+   second tab, back, undo and redo. **Finish** must close the temporary
+   session. Avoid sensitive pages. See [operation limits](computer-use.md).
+7. Return to **Dictation & settings**. Toggle a harmless Lab, reopen it and
+   restore the prior setting. In **Meetings**, import a test file and check
+   the transcript and Markdown export. No meeting should trigger a task.
 
-The local macOS build uses the same Rust capture, workspace and controller
-code as the CLI. The UI communicates with the bundled binary over private
-stdin and stdout pipes. Each operation has a separate process. Recording
-and button review keep their process until completion or cancellation.
+## Evidence on Apple silicon
 
-On macOS, the SwiftUI model and the packaged Rust helper were exercised
-with synthetic speech transcribed by stock Hex 3.9.1. A loopback fixture
-supplied those transcripts to the recording path. A real Codex follow-up
-recalled a deleted random label after recreating the app model. The
-installed controller pressed Blue in Flow Practice. Its Accessibility
-counter independently reported one press after cancellation and a
-subsequent approval. A separate check drove the packaged window buttons
-through recording, draft review and submission with a fixture host and
-disposable Ask provider. The physical microphone was not used.
-
-The multi-step pass used synthetic “Click Blue, then click Green” through
-stock Hex file transcription, a loopback capture fixture and the native
-controller. After cancellation, a new review, approval, pause, resume and
-the second approval, the independent Practice outline showed 2 and
-Blue → Green. A stale approval did nothing. The Ask pass used real Codex
-CLI 0.174.0 with a disposable home. Recreating the model twice restored
-both complete question/answer pairs, including a follow-up after deleting
-the source file. Only linked local exec rollouts are supported. Archives,
-unrelated sessions, traces and incomplete turns are excluded.
-
-The standalone runtime replaced the earlier interpreter adapter. The
-Swift model drove Practice using the signed Rust executables. The
-offline run cancelled without dispatch, pressed Blue, paused, replaced
-the pending Reset with Green and a Note field edit, and rejected an
-expired prompt. An independent second window confirmed focus, shortcut,
-text input, pointer movement, single, double and right clicks, drag and
-scroll events. A temporary application reported its own PID to verify
-Launch Services opened the reviewed bundle. A separate live Codex run used synthetic speech
-transcribed by stock Hex 3.9.1. The planner proposed two presses which
-were independently checked through Accessibility. See [runtime
-coverage](computer-use.md) for tested paths and limitations.
-
-On the desktop a selected conversation has to retain the same Codex
-thread ID. Refresh the sidebar after forgetting or replacing a link
-elsewhere. The controller connection also records the resolved path and
-file metadata. Reconnect after a helper update. Use only a trusted,
-access-controlled install location. These file checks are not a signature
-verification or a guarantee against replacement during launch.
-
-For a manual pass, follow the [desktop steps](../README.md#use-flow-voice-on-macos).
-Verify that recording cancellation preserves the original draft, a
-follow-up resumes the correct thread, switching projects clears the
-previous conversation, and closing Flow Practice before approval prevents
-the press. Check the microphone and busy-host cases below separately.
-
-## Upstream validation on 3.9.1
-
-These results apply to the [upstream release](https://github.com/anomalyco/hex/tree/v3.9.1)
-at `26e54a8`, separately from Flow's tests. Its TypeScript SDK passed
-type checking and all 88 tests. The Rust checks used an isolated build
-with audio disabled and Hex's fallback for unavailable Apple Intelligence.
-The local Swift toolchain lacked the Foundation Models macro plugin.
-
-The full Rust run reported 5,408 passed, 50 ignored and five failures.
-The separate keyboard harness also passed. The two text-processing socket
-tests, overlay hover test and scene isolation test passed on another run.
-The hardware video test repeatedly measured an uncapped H.264 rate below
-the fixture's expected minimum. The capped rate was within its limit.
-These paths are outside Flow's capture and file-transcription calls.
-Keep the upstream failures visible when comparing releases, especially
-before depending on video capture for Annotate.
-
-## Recheck on each candidate
-
-1. Record the installed desktop version, CLI version, platform, model,
-   channel and Flow revision. Use disposable profiles for update and rollback
-   experiments. Keep a restorable copy of the prior profile.
-2. Test the same Flow commit on the previous host and candidate. Verify
-   the [desktop contract](https://github.com/anomalyco/hex/blob/v3.9.1/sdk/typescript/README.md#L174-L221)
-   and [file transcription contract](https://github.com/anomalyco/hex/blob/v3.9.1/docs/cli.md#L225-L253)
-   at the candidate tag. Review CLI version, capabilities, auth, lease,
-   error behavior and retention. Unsupported schemas need review before
-   changing version checks.
-3. Run the offline suite and [live checks](#live-checks) below.
-4. With consent, test `--voice` in a terminal. Verify initial capture,
-   a hold longer than one heartbeat, finish, cancellation and Ctrl+C.
-   Test a busy host, missing model, Bluetooth device loss and interrupted
-   speech. Inspect whether text, clipboard, Paste last, History, audio or
-   logs changed after restart. Confirm the user's other recording survives.
-5. Compare the available Labs, device choices, meeting setup, recording,
-   transcript, export and retention against the same stock release. Check
-   idle behavior and opt-in choices. Do not enable features just to make a
-   test pass. A meeting must never dispatch a command.
-6. Record pass, failure or untested for each platform. Test rollback with
-   the corresponding profile copy. Keep the previous known-good combination
-   available if a required path regresses. A successful doctor report alone
-   does not qualify a release.
+- A fresh Git export matched all 1,953 pinned inputs by content and mode.
+  The ad hoc signed app passed deep signature verification and offline
+  bundle checks. The live profile used copied model weights and synthetic
+  audio. The desktop ran with a system-only PATH and a decoy upstream data
+  directory. The helper matched Flow's own PID and executable. A separately
+  installed Hex on the test machine was left alone.
+- The main sidebar opened the shared workspace. We exercised Ask, Computer
+  Use, Browser, the task history sheet, manual recording, continuous
+  listening, return to settings, Labs and Meetings. Two synthetic turns
+  through the capture stream generated drafts. The Labs import command
+  produced a meeting transcript and Markdown with the expected words.
+- Signed-in Codex successfully answered fixture questions in two separate
+  repositories with distinct instructions, skills and untracked code. A
+  named thread resumed across invocations. File speech through Codex and
+  the Rust controller produced Blue then Green in Flow Practice.
+- Flow passed 123 default Rust tests and all 16 opt-in Rust tests across
+  separate runs. The Swift suites, native capture, practice and browser
+  scenarios passed. Five live Chrome tests used temporary profiles and
+  disposable pages. The local model provider used a fixture.
+- In an isolated copy of 3.9.1 with the Command Line Tools fallback and
+  Swift library search path, 4,897 desktop tests passed on the first
+  completed run and 48 were ignored. Five failures passed separately.
+  They covered Bluetooth timing, timeline cleanup, two processing socket
+  resets and a meeting rename lock. Socket resets reproduced intermittently.
+  All 218 capture library tests passed in the local release profile.
+  Of 79 additional capture-core tests, 78 passed. The hardware H.264
+  test's uncapped sample reached 9.04 Mbps, below its required 10 Mbps.
+  The capped sample was 5.38 Mbps under the 8 Mbps target. A separate
+  extreme-scrolling experiment exceeded that target. Do not promise
+  bounded video size. No encoder code or thresholds were changed.
+  One Flow listener test observed a heartbeat before cancellation on
+  a repeat run. Eight further parallel suite runs, the full Flow suite
+  and the packaged voice test passed. These counts describe this Mac only.
+- Unverified areas include physical microphone quality, live calls,
+  Bluetooth and virtual microphone hardware, Apple Intelligence, a second
+  source upgrade and rollback, signed distribution and Windows. A real
+  Chromium session cannot undo arbitrary server changes. Additional checks
+  and planned features are tracked in the [decision map](roadmap.md).
 
 ## Live checks
 
-Use macOS with the Samantha voice, a running Hex desktop, a downloaded
-English model and a signed-in Codex CLI. The stock tests send synthetic
-questions and fixture data to Codex and can use paid quota. Use a disposable
-signed-in Codex profile for the named test because it creates a real session.
+Run the [development checks](../README.md#development) first. Use an unlocked
+Mac with the Samantha voice, Accessibility and Screen Recording permissions,
+and a supported Chromium browser. The engine test uses a disposable desktop
+profile. Set `FLOW_TEST_MODELS` if Parakeet Unified English and its verification
+receipt are stored elsewhere. The script copies speech models only.
 
 ```sh
-cargo test --locked
-cargo run --locked -- doctor --json
-cargo test --locked --test stock -- --ignored --test-threads=1 --nocapture
-cargo test --locked --bin flow live_codex_synthetic_step -- --ignored
-```
-
-The native test uses the Rust controller built by Cargo. The test needs
-Swift and an unlocked graphical desktop. A locked Mac can return an
-empty Accessibility outline even if the helper passes `doctor`. Flow
-stops before dispatch if this happens. The test creates a temporary AppKit
-window and only approves an action on that fixture. It checks the click count on disk.
-Both live test suites synthesize audio to files. They do not use a microphone.
-
-```sh
-cargo build --locked
-cargo run --locked -- doctor --controller "$PWD/target/debug/flow-control"
-cargo test --locked --test native -- --ignored --nocapture
+desktop/tests/live-engine.sh
+desktop/tests/live-tasks.sh
+desktop/tests/live-Browser.sh
+cargo test --locked --test browser -- --ignored --test-threads=1
 cargo test --locked --bin flow-control -- --ignored --test-threads=1
 cargo test --locked --bin flow live_open_verifies_the_owned_bundle_and_pid -- --ignored
-desktop/build.sh
-desktop/tests/live-tasks.sh
-FLOW_TEST_CODEX=1 desktop/tests/live-tasks.sh
 ```
 
-## Where to make changes
+For the following checks, open the built app with a working English model.
+Use an isolated engine profile for the listening fixture. The Codex checks
+send synthetic content, use provider quota and can create a session. Use
+a disposable signed-in Codex profile for those tests.
 
-- [Desktop adapter](../src/hex.rs) owns discovery, capability checks,
-  credentials, capture leases and cleanup.
-- [CLI adapter](../src/hex/cli.rs) owns the file transcript schema and
-  matching CLI check. File input can work independently of live capture.
-- [Input](../src/input.rs) owns the terminal, timing and explicit review.
-- [Desktop protocol](../src/desktop.rs) and [Swift bridge](../desktop/Bridge.swift)
-  own the private JSONL transport. [VoiceModel](../desktop/VoiceModel.swift)
-  owns the UI transitions. Keep Codex invocation, Buttons targeting and
-  Hex requests in Rust.
-- [Flow Tasks](../desktop/FlowTask.swift) sends reviewed goals to the
-  [Rust runtime](../src/computer/runtime.rs). Its [planners](../src/computer/planner.rs)
-  can only return proposals. The [controller](../src/bin/flow-control.rs)
-  owns macOS Accessibility, input events and selected-window capture.
-- [Ask](../src/ask.rs) and [Computer Use](../src/computer.rs) receive text.
-  Neither depends on Hex's internal UI or settings.
-- [Conversation storage](../src/ask/conversations.rs) validates provider
-  events and binds names to workspaces and Codex thread IDs.
-- [Native targeting](../src/computer/native.rs) checks the action and
-  [controller transport](../src/computer/native/controller.rs) owns
-  the short-lived helper process.
+```sh
+export FLOW_ENGINE_PATH="$PWD/target/Flow Voice.app/Contents/MacOS/FlowVoice"
+export FLOW_ENGINE_DIR="/absolute/path/to/disposable/engine"
+"$FLOW_ENGINE_PATH" app --hidden &
+cargo run --locked -- doctor --json
+cargo test --locked --test listen -- --include-ignored --test-threads=1
+cargo test --locked --test native -- --ignored --test-threads=1
+cargo test --locked --test stock -- --ignored --test-threads=1
+cargo test --locked --bin flow live_codex_synthetic_step -- --ignored
+FLOW_TEST_CODEX=1 desktop/tests/live-tasks.sh
+"$FLOW_ENGINE_PATH" quit
+```
 
-Collect only synthetic or redacted evidence. Keep discovery files, private
-recordings, credentials and local project paths out of commits and issues.
+For each update, repeat both input paths, failure and cancellation tests,
+the per-repository and target checks above and the upstream suites. Compare
+permission prompts, device selection, latency, memory, meeting retention,
+Labs availability and rollback using a copy of the previous profile. Record
+untested hardware and regressions explicitly.

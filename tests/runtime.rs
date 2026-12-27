@@ -12,6 +12,7 @@ use std::{
 struct Run {
     process: Child,
     dir: tempfile::TempDir,
+    identity: Value,
 }
 
 impl Drop for Run {
@@ -65,6 +66,8 @@ while IFS= read -r line; do
             value=hello
             if test -f replaced; then field=a6; fi
         fi
+        if test -f content; then value=$(cat content); fi
+        if test -f ownedit; then value=personal; fi
         note='{"role":"AXTextField","name":"Note","value":"'$value'","ref":"c5","identity":"'$field'","enabled":true,"bounds":'$box'}'
         trunc=false
         if test -f truncated; then trunc=true; fi
@@ -74,6 +77,9 @@ while IFS= read -r line; do
       *'"cmd":"capture"'*) echo captured >> events; exit 1 ;;
       *'"cmd":"act"'*)
         printf '%s\n' "$line" >> events
+        case "$line" in
+            *'"kind":"set_value"'*) printf '%s' "$line" | sed -n 's/.*"text":"\([^"]*\)".*/\1/p' > content ;;
+        esac
         data='"dispatched":true'
         if test -f lost; then exit 1; fi ;;
       *) exit 1 ;;
@@ -112,7 +118,31 @@ done
                    "identity":connected["identity"],"controller":path})
         };
         writeln!(process.stdin.as_mut().unwrap(), "{request}").unwrap();
-        Self { dir, process }
+        Self {
+            dir,
+            process,
+            identity: connected["identity"].clone(),
+        }
+    }
+
+    fn next(&mut self, mut request: Value) {
+        let _ = self.process.wait();
+        let dir = self.dir.path();
+        if request["op"] != "tasks" {
+            request["identity"] = self.identity.clone();
+            request["controller"] = json!(dir.join("test-control"));
+        }
+        self.process = Command::new(env!("CARGO_BIN_EXE_flow"))
+            .arg("desktop")
+            .current_dir(dir)
+            .env_clear()
+            .env("HOME", dir)
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        self.send(request);
     }
 
     fn send(&mut self, value: Value) {
@@ -421,4 +451,78 @@ fn unrelated_title_bar_updates_do_not_hide_a_stable_named_button() {
     run.send(json!({"op":"approve","token":step["token"]}));
     run.expect("result");
     assert_eq!(run.actions().len(), 1);
+}
+
+#[test]
+fn global_undo_restores_only_a_verified_field_and_redoes_after_new_process() {
+    let mut run = Run::start("Set Note to hello", "offline", false, false);
+    let prompt = run.expect("approval");
+    run.send(json!({"op":"approve","token":prompt["token"]}));
+    let mut receipt = Value::Null;
+    loop {
+        let next = run.read();
+        if next["undoEntry"].is_string() {
+            receipt = next["undoEntry"].clone();
+        }
+        if next["event"] == "result" {
+            break;
+        }
+        assert_eq!(next["event"], "progress");
+    }
+    assert!(receipt.is_string(), "missing verified edit");
+    for redo in [false, true] {
+        run.next(json!({"op":"undo","redo":redo,"entry":receipt}));
+        let prompt = run.expect("approval");
+        assert!(prompt["text"].as_str().unwrap().contains("Practice"));
+        assert_eq!(run.actions().len(), if redo { 2 } else { 1 });
+        run.send(json!({"op":"approve","token":prompt["token"]}));
+        run.expect("result");
+        assert_eq!(
+            fs::read_to_string(run.dir.path().join("content")).unwrap(),
+            if redo { "hello" } else { "before" }
+        );
+    }
+    run.next(json!({"op":"undo","entry":receipt}));
+    let prompt = run.expect("approval");
+    run.flag("ownedit");
+    run.send(json!({"op":"approve","token":prompt["token"]}));
+    run.expect("error");
+    assert_eq!(run.actions().len(), 3);
+}
+
+#[test]
+fn remembered_undo_survives_restart_and_clear_removes_it() {
+    let mut run = Run::start("Read window", "offline", false, false);
+    run.expect("result");
+    run.next(json!({"op":"tasks","query":{"action":"configure","enabled":true,"days":7,"remember_undo":true}}));
+    run.expect("result");
+    run.next(json!({"op":"start","pid":42,"provider":"offline","text":"Set Note to hello","vision":false,"allow_switch":false}));
+    let prompt = run.expect("approval");
+    run.send(json!({"op":"approve","token":prompt["token"]}));
+    run.expect("result");
+    run.next(json!({"op":"undo"}));
+    let prompt = run.expect("approval");
+    run.send(json!({"op":"deny","token":prompt["token"]}));
+    run.expect("cancelled");
+    run.next(json!({"op":"undo"}));
+    let prompt = run.expect("approval");
+    run.send(json!({"op":"approve","token":prompt["token"]}));
+    run.expect("result");
+    assert_eq!(
+        fs::read_to_string(run.dir.path().join("content")).unwrap(),
+        "before"
+    );
+    run.next(json!({"op":"undo","redo":true}));
+    let prompt = run.expect("approval");
+    run.send(json!({"op":"approve","token":prompt["token"]}));
+    run.expect("result");
+    assert_eq!(
+        fs::read_to_string(run.dir.path().join("content")).unwrap(),
+        "hello"
+    );
+    run.next(json!({"op":"tasks","query":{"action":"clear"}}));
+    run.expect("result");
+    run.next(json!({"op":"undo"}));
+    run.expect("error");
+    assert_eq!(run.actions().len(), 3);
 }

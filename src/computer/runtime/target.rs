@@ -12,6 +12,7 @@ use std::collections::HashSet;
 impl Window {
     pub(super) fn matches(&self, other: &Self) -> bool {
         self.pid == other.pid
+            && self.launched == other.launched
             && self.window_id == other.window_id
             && self.bundle_id == other.bundle_id
             && self.app_name == other.app_name
@@ -31,6 +32,10 @@ struct Node {
     reference: String,
     #[serde(default)]
     identity: String,
+    #[serde(default)]
+    identifier: String,
+    #[serde(default)]
+    incomplete_text: bool,
     role: String,
     #[serde(default)]
     subrole: String,
@@ -382,5 +387,103 @@ impl View {
         } else {
             "Dispatch confirmed, visible effect unverified"
         }
+    }
+}
+
+// Session identities are intentionally short-lived. Across helper restarts,
+// match a unique labelled field with the same AX identifier and geometry.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, Deserialize)]
+pub(super) struct Field {
+    name: String,
+    role: String,
+    identifier: String,
+    bounds: Bounds,
+}
+
+impl Node {
+    fn field(&self) -> Option<Field> {
+        if !self.enabled
+            || self.protected()
+            || self.incomplete_text
+            || !matches!(
+                self.role.as_str(),
+                "AXTextField" | "AXTextArea" | "AXComboBox"
+            )
+            || (self.name.trim().is_empty() && self.identifier.is_empty())
+            || [
+                self.value.as_str(),
+                self.name.as_str(),
+                self.identifier.as_str(),
+            ]
+            .iter()
+            .any(|s| s.len() > 4096 || !valid_text(s) || privacy::sensitive(s))
+        {
+            return None;
+        }
+        Some(Field {
+            name: self.name.clone(),
+            role: self.role.clone(),
+            identifier: self.identifier.clone(),
+            bounds: self.bounds.clone()?,
+        })
+    }
+}
+
+impl View {
+    fn match_field(&self, key: &Field) -> Option<&Node> {
+        let mut matches = self
+            .nodes
+            .iter()
+            .filter(|n| n.field().as_ref() == Some(key));
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
+
+    pub(super) fn edit(&self, after: &Self, action: &Action) -> Option<(Field, String, String)> {
+        let node = self.nodes.iter().find(|n| {
+            if action.kind == Kind::SetValue {
+                n.reference == action.reference
+            } else {
+                n.focused
+            }
+        })?;
+        let key = node.field()?;
+        let previous = self.match_field(&key)?;
+        let current = after.match_field(&key)?;
+        if previous.identity.is_empty()
+            || previous.identity != current.identity
+            || previous.value == current.value
+            || (action.kind == Kind::SetValue && current.value != action.text)
+        {
+            return None;
+        }
+        Some((key, previous.value.clone(), current.value.clone()))
+    }
+
+    pub(super) fn restore(
+        &self,
+        field: &Field,
+        expected: &str,
+        replacement: &str,
+    ) -> Result<Action> {
+        self.check_sensitive()?;
+        let node = self
+            .match_field(field)
+            .context("Cannot identify the original field. No edit was sent.")?;
+        ensure!(
+            node.value == expected,
+            "The field has changed. Your latest edit was preserved."
+        );
+        ensure!(
+            valid_text(replacement)
+                && replacement.len() <= 4096
+                && !privacy::sensitive(replacement),
+            "This value cannot be restored."
+        );
+        let mut action = Action::new(Kind::SetValue);
+        action.reference = node.reference.clone();
+        action.label = node.label().to_string();
+        action.text = replacement.to_string();
+        Ok(action)
     }
 }

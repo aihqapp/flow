@@ -2,16 +2,74 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Flow Voice</string>
-    <key>CFBundleDisplayName</key><string>Flow Voice</string>
-    <key>CFBundleExecutable</key><string>FlowVoice</string>
-    <key>CFBundleIdentifier</key><string>app.aihq.flow.voice</string>
-    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleIconFile</key><string>Flow.icns</string>
-    <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>LSMinimumSystemVersion</key><string>14.0</string>
-    <key>NSHighResolutionCapable</key><true/>
+	<key>CFBundleName</key>
+	<string>Flow Voice</string>
+	<key>CFBundleDisplayName</key>
+	<string>Flow Voice</string>
+	<key>CFBundleExecutable</key>
+	<string>FlowVoice</string>
+	<key>CFBundleIdentifier</key>
+	<string>app.aihq.flow.voice</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleIconFile</key>
+	<string>Flow.icns</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Flow Voice uses automation to identify the foreground app and browser and pause supported media while you dictate.</string>
+	<key>NSAccessibilityUsageDescription</key>
+	<string>Flow Voice uses Accessibility for dictation, selected text and the Computer Use steps you approve.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Flow Voice uses system audio to record meeting participants when you choose to record.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Flow Voice reads your calendar on this Mac to remind you before meetings and title their recordings. Nothing leaves your Mac.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Flow Voice reads your calendar on this Mac to remind you before meetings and title their recordings. Nothing leaves your Mac.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Flow Voice uses the microphone for dictation, Ask, Computer Use and meeting recordings.</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>app.aihq.flow.voice</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>flow-voice</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Flow Voice can mirror and record a connected iPhone’s screen for a capture.</string>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>anomaly.hex.annotation</string>
+			<key>UTTypeDescription</key>
+			<string>Hex Annotation</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>com.apple.package</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>hexannotation</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>

@@ -15,13 +15,13 @@ use std::{
 #[derive(Args)]
 #[group(required = true, multiple = false)]
 pub struct Input {
-    /// Direct text, without invoking Hex.
+    /// Direct text, without recording.
     #[arg(long)]
     text: Option<String>,
-    /// Transcribe a local file using the installed Hex CLI.
+    /// Transcribe a local file using the built-in voice engine.
     #[arg(long, value_name = "FILE")]
     audio: Option<PathBuf>,
-    /// Record through the running Hex desktop app. Press Enter to finish.
+    /// Record through the Flow Voice. Press Enter to finish.
     #[arg(long)]
     voice: bool,
 }
@@ -49,7 +49,7 @@ impl Input {
         ensure!(!value.is_empty(), "No words received");
         if self.requires_review() {
             // Escape control characters so speech cannot draw a terminal prompt.
-            eprintln!("Hex heard {value:?}");
+            eprintln!("Flow heard {value:?}");
         }
         Ok(Some(value.to_owned()))
     }
@@ -102,7 +102,7 @@ fn capture() -> Result<Option<String>> {
     let hex = Hex::discover()?;
     ensure!(!interrupted(), "Cancelled");
     let recording = hex.start()?;
-    eprintln!("Recording through Hex. Press Enter to finish or type cancel. Limit 90 seconds.");
+    eprintln!("Recording through Flow. Press Enter to finish or type cancel. Limit 90 seconds.");
     let line = recording_line(&recording, u64::MAX)?;
     if interrupted() || line.as_deref().map(str::trim) != Some("") {
         recording.cancel()?;

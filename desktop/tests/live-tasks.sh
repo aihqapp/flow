@@ -7,6 +7,7 @@ app=$(cd "${CARGO_TARGET_DIR:-target}/Flow Voice.app" && pwd -P)
 codesign --verify --deep --strict "$app"
 test -x "$app/Contents/MacOS/flow-control" || { echo "Rebuild with desktop/build.sh" >&2; exit 1; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/flow-live.XXXXXXXX")
+export FLOW_DATA_DIR="$work/data"
 trap 'rm -r "$work"' EXIT
 # A command-line executable uses its directory as Bundle.main.bundleURL.
 ln -s "$app/Contents" "$work/Contents"
@@ -14,7 +15,7 @@ swiftc -swift-version 5 -parse-as-library desktop/{Bridge,Targets,FlowTask,Voice
     desktop/tests/LiveTasks.swift -o "$work/live-tasks"
 if [[ "${FLOW_TEST_CODEX:-}" == 1 ]]; then
     /usr/bin/say -v Samantha -o "$work/goal.aiff" "Press the blue button once, then press the green button once."
-    hex transcribe --json "$work/goal.aiff" > "$work/speech.json"
+    "$app/Contents/MacOS/FlowVoice" transcribe --json "$work/goal.aiff" > "$work/speech.json"
     "$work/live-tasks" "$work/speech.json"
 else
     mkdir "$work/input"

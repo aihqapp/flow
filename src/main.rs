@@ -1,4 +1,4 @@
-//! A small client for stock Hex, with one explicit destination per request.
+//! Flow Voice workspace helper, with one explicit destination per request.
 mod ask;
 mod computer;
 mod desktop;
@@ -27,7 +27,7 @@ fn interrupted() -> bool {
 #[command(
     version,
     about,
-    after_help = "Try 'flow doctor' to check the running Hex desktop app."
+    after_help = "Try 'flow doctor' to check the Flow Voice desktop."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -39,7 +39,7 @@ enum Action {
     /// Serve one request from the native Flow app over JSON lines.
     #[command(hide = true)]
     Desktop,
-    /// Check the running Hex host without recording.
+    /// Check the Flow Voice engine without recording.
     Doctor {
         /// Emit a machine-readable compatibility report.
         #[arg(long)]
@@ -106,7 +106,10 @@ fn main() -> Result<()> {
                     })
                 );
             } else {
-                println!("Hex {} · local API {}", status.version, status.api_version);
+                println!(
+                    "Voice engine {} · local API {}",
+                    status.version, status.api_version
+                );
                 println!("Desktop capture  {}", status.service_capture);
                 println!("Live partials    {}", status.dictation_partials);
                 println!("Matching CLI     {}", cli.is_ok());

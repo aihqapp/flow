@@ -18,7 +18,8 @@ fn start(dir: &Path, request: Value) -> Child {
         .env("HOME", dir)
         .env("CODEX_HOME", dir)
         .env("FLOW_DATA_DIR", dir.join("links"))
-        .env("HEX_APPLICATION_SUPPORT_DIR", dir)
+        .env("FLOW_ENGINE_DIR", dir)
+        .env("FLOW_ENGINE_PATH", std::env::current_exe().unwrap())
         .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -241,7 +242,7 @@ echo '{"id":1,"ok":true,"ax_trusted":true}'
 }
 
 #[test]
-fn recording_is_explicit_and_releases_hex_on_eof() {
+fn recording_is_explicit_and_releases_engine_on_eof() {
     use fixture::*;
     with_host(
         &[
@@ -275,3 +276,62 @@ fn recording_is_explicit_and_releases_hex_on_eof() {
 
 #[path = "../src/hex/fixture.rs"]
 mod fixture;
+
+// The fixture runs under the engine's bundle filename. No installed app or
+// personal discovery document participates in this test.
+#[test]
+fn bundled_capture_checks_the_sibling_process_before_authentication() {
+    use fixture::*;
+    let executable = std::env::current_exe().unwrap();
+    if executable.ends_with("FlowVoice") {
+        let bin = executable.parent().unwrap();
+        with_host(&[HEALTH, CAPS, START, FINISH], |root, _| {
+            let start = |path: &Path| {
+                let mut child = Command::new(path)
+                    .arg("desktop")
+                    .env_clear()
+                    .env("HOME", root)
+                    .env("FLOW_ENGINE_DIR", root)
+                    .env("FLOW_ENGINE_PATH", &executable)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                send(&mut child, json!({"op":"record"}));
+                child
+            };
+            let error = finish(start(&bin.join("Other.app/Contents/MacOS/flow")));
+            assert_eq!(error["event"], "error");
+            assert!(error["text"].as_str().unwrap().contains("does not belong"));
+            let mut own = start(&bin.join("flow"));
+            assert_eq!(event(&mut own)["event"], "recording");
+            send(&mut own, json!({"op":"finish"}));
+            assert_eq!(event(&mut own)["event"], "transcribing");
+            assert_eq!(finish(own)["text"], "Question");
+        });
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("Flow.app/Contents/MacOS");
+    let other = bin.join("Other.app/Contents/MacOS");
+    fs::create_dir_all(&other).unwrap();
+    for folder in [&bin, &other] {
+        fs::copy(env!("CARGO_BIN_EXE_flow"), folder.join("flow")).unwrap();
+    }
+    script(&other, "FlowVoice", "exit 1");
+    let engine = bin.join("FlowVoice");
+    fs::copy(executable, &engine).unwrap();
+    let result = Command::new(engine)
+        .args([
+            "--exact",
+            "bundled_capture_checks_the_sibling_process_before_authentication",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+}

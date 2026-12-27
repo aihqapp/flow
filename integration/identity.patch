@@ -1,0 +1,393 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -135,6 +135,7 @@
+     // SAFETY: Before any other thread exists to read the environment.
+     unsafe { std::env::set_var("GGML_METAL_TENSOR_DISABLE", "1") };
+     color_eyre::install()?;
++    app_paths::support_dir()?;
+     let cli = Cli::parse_from(mcp_alias_arguments(std::env::args_os().collect()));
+     let executable_name = std::env::current_exe()
+         .ok()
+@@ -465,7 +466,7 @@
+ 
+ #[cfg(target_os = "macos")]
+ fn is_bundled_app_executable(name: Option<&std::ffi::OsStr>) -> bool {
+-    name.is_some_and(|name| name == "hex")
++    name.is_some_and(|name| name == "hex" || name == "FlowVoice")
+ }
+ 
+ /// Whether this launch runs the app: `hex app` without `--hidden` or Rune's
+@@ -715,6 +716,7 @@
+             opens_app(Cli::parse_from(arguments).command.as_ref(), bundled)
+         };
+         assert!(opens(&["hex"]));
++        assert!(opens(&["/Applications/Flow Voice.app/Contents/MacOS/FlowVoice"]));
+         assert!(opens(&["/Applications/Hex.app/Contents/MacOS/hex"]));
+         assert!(opens(&["hex", "app"]));
+         assert!(opens(&["hex", "app", "--device", "MacBook Pro Microphone"]));
+--- a/src/app_paths.rs
++++ b/src/app_paths.rs
+@@ -24,22 +24,15 @@
+     if is_macos_test_build() {
+         "Hex Test"
+     } else {
+-        "Hex"
+-    }
+-}
++        "Flow Voice"
++    }
++}
++
++#[path = "flow_profile.rs"]
++mod flow_profile;
+ 
+ pub fn support_dir() -> Result<PathBuf> {
+-    if let Some(path) = std::env::var_os("HEX_APPLICATION_SUPPORT_DIR") {
+-        return Ok(path.into());
+-    }
+-    let data =
+-        dirs::data_dir().ok_or_else(|| eyre!("application data directory is unavailable"))?;
+-    let folder = if is_macos_test_build() {
+-        "hex-test"
+-    } else {
+-        "hex"
+-    };
+-    Ok(data.join(folder))
++    Ok(flow_profile::directory()?)
+ }
+ 
+ pub fn logs_dir() -> Result<PathBuf> {
+@@ -209,6 +202,9 @@
+ /// The per-user config folder holding `hex.config.ts` on every OS: `~/.config/hex`, or `~/.config/hex-test` for `Hex Test.app`.
+ fn user_config_dir() -> Result<PathBuf> {
+     let home = home_dir().ok_or_else(|| eyre!("home directory is unavailable"))?;
++    if std::env::var_os(flow_profile::OVERRIDE).is_some() {
++        return Ok(support_dir()?.join("config"));
++    }
+     Ok(user_config_dir_in(&home, is_macos_test_build()))
+ }
+ 
+@@ -250,7 +246,7 @@
+ /// Where Labs › Screenshots saves by default: `<Pictures>/Hex`
+ /// (`~/Pictures/Hex` on macOS).
+ pub fn screenshots_dir() -> PathBuf {
+-    pictures_dir().join("Hex")
++    pictures_dir().join("Flow Voice")
+ }
+ 
+ /// The Windows profile `USERPROFILE` names, when it is not the signed-in
+@@ -303,7 +299,7 @@
+ 
+ fn user_config_dir_in(home: &std::path::Path, test_build: bool) -> PathBuf {
+     home.join(".config")
+-        .join(if test_build { "hex-test" } else { "hex" })
++        .join(if test_build { "hex-test" } else { "aihqapp-flow" })
+ }
+ 
+ #[cfg(test)]
+@@ -368,7 +364,7 @@
+         let home = std::path::Path::new("/Users/alex");
+         assert_eq!(
+             user_config_dir_in(home, false),
+-            home.join(".config").join("hex")
++            home.join(".config").join("aihqapp-flow")
+         );
+         assert_eq!(
+             user_config_dir_in(home, true),
+@@ -379,8 +375,8 @@
+     #[test]
+     fn default_screenshots_folder_lives_under_pictures_hex() {
+         let dir = screenshots_dir();
+-        assert_eq!(dir, pictures_dir().join("Hex"));
+-        assert_eq!(dir.file_name().and_then(|n| n.to_str()), Some("Hex"));
++        assert_eq!(dir, pictures_dir().join("Flow Voice"));
++        assert_eq!(dir.file_name().and_then(|n| n.to_str()), Some("Flow Voice"));
+         assert_ne!(
+             dir.file_name().and_then(|n| n.to_str()),
+             Some("Desktop"),
+--- a/src/macos_rune.rs
++++ b/src/macos_rune.rs
+@@ -275,25 +275,6 @@
+     mutex.lock().unwrap_or_else(|error| error.into_inner())
+ }
+ 
+-/// Asks a running 2.3.1 or Swift Hex to quit once this Hex is ready to
+-/// listen, so the two never answer the same shortcut. The old app stays
+-/// installed.
+-fn quit_legacy_hex() {
+-    objc2::rc::autoreleasepool(|_| {
+-        for bundle_id in crate::desktop::onboarding::LEGACY_MAC_BUNDLE_IDS {
+-            for app in objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(
+-                &NSString::from_str(bundle_id),
+-            ) {
+-                if app.terminate() {
+-                    tracing::info!(bundle_id, "asked the old Hex to quit");
+-                } else {
+-                    tracing::warn!(bundle_id, "the old Hex did not agree to quit");
+-                }
+-            }
+-        }
+-    });
+-}
+-
+ /// Samples footprint and CPU for the life of the app (every 10 s in release, 2 s in debug
+ /// builds) and logs a warning on a large footprint, steady growth, or a busy core.
+ fn watch_process() {
+@@ -323,11 +304,7 @@
+     // those notifications.
+     crate::audio::system_idle::start();
+     crate::keyboard::initialize_layout()?;
+-    crate::updater::finish_on_launch();
+     let _ = UPDATER.set(crate::updater::Updater::start());
+-    // A Hex.app nobody has linked puts `hex` on PATH for agents, on a thread
+-    // of its own; any other launch leaves PATH alone.
+-    crate::agent_install::cli::auto_install_for_app_bundle();
+     // Never a silent launch failure: invalid settings start with defaults
+     // and the window says why (#744).
+     let launch = AppSettings::load_for_launch();
+@@ -423,7 +400,6 @@
+                     }
+                 }
+             }
+-            quit_legacy_hex();
+             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                 crate::recognition::listen(
+                     event_log,
+--- a/src/desktop/permission_guide.rs
++++ b/src/desktop/permission_guide.rs
+@@ -9,7 +9,7 @@
+ use objc2::MainThreadMarker;
+ 
+ use crate::desktop::onboarding::{
+-    LEGACY_MAC_BUNDLE_IDS, PermissionKind, SettingsFocus, TccResetOutcome, classify_tccutil_reset,
++    PermissionKind, SettingsFocus, TccResetOutcome, classify_tccutil_reset,
+     default_mac_bundle_id, legacy_tcc_services, own_tcc_services,
+ };
+ 
+@@ -204,6 +204,9 @@
+     }
+ }
+ 
++// Flow has no retired identities. Never reset another product’s permissions.
++const FLOW_RETIRED_IDS: [&str; 0] = [];
++
+ /// Clears retired Hex bundle IDs (`com.kitlangton.hex2`, `com.kitlangton.Hex`,
+ /// `com.kitlangton.Hex.debug`) once per process for `kind`'s TCC services off
+ /// the UI thread, so System Settings never lists duplicate Hex rows.
+@@ -227,7 +230,7 @@
+         .name("hex-tcc-legacy".into())
+         .spawn(move || {
+             for service in services {
+-                for bundle_id in LEGACY_MAC_BUNDLE_IDS {
++                for bundle_id in FLOW_RETIRED_IDS {
+                     reset_bundle_service(service, bundle_id);
+                 }
+             }
+@@ -259,7 +262,7 @@
+                 reset_bundle_service(service, &bundle_id);
+             }
+             for service in legacy_services {
+-                for legacy_id in LEGACY_MAC_BUNDLE_IDS {
++                for legacy_id in FLOW_RETIRED_IDS {
+                     if legacy_id != bundle_id {
+                         reset_bundle_service(service, legacy_id);
+                     }
+--- a/src/control/cli/launch.rs
++++ b/src/control/cli/launch.rs
+@@ -279,9 +279,9 @@
+         None => arguments.extend([
+             "-b".into(),
+             if test_build {
+-                "anomaly.hex.test"
++                "app.aihq.flow.voice.test"
+             } else {
+-                "anomaly.hex"
++                "app.aihq.flow.voice"
+             }
+             .into(),
+         ]),
+@@ -333,11 +333,11 @@
+         );
+         assert_eq!(
+             strings(open_arguments(None, false, vars())),
+-            [&env[..], &["-b", "anomaly.hex"]].concat()
++            [&env[..], &["-b", "app.aihq.flow.voice"]].concat()
+         );
+         assert_eq!(
+             strings(open_arguments(None, true, [])),
+-            ["-b", "anomaly.hex.test"]
++            ["-b", "app.aihq.flow.voice.test"]
+         );
+     }
+ }
+--- a/src/desktop/onboarding.rs
++++ b/src/desktop/onboarding.rs
+@@ -713,9 +713,9 @@
+ /// unavailable (such as a loose binary).
+ pub fn default_mac_bundle_id(test_build: Option<&str>) -> &'static str {
+     if test_build == Some("1") {
+-        "anomaly.hex.test"
++        "app.aihq.flow.voice.test"
+     } else {
+-        "anomaly.hex"
++        "app.aihq.flow.voice"
+     }
+ }
+ 
+@@ -1359,7 +1359,7 @@
+ ) -> Vec<std::ffi::OsString> {
+     let mut forwarded = vars
+         .into_iter()
+-        .filter(|(key, _)| key.to_str().is_some_and(|key| key.starts_with("HEX_")))
++        .filter(|(key, _)| key.to_str().is_some_and(|key| key.starts_with("HEX_") || key == "FLOW_ENGINE_DIR"))
+         .collect::<Vec<_>>();
+     forwarded.sort();
+     forwarded
+@@ -2542,9 +2542,9 @@
+                 "com.kitlangton.Hex.debug"
+             ]
+         );
+-        assert_eq!(default_mac_bundle_id(None), "anomaly.hex");
+-        assert_eq!(default_mac_bundle_id(Some("0")), "anomaly.hex");
+-        assert_eq!(default_mac_bundle_id(Some("1")), "anomaly.hex.test");
++        assert_eq!(default_mac_bundle_id(None), "app.aihq.flow.voice");
++        assert_eq!(default_mac_bundle_id(Some("0")), "app.aihq.flow.voice");
++        assert_eq!(default_mac_bundle_id(Some("1")), "app.aihq.flow.voice.test");
+ 
+         assert_eq!(
+             own_tcc_services(PermissionKind::Accessibility),
+--- a/src/policy.rs
++++ b/src/policy.rs
+@@ -240,7 +240,7 @@
+         CFPreferencesAppValueIsForced, CFPreferencesGetAppBooleanValue, CFString,
+     };
+ 
+-    const DOMAIN: &str = "anomaly.hex";
++    const DOMAIN: &str = "app.aihq.flow.voice";
+ 
+     /// Whether a configuration profile forces `key` to true.
+     pub fn forced(key: &str) -> bool {
+--- a/src/microphone_activity.rs
++++ b/src/microphone_activity.rs
+@@ -270,7 +270,8 @@
+ #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+ pub(crate) fn is_hex_bundle(bundle_id: &str) -> bool {
+     let bundle_id = bundle_id.to_ascii_lowercase();
+-    bundle_id == "anomaly.hex"
++    bundle_id == "app.aihq.flow.voice"
++        || bundle_id == "anomaly.hex"
+         || bundle_id == "anomaly.hex.test"
+         || crate::desktop::onboarding::LEGACY_MAC_BUNDLE_IDS
+             .iter()
+--- a/src/rune_ui/deep_link.rs
++++ b/src/rune_ui/deep_link.rs
+@@ -18,7 +18,7 @@
+     if crate::app_paths::is_macos_test_build() {
+         "hex-test"
+     } else {
+-        "hex"
++        "flow-voice"
+     }
+ }
+ 
+--- a/src/rune_ui.rs
++++ b/src/rune_ui.rs
+@@ -455,7 +455,7 @@
+ 
+ fn spec() -> AppSpec<Ui> {
+     AppSpec {
+-        title: "Hex",
++        title: "Flow Voice",
+         size: WINDOW_SIZE,
+         min_size: Some(MIN_WINDOW_SIZE),
+         init: Ui::fixture_base,
+--- a/src/app_settings/meeting_folder.rs
++++ b/src/app_settings/meeting_folder.rs
+@@ -9,6 +9,6 @@
+         .join(if crate::app_paths::is_macos_test_build() {
+             "Hex Test Meetings"
+         } else {
+-            "Hex Meetings"
++            "Flow Voice Meetings"
+         })
+ }
+--- a/src/app_settings.rs
++++ b/src/app_settings.rs
+@@ -2555,7 +2555,7 @@
+             settings
+                 .meetings
+                 .resolved_output_folder()
+-                .ends_with("Hex Meetings")
++                .ends_with("Flow Voice Meetings")
+         );
+         assert!(settings.text_replacements.is_empty());
+     }
+--- a/src/control/settings/registry.rs
++++ b/src/control/settings/registry.rs
+@@ -1139,7 +1139,7 @@
+     optional(
+         "meetings.output_folder",
+         Kind::Path,
+-        "Folder for meeting Markdown; none uses ~/Documents/Hex Meetings",
++        "Folder for meeting Markdown; none uses ~/Documents/Flow Voice Meetings",
+     ),
+     key(
+         "meetings.summaries",
+--- a/src/control/settings/registry/screenshots.rs
++++ b/src/control/settings/registry/screenshots.rs
+@@ -62,7 +62,7 @@
+     optional(
+         "screenshots.folder",
+         Kind::Path,
+-        "Labs: folder screenshots and screen recordings are saved to; none uses ~/Pictures/Hex \
++        "Labs: folder screenshots and screen recordings are saved to; none uses ~/Pictures/Flow Voice \
+          (macOS, Windows, Linux)",
+     ),
+     key(
+--- a/packaging/macos/scrawl-helper-Info.plist
++++ b/packaging/macos/scrawl-helper-Info.plist
+@@ -3,10 +3,10 @@
+ <plist version="1.0">
+ <dict>
+   <key>CFBundleIdentifier</key>
+-  <string>anomaly.hex.scrawl-helper</string>
++  <string>app.aihq.flow.voice.scrawl-helper</string>
+   <key>CFBundleName</key>
+-  <string>Hex</string>
++  <string>Flow Voice</string>
+   <key>NSCameraUsageDescription</key>
+-  <string>Hex mirrors and records a cabled iPhone's screen for a capture.</string>
++  <string>Flow Voice mirrors and records a cabled iPhone's screen for a capture.</string>
+ </dict>
+ </plist>
+--- a/src/app_settings/capture.rs
++++ b/src/app_settings/capture.rs
+@@ -96,7 +96,7 @@
+             return self.0.clone();
+         }
+         let legacy = (!crate::app_paths::is_macos_test_build()
+-            && std::env::var_os("HEX_APPLICATION_SUPPORT_DIR").is_none())
++            && std::env::var_os("FLOW_ENGINE_DIR").is_none())
+         .then(scrawl_capture::handoff::default_config_path);
+         self.effective_config_with(legacy.as_deref(), |name| std::env::var(name).ok())
+     }
+@@ -145,7 +145,7 @@
+         if self.folder.is_none()
+             && !cfg!(test)
+             && !crate::app_paths::is_macos_test_build()
+-            && std::env::var_os("HEX_APPLICATION_SUPPORT_DIR").is_none()
++            && std::env::var_os("FLOW_ENGINE_DIR").is_none()
+         {
+             roots.push(scrawl_capture::handoff::builtin_captures_dir());
+         }
+--- a/src/labs.rs
++++ b/src/labs.rs
+@@ -100,6 +100,8 @@
+     /// Whether this build has the feature: its audience reaches a dev or
+     /// stable build.
+     pub fn shipped(self) -> bool {
++        // The standalone Hex skill installer writes a hex link on PATH.
++        if matches!(self, Self::AnnotateAgentInstall) { return false; }
+         self.audience().reaches(crate::dev_build::is_dev_build())
+     }
+ 

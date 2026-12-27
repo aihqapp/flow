@@ -50,6 +50,8 @@ struct DesktopEvent: Decodable {
     var paused: Bool?
     var controls: [WindowControl]?
     var actions: [ProposedAction]?
+    var undoEntry: String?
+    var undoChange: String?
 }
 
 @MainActor

@@ -51,7 +51,7 @@ pub(super) struct Action {
 }
 
 impl Action {
-    fn new(kind: Kind) -> Self {
+    pub(super) fn new(kind: Kind) -> Self {
         Self {
             kind,
             text: String::new(),

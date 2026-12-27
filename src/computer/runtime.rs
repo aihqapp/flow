@@ -1,8 +1,9 @@
 //! One reviewed task per desktop process. Planners never own the controller.
 mod action;
-mod inbox;
+pub(super) mod inbox;
 mod launch;
 mod target;
+pub(crate) mod undo;
 
 use super::{
     native::{Window, controller::Controller},
@@ -113,7 +114,7 @@ struct Task {
     readout: Option<String>,
 }
 
-fn nonce() -> Result<String> {
+pub(super) fn nonce() -> Result<String> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes)
         .map_err(|_| anyhow::anyhow!("Could not generate an approval token."))?;
@@ -392,6 +393,7 @@ impl Task {
             "Action unconfirmed. Check the app. Flow will not retry."
         );
         self.dispatched += 1;
+        let previous = self.locked.clone();
         self.locked = target;
         self.progress("Checking the effect…", false)?;
         let pending = self.inbox.poll(Duration::from_millis(170))?;
@@ -410,7 +412,12 @@ impl Task {
             "{description} · {}",
             before.effect(&after, &action)
         ));
-        self.progress("Step reviewed.", false)?;
+        let mut event =
+            json!({"event":"progress","paused":false,"text":"Step reviewed.","steps":self.steps});
+        if undo::record(&previous, &before, &after, &action, &mut event).is_err() {
+            event["text"] = json!("Action sent. Undo could not be saved.");
+        }
+        send(event)?;
         if let Some(cmd) = pending {
             return self.steer(cmd);
         }

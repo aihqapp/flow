@@ -50,7 +50,7 @@ struct SequenceView: View {
             }
             if paused {
                 ReplyBox(hint: "Replace remaining steps, or leave blank to resume…", submit: "Update steps",
-                         whenEmpty: "Resume") { text in
+                         whenEmpty: "Resume", listening: false) { text in
                     model.review(text.isEmpty ? .resume : .replan, id: id, text: text)
                 }
             } else {
@@ -72,6 +72,7 @@ struct SequenceView: View {
 struct TaskView: View {
     @ObservedObject var task: FlowTask
     let dismiss: () -> Void
+    @ObservedObject var listener: ContinuousListener
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -88,6 +89,12 @@ struct TaskView: View {
                         .frame(maxWidth: .infinity, alignment: .leading).padding(16)
                         .background(Color.wash, in: RoundedRectangle(cornerRadius: 12))
                     if task.stage == .review {
+                        if task.redo != nil {
+                            Label("Review a prior action", systemImage: "arrow.uturn.backward.circle")
+                            Text("Flow checks the original window and asks for approval before sending an inverse action. Edits you made afterwards take priority.")
+                        } else if task.options.browser {
+                            BrowserReview(options: task.options)
+                        } else {
                         Label("\(task.target.name)  ·  PID \(task.target.id)", systemImage: "macwindow")
                             .fontWeight(.semibold)
                         Text(task.options.allowSwitch
@@ -104,6 +111,7 @@ struct TaskView: View {
                             }
                             Text(task.options.capturesWindow ? "Window screenshots will also be shared." : "Window screenshots are off.")
                                 .fontWeight(.semibold)
+                        }
                         }
                         Text("Review each step before it runs. Stopping cannot undo a completed action.")
                             .foregroundStyle(Color.muted)
@@ -142,7 +150,7 @@ struct TaskView: View {
                 case .review:
                     Button("Edit", action: dismiss).keyboardShortcut(.cancelAction)
                     Spacer()
-                    ApprovalButton(title: "Start task", action: task.start)
+                    ApprovalButton(title: task.redo == nil ? "Start task" : "Review action", action: task.start).disabled(listener.holding)
                 case .finished, .failed:
                     Spacer()
                     Button("Done", action: dismiss).buttonStyle(ActionStyle(main: true))
@@ -150,16 +158,16 @@ struct TaskView: View {
                     Button("Stop task", action: task.stop).keyboardShortcut(.cancelAction)
                         .disabled(task.stage == .stopping)
                     Spacer()
-                    if task.stage == .working {
+                    if task.redo == nil && task.stage == .working {
                         Button("Pause") { task.respond(.pause) }
-                    } else if task.stage == .approval || task.stage == .question {
+                    } else if task.redo == nil && (task.stage == .approval || task.stage == .question) {
                         let id = task.promptID
                         Button("Pause") { task.respond(.pause, prompt: id) }
                     }
                     if task.stage == .approval {
                         let id = task.promptID
                         Button("Skip step") { task.respond(.deny, prompt: id) }
-                        ApprovalButton(title: "Approve once") { task.respond(.approve, prompt: id) }.id(id)
+                        ApprovalButton(title: "Approve once") { task.respond(.approve, prompt: id) }.id(id).disabled(listener.holding)
                     }
                 }
             }.buttonStyle(ActionStyle())
@@ -170,16 +178,27 @@ struct TaskView: View {
         switch task.stage {
         case .question:
             let id = task.promptID
-            ReplyBox(hint: "Answer Flow’s question…", submit: "Answer") {
+            let followup = task.options.browser && task.status.hasPrefix("Browser session")
+            if followup {
+                HStack {
+                    ForEach(["Undo last", "Redo", "Finish"], id: \.self) { label in
+                        Button(label) { task.respond(.answer, text: label, prompt: id) }
+                    }
+                }.buttonStyle(ActionStyle()).disabled(listener.holding)
+            }
+            ReplyBox(hint: followup ? "Next browser command…" : "Answer Flow’s question…",
+                     submit: followup ? "Continue" : "Answer", listening: listener.active) {
                 task.respond(.answer, text: $0, prompt: id)
             }.id(id)
         case .working:
-            ReplyBox(hint: "Change the plan…", submit: "Replan") { task.respond(.replan, text: $0) }
+            if task.redo == nil {
+                ReplyBox(hint: "Change the plan…", submit: "Replan", listening: listener.active) { task.respond(.replan, text: $0) }
+            }
         case .paused:
             Text("You can take over now. Check the window before resuming or replace the remaining plan.")
                 .foregroundStyle(Color.muted)
             ReplyBox(hint: "New instructions or commands…", submit: "Replan & resume",
-                     whenEmpty: "Resume") { task.respond(.resume, text: $0) }
+                     whenEmpty: "Resume", listening: listener.active) { task.respond(.resume, text: $0) }.disabled(listener.holding)
         default: EmptyView()
         }
     }
@@ -190,6 +209,7 @@ private struct ReplyBox: View {
     let hint: String
     let submit: String
     var whenEmpty: String?
+    let listening: Bool
     let send: (String) -> Void
     @StateObject private var voice = VoiceModel()
     private var text: String { voice.text }
@@ -202,7 +222,7 @@ private struct ReplyBox: View {
             }
             HStack {
                 if voice.idle {
-                    Button { voice.recordReply() } label: { Label("Record", systemImage: "mic.fill") }
+                    Button { voice.recordReply() } label: { Label("Record", systemImage: "mic.fill") }.disabled(listening)
                     Spacer()
                     Button(text.isEmpty ? (whenEmpty ?? submit) : submit) {
                         send(text)

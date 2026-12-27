@@ -39,8 +39,8 @@ fn run<'a>(args: &[&str], reply: impl Into<Reply<'a>>) -> String {
 }
 
 #[test]
-#[ignore = "requires a running stock Hex desktop with an installed English model"]
-fn stock_hex_to_computer_simulation() {
+#[ignore = "requires a running FlowVoice engine with an installed English model"]
+fn flow_engine_to_computer_simulation() {
     run(&["doctor", "--json"], "");
     let dir = tempfile::tempdir().unwrap();
     let file = fixture(dir.path(), "Click the blue button.");
@@ -51,8 +51,8 @@ fn stock_hex_to_computer_simulation() {
 }
 
 #[test]
-#[ignore = "uses stock Hex and sends synthetic questions and two fixtures to a signed-in Codex CLI"]
-fn stock_hex_to_two_codex_workspaces() {
+#[ignore = "uses the bundled FlowVoice engine and sends synthetic questions and two fixtures to a signed-in Codex CLI"]
+fn flow_engine_to_two_codex_workspaces() {
     run(&["doctor", "--json"], "");
     let dir = tempfile::tempdir().unwrap();
     let audio = fixture(
@@ -120,8 +120,8 @@ fn stock_hex_to_two_codex_workspaces() {
 }
 
 #[test]
-#[ignore = "sends synthetic speech to Hex and stores a disposable native session in the active Codex profile"]
-fn stock_hex_resumes_a_named_thread_across_invocations() {
+#[ignore = "sends synthetic speech to FlowVoice and stores a disposable native session in the active Codex profile"]
+fn flow_engine_resumes_a_named_thread_across_invocations() {
     run(&["doctor", "--json"], "");
     let repo = tempfile::tempdir().unwrap();
     init_repo(repo.path());

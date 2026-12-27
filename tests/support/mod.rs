@@ -51,7 +51,7 @@ pub fn interact(cmd: &mut Command, reply: Reply<'_>) -> Output {
                     if let Some(code) =
                         code.filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_digit()))
                     {
-                        assert!(preview.lines().any(|s| s.starts_with("Hex heard ")));
+                        assert!(preview.lines().any(|s| s.starts_with("Flow heard ")));
                         writeln!(stdin, "{word} {code}").unwrap();
                     }
                     break;

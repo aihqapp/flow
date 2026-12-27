@@ -78,7 +78,7 @@ enum LiveTasks {
             let file = URL(fileURLWithPath: CommandLine.arguments[1])
             let speech = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
             guard let text = speech?["text"] as? String, text.lowercased().contains("blue"),
-                  text.lowercased().contains("green") else { throw Failure("Unexpected Hex transcript") }
+                  text.lowercased().contains("green") else { throw Failure("Unexpected voice transcript") }
             model.options.planner = .codex
             model.draft = text
             model.submit()
@@ -94,7 +94,7 @@ enum LiveTasks {
             }
             try await expect(task, .finished)
             try await verify(model, app, count: 2, order: "Blue → Green")
-            print("Live Hex file transcription → Codex → Rust controller passed. Verified Blue → Green.")
+            print("Live Flow Voice file transcription → Codex → Rust controller passed. Verified Blue → Green.")
             return
         }
 
@@ -143,6 +143,20 @@ enum LiveTasks {
         try await verify(model, app, count: 2, order: "Blue → Green", note: "hello")
         try await wait("the matching watch") { model.watches.first?.state == .matched }
         model.dismissTask()
+        for (redo, value) in [(false, ""), (true, "hello")] {
+            model.undoLast(redo: redo)
+            guard let inverse = model.task, inverse.redo == redo else { throw Failure("Missing global undo review") }
+            inverse.start()
+            try await expect(inverse, .approval, action: "Note")
+            guard inverse.status.contains("PID \(app.id) ") else {
+                throw Failure("Wrong undo target")
+            }
+            inverse.respond(.approve, prompt: inverse.promptID)
+            try await expect(inverse, .finished)
+            try await verify(model, app, count: 2, order: "Blue → Green", note: value)
+            model.dismissTask()
+        }
+        print("Restored the empty Note and redid the edit across task processes.")
         try await verifyInput(model, practice: app)
         print("Live Flow Tasks passed. Cancelled at zero, then Blue → Green, watch and Note verified.")
     }
