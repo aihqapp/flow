@@ -1,0 +1,236 @@
+--- a/src/rune_ui/screenshot_thumbnail/editor.rs
++++ b/src/rune_ui/screenshot_thumbnail/editor.rs
+@@ -14,6 +14,8 @@
+ 
+ pub(crate) mod clip;
+ mod export;
++#[cfg(target_os = "macos")]
++mod flow_annotate;
+ pub(super) mod image_layer;
+ mod layers;
+ #[cfg(target_os = "macos")]
+@@ -85,6 +87,10 @@
+ 
+ #[derive(Clone, Debug, PartialEq)]
+ enum Sessions {
++    #[cfg(target_os = "macos")]
++    Destination {
++        sheet: bool,
++    },
+     Loading,
+     Ready(Vec<Dest>),
+     Failed,
+@@ -185,6 +191,8 @@
+     undo_stack: Vec<image_layer::Snapshot>,
+     redo_stack: Vec<image_layer::Snapshot>,
+     send: Option<SendList>,
++    #[cfg(target_os = "macos")]
++    preparing_ask: bool,
+     /// What was said over the shot, every dictation's words joined.
+     words: String,
+     listen: Listen,
+@@ -545,10 +553,29 @@
+     }
+ 
+     fn open_send(&mut self) {
++        #[cfg(target_os = "macos")]
++        if self.preparing_ask {
++            return;
++        }
+         self.finish_typing();
+         if self.send.take().is_some() {
+             return;
+         }
++        #[cfg(target_os = "macos")]
++        {
++            self.send = Some(SendList {
++                query: String::new(),
++                sessions: Sessions::Destination {
++                    sheet: self.clip.is_some(),
++                },
++                selected: 0,
++            });
++        }
++        #[cfg(not(target_os = "macos"))]
++        self.open_opencode();
++    }
++
++    fn open_opencode(&mut self) {
+         self.send = Some(SendList {
+             query: String::new(),
+             sessions: Sessions::Loading,
+@@ -708,6 +735,19 @@
+         marks
+     }
+ 
++    /// Both destinations render the same crop, marks and redactions.
++    fn still_export(&self) -> Option<Export> {
++        let shot = self.shot.as_ref()?;
++        Some(Export {
++            image: shot.image.clone(),
++            rgba: shot.rgba.clone(),
++            size: shot.size,
++            scale: shot.scale,
++            marks: self.export_marks(),
++            crop: self.crop,
++        })
++    }
++
+     /// The edited shot, to `out`, on its own thread. A send waits for a
+     /// dictation still going.
+     fn deliver(&mut self, out: Out, tx: &mut Tx) {
+@@ -730,21 +770,13 @@
+             self.deliver_clip(out, tx);
+             return;
+         }
+-        let Some(shot) = &self.shot else {
++        let Some(job) = self.still_export() else {
+             return;
+         };
+         // Only write to the path the user confirmed, even if the preferred
+         // format changed while the native save panel was open.
+         let jpeg = matches!(&out, Out::Save(path) if path.extension().is_some_and(|ext|
+             ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg")));
+-        let job = Export {
+-            image: shot.image.clone(),
+-            rgba: shot.rgba.clone(),
+-            size: shot.size,
+-            scale: shot.scale,
+-            marks: self.export_marks(),
+-            crop: self.crop,
+-        };
+         let source_file = self.file.clone();
+         if let Out::Send(dest) = &out {
+             self.note(tr_fill("Sending to {}…", &dest.name), tx);
+@@ -755,21 +787,7 @@
+             .name("hex-screenshot-export".into())
+             .spawn(move || {
+                 let result = (|| {
+-                    let mut job = job;
+-                    if job.rgba.is_empty()
+-                        && let Some(file) = source_file.as_deref()
+-                    {
+-                        let decoded = export::decode(file)?;
+-                        job.image = decoded.image;
+-                        job.rgba = decoded.rgba;
+-                        job.size = decoded.size;
+-                        job.scale = decoded.scale;
+-                    }
+-                    let bytes = if jpeg {
+-                        job.jpeg(crate::app_settings::screenshot_settings().for_still().jpeg_quality)?
+-                    } else {
+-                        job.png()?
+-                    };
++                    let bytes = job.render_still(source_file.as_deref(), jpeg)?;
+                     deliver(&out, &bytes, &words)
+                 })();
+                 let Some(overlay) = overlay else {
+@@ -1031,6 +1049,20 @@
+         return true;
+     }
+     if let Some(list) = &mut s.send {
++        #[cfg(target_os = "macos")]
++        if matches!(list.sessions, Sessions::Destination { .. }) {
++            match &key.key {
++                Key::Down => list.selected = flow_annotate::Destination::ALL.len() - 1,
++                Key::Up => list.selected = 0,
++                Key::Enter => {
++                    let index = list.selected;
++                    s.destination(index, tx);
++                }
++                Key::Escape => s.send = None,
++                _ => return false,
++            }
++            return true;
++        }
+         let shown = match &list.sessions {
+             Sessions::Ready(dests) => matching(dests, &list.query).into_iter().cloned().collect(),
+             _ => Vec::new(),
+--- a/src/rune_ui/screenshot_thumbnail/editor/export.rs
++++ b/src/rune_ui/screenshot_thumbnail/editor/export.rs
+@@ -132,6 +132,32 @@
+         Ok((rect, rgba))
+     }
+ 
++    /// Use the full-resolution source when the flying preview only has a texture.
++    pub(super) fn render_still(
++        mut self,
++        source: Option<&std::path::Path>,
++        jpeg: bool,
++    ) -> anyhow::Result<Vec<u8>> {
++        if self.rgba.is_empty()
++            && let Some(file) = source
++        {
++            let decoded = decode(file)?;
++            self.image = decoded.image;
++            self.rgba = decoded.rgba;
++            self.size = decoded.size;
++            self.scale = decoded.scale;
++        }
++        if jpeg {
++            self.jpeg(
++                crate::app_settings::screenshot_settings()
++                    .for_still()
++                    .jpeg_quality,
++            )
++        } else {
++            self.png()
++        }
++    }
++
+     /// The edited shot as a PNG.
+     pub(super) fn png(&self) -> anyhow::Result<Vec<u8>> {
+         let (rect, rgba) = self.pixels()?;
+@@ -506,7 +532,9 @@
+                 }
+             };
+             overlay.update(move |s, tx| {
+-                if let Some(list) = &mut s.send {
++                if let Some(list) = &mut s.send
++                    && matches!(list.sessions, Sessions::Loading)
++                {
+                     list.sessions = sessions;
+                     list.selected = 0;
+                     tx.animated();
+--- a/src/rune_ui/screenshot_thumbnail/editor/view.rs
++++ b/src/rune_ui/screenshot_thumbnail/editor/view.rs
+@@ -751,6 +751,30 @@
+     for shadow in &k.elevation.overlay {
+         body = body.box_shadow(*shadow);
+     }
++    #[cfg(target_os = "macos")]
++    if let Sessions::Destination { sheet } = &list.sessions {
++        for (index, destination) in super::flow_annotate::Destination::ALL.into_iter().enumerate() {
++            let label = destination.label(*sheet);
++            let mut option = row()
++                .h(ROW_H)
++                .px(CHIP_PX - 4.0)
++                .center_y()
++                .radius(INNER_RADIUS)
++                .hover(k.c.hover)
++                .press(k.c.pressed)
++                .role("option")
++                .checked(index == list.selected)
++                .label(label)
++                .child(text(label).font(medium()).color(p.text()));
++            if index == list.selected {
++                option = option.fill(k.c.hover);
++            }
++            body = body.child(option.on_press(move |s: &mut Editor, tx: &mut Tx| {
++                s.destination(index, tx);
++            }));
++        }
++        return body;
++    }
+     let caret = el().size(1.5, 16.0).radius(0.75).fill(p.accent());
+     let field = if list.query.is_empty() {
+         row()
+@@ -786,6 +810,8 @@
+             .child(text(message).font(medium()).color(p.faint()))
+     };
+     let dests = match &list.sessions {
++        #[cfg(target_os = "macos")]
++        Sessions::Destination { .. } => return body,
+         Sessions::Loading => return body.child(quiet(tr("Looking for sessions…"))),
+         Sessions::Failed => return body.child(quiet(tr("Couldn't reach OpenCode"))),
+         Sessions::Ready(dests) => matching(dests, &list.query),

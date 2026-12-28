@@ -40,34 +40,94 @@ pub(crate) fn run(command: Command, timeout: Duration, name: &str) -> Result<()>
 }
 
 pub(crate) fn capture(
-    mut command: Command,
+    command: Command,
     timeout: Duration,
     name: &str,
     limit: u64,
 ) -> Result<String> {
+    capture_cancellable(command, timeout, name, limit, || Ok(()))
+}
+
+pub(crate) fn capture_cancellable(
+    command: Command,
+    timeout: Duration,
+    name: &str,
+    limit: u64,
+    check: impl Fn() -> Result<()>,
+) -> Result<String> {
+    capture_with(command, None, timeout, name, limit, check, |_| false)
+}
+
+/// Inspect stdout chunks synchronously. Keep the callback nonblocking and
+/// return true only for meaningful progress. The ceiling never moves.
+pub(crate) fn capture_active(
+    command: Command,
+    idle: Duration,
+    ceiling: Duration,
+    name: &str,
+    limit: u64,
+    on_bytes: impl FnMut(&[u8]) -> bool,
+) -> Result<String> {
+    capture_with(
+        command,
+        Some(idle),
+        ceiling,
+        name,
+        limit,
+        || Ok(()),
+        on_bytes,
+    )
+}
+
+fn capture_with(
+    mut command: Command,
+    idle: Option<Duration>,
+    ceiling: Duration,
+    name: &str,
+    limit: u64,
+    check: impl Fn() -> Result<()>,
+    mut on_bytes: impl FnMut(&[u8]) -> bool,
+) -> Result<String> {
+    check()?;
     let (mut reader, writer) = UnixStream::pair()?;
     reader.set_nonblocking(true)?;
     command.stdout(OwnedFd::from(writer)).stderr(Stdio::null());
     let mut output = Vec::new();
     let mut buffer = [0; 16384];
-    supervise(command, timeout, name, || {
-        // Recheck cancellation and deadline even with a continuous writer.
+    let mut last_progress = Instant::now();
+    supervise(command, ceiling, name, || {
+        check()?;
+        // Drain queued progress before testing inactivity. Bound each batch
+        // so a noisy writer cannot postpone cancellation or either deadline.
+        let mut eof = false;
         for _ in 0..16 {
             match reader.read(&mut buffer) {
-                Ok(0) => return Ok(true),
+                Ok(0) => {
+                    eof = true;
+                    break;
+                }
                 Ok(n) => {
                     ensure!(
                         output.len() as u64 + n as u64 <= limit,
                         "Command output too large"
                     );
                     output.extend_from_slice(&buffer[..n]);
+                    if on_bytes(&buffer[..n]) {
+                        last_progress = Instant::now();
+                    }
                 }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(false),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e.into()),
             }
         }
-        Ok(false)
+        if let Some(idle) = idle {
+            ensure!(
+                last_progress.elapsed() < idle,
+                "{name} timed out due to inactivity"
+            );
+        }
+        Ok(eof)
     })?;
     String::from_utf8(output).map_err(|_| anyhow::anyhow!("Invalid {name} output"))
 }
@@ -120,6 +180,55 @@ pub(crate) fn terminate_group(child: &mut Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_extends_capture_beyond_the_idle_window() -> Result<()> {
+        let mut active = Command::new("/bin/sh");
+        active.args([
+            "-c",
+            "for i in a b c d e; do printf %s $i; sleep 0.08; done",
+        ]);
+        let mut observed = Vec::new();
+        let output = capture_active(
+            active,
+            Duration::from_millis(250),
+            Duration::from_secs(3),
+            "test",
+            5,
+            |bytes| {
+                observed.extend_from_slice(bytes);
+                true
+            },
+        )?;
+        assert_eq!(output, "abcde");
+        assert_eq!(observed, b"abcde");
+        Ok(())
+    }
+
+    #[test]
+    fn inherited_stdout_cannot_bypass_either_deadline() {
+        for (progress, expected) in [
+            (false, "test timed out due to inactivity"),
+            (true, "test timed out"),
+        ] {
+            let mut inherited = Command::new("/bin/sh");
+            // The group leader exits while a helper keeps writing.
+            inherited.args([
+                "-c",
+                "(for i in 1 2 3 4 5 6 7 8 9 10; do printf .; sleep 0.05; done) & exit 0",
+            ]);
+            let error = capture_active(
+                inherited,
+                Duration::from_millis(200),
+                Duration::from_millis(400),
+                "test",
+                10,
+                |_| progress,
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), expected);
+        }
+    }
 
     #[test]
     fn capture_limits_live_output_and_keeps_errors_private() -> Result<()> {

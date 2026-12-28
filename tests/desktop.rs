@@ -242,6 +242,76 @@ echo '{"id":1,"ok":true,"ax_trusted":true}'
 }
 
 #[test]
+fn interruptions_use_the_active_model_without_postprocessing_or_history() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let request = |len| json!({"op":"interruption","pcm":STANDARD.encode(vec![7; len])});
+    let begin = ("POST /streams", 201, "");
+    let audio = "POST /streams/19/audio";
+    let end = "POST /streams/19/finish";
+    fixture::with_host(
+        &[
+            fixture::HEALTH,
+            fixture::CAPS,
+            begin,
+            (audio, 204, "262144"),
+            (audio, 204, "1000"),
+            (end, 200, r#"{"text":"Pause","processed":"different"}"#),
+            fixture::HEALTH,
+            fixture::CAPS,
+            begin,
+            (audio, 204, "16000"),
+            (end, 200, r#"{"text":""}"#),
+            fixture::HEALTH,
+            fixture::CAPS,
+            begin,
+            (audio, 409, "2"),
+            ("POST /streams/19/cancel", 204, ""),
+        ],
+        |dir, _| {
+            let transcribe = |len| finish(start(dir, request(len)));
+            assert_eq!(
+                transcribe(263144),
+                json!({"event":"transcript","text":"Pause"})
+            );
+            assert_eq!(transcribe(16000), json!({"event":"transcript","text":""}));
+            assert_eq!(transcribe(2)["event"], "error");
+            assert!(!dir.join("links").exists());
+        },
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    for invalid in [
+        request(0),
+        request(1),
+        request(1_280_002),
+        json!({"op":"interruption","pcm":"/%"}),
+    ] {
+        assert_eq!(finish(start(tmp.path(), invalid))["event"], "error");
+    }
+}
+
+#[test]
+fn ending_voice_chat_cancels_pending_interruption_inference() {
+    fixture::with_host(
+        &[
+            fixture::HEALTH,
+            fixture::CAPS,
+            ("POST /streams", 201, ""),
+            ("POST /streams/19/audio", 204, "2"),
+            ("POST /streams/19/finish", 0, ""),
+            ("POST /streams/19/cancel", 204, ""),
+        ],
+        |dir, pending| {
+            let mut child = start(dir, json!({"op":"interruption","pcm":"Bwc="}));
+            pending.recv_timeout(Duration::from_secs(3)).unwrap();
+            // SAFETY: Our child has sent /finish and has not been reaped.
+            assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+            wait_for_voice_exit(&mut child);
+            assert_eq!(finish(child), json!({"event":"cancelled"}));
+        },
+    );
+}
+
+#[test]
 fn recording_is_explicit_and_releases_engine_on_eof() {
     use fixture::*;
     with_host(
@@ -276,6 +346,239 @@ fn recording_is_explicit_and_releases_engine_on_eof() {
 
 #[path = "../src/hex/fixture.rs"]
 mod fixture;
+
+// Keep stdin open so a missing auto-finish cannot pass as an EOF cancellation.
+fn wait_for_voice_exit(child: &mut Child) {
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() >= Duration::from_secs(3) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("voice capture did not finish");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn only_voice_chat_after_playback_requests_a_follow_up_capture() {
+    use fixture::*;
+    let room = (LEVELS.0, 200, "room");
+    for (request, source) in [
+        (json!({"op":"record","autoFinish":true}), "Flow"),
+        (
+            json!({"op":"record","autoFinish":true,"afterPlayback":false}),
+            "Flow",
+        ),
+        (
+            json!({"op":"record","autoFinish":true,"afterPlayback":true}),
+            "Flow Voice follow-up",
+        ),
+    ] {
+        with_capture_source(source, &[HEALTH, CAPS, START, room, CANCEL], |dir, _| {
+            let mut child = start(dir, request);
+            assert_eq!(event(&mut child), json!({"event":"recording"}));
+            send(&mut child, json!({"op":"cancel"}));
+            assert_eq!(finish(child), json!({"event":"cancelled"}));
+        });
+    }
+}
+
+#[test]
+fn cancelling_while_the_microphone_opens_never_reports_listening() {
+    use fixture::*;
+    for startup in ["pending", "opening"] {
+        let pending = (LEVELS.0, 200, startup);
+        with_capture_source(
+            "Flow Voice follow-up",
+            &[HEALTH, CAPS, START, pending, CANCEL],
+            |dir, subscribed| {
+                let mut child = start(
+                    dir,
+                    json!({"op":"record","autoFinish":true,"afterPlayback":true}),
+                );
+                subscribed.recv_timeout(Duration::from_secs(3)).unwrap();
+                send(&mut child, json!({"op":"cancel"}));
+                wait_for_voice_exit(&mut child);
+                assert_eq!(event(&mut child), json!({"event":"cancelled"}));
+            },
+        );
+    }
+}
+
+#[test]
+fn voice_chat_counts_the_first_meter_reading_towards_a_short_reply() {
+    use fixture::*;
+    // Exactly five voiced levels followed by a pause. Losing even the first
+    // one would leave the detector waiting for more speech.
+    let speech = (LEVELS.0, 200, "question");
+    with_host(
+        &[HEALTH, CAPS, START, speech, VOICE_PAUSE, CANCEL],
+        |dir, _| {
+            let mut child = start(dir, json!({"op":"record","autoFinish":true}));
+            wait_for_voice_exit(&mut child);
+            assert_eq!(event(&mut child), json!({"event":"recording"}));
+            assert_eq!(event(&mut child), json!({"event":"transcribing"}));
+            assert_eq!(
+                finish(child),
+                json!({"event":"transcript","text":"Question"})
+            );
+        },
+    );
+}
+
+#[test]
+fn voice_chat_keeps_listening_after_repeated_noise_until_words_arrive() {
+    use fixture::*;
+    let pause = (LEVELS.0, 200, "question");
+    // One start and one levels subscription. The next sound arrives
+    // before the server answers the preceding pause.
+    let script = [
+        HEALTH,
+        CAPS,
+        START,
+        pause,
+        (VOICE_PAUSE.0, 200, "empty"),
+        (VOICE_PAUSE.0, 200, "blank"),
+        (VOICE_PAUSE.0, 200, "punctuation"),
+        VOICE_PAUSE,
+        CANCEL,
+    ];
+    with_capture_source("Flow Voice follow-up", &script, |dir, _| {
+        let mut child = start(
+            dir,
+            json!({"op":"record","autoFinish":true,"afterPlayback":true}),
+        );
+        // Keep the original input pipe open and send nothing else.
+        for _ in 0..4 {
+            assert_eq!(event(&mut child), json!({"event":"recording"}));
+            assert_eq!(event(&mut child), json!({"event":"transcribing"}));
+        }
+        wait_for_voice_exit(&mut child);
+        assert_eq!(
+            finish(child),
+            json!({"event":"transcript","text":"Question"})
+        );
+    });
+}
+
+fn stop_voice(mut child: Child, eof: bool) {
+    if eof {
+        drop(child.stdin.take());
+    } else {
+        send(&mut child, json!({"op":"cancel"}));
+    }
+    wait_for_voice_exit(&mut child);
+    assert_eq!(finish(child), json!({"event":"cancelled"}));
+}
+
+#[test]
+fn voice_chat_stop_and_eof_discard_a_pending_automatic_transcription() {
+    use fixture::*;
+    let pause = (LEVELS.0, 200, "question");
+    let pending = (VOICE_PAUSE.0, 0, "");
+    for eof in [false, true] {
+        with_host(
+            &[HEALTH, CAPS, START, pause, pending, CANCEL],
+            |dir, finishing| {
+                let mut child = start(dir, json!({"op":"record","autoFinish":true}));
+                assert_eq!(event(&mut child)["event"], "recording");
+                assert_eq!(event(&mut child)["event"], "transcribing");
+                // Only cancellation can release this reply. No new level or
+                // capture will arrive to wake a blocked helper.
+                finishing.recv_timeout(Duration::from_secs(3)).unwrap();
+                stop_voice(child, eof);
+            },
+        );
+    }
+}
+
+#[test]
+fn voice_chat_stop_during_recovery_prevents_a_second_capture() {
+    use fixture::*;
+    let pause = (LEVELS.0, 200, "question");
+    let slow = (VOICE_PAUSE.0, 200, "slow");
+    for command in ["cancel", "finish"] {
+        with_host(
+            &[HEALTH, CAPS, START, pause, slow, CANCEL],
+            |dir, checking| {
+                let mut child = start(dir, json!({"op":"record","autoFinish":true}));
+                assert_eq!(event(&mut child)["event"], "recording");
+                assert_eq!(event(&mut child)["event"], "transcribing");
+                checking.recv_timeout(Duration::from_secs(3)).unwrap();
+                send(&mut child, json!({"op":command}));
+                wait_for_voice_exit(&mut child);
+                let expected = match command {
+                    "finish" => json!({"event":"transcript","text":""}),
+                    _ => json!({"event":"cancelled"}),
+                };
+                assert_eq!(finish(child), expected);
+            },
+        );
+    }
+}
+
+#[test]
+fn voice_chat_stop_and_eof_still_reach_the_same_microphone_after_noise() {
+    use fixture::*;
+    let pause = (LEVELS.0, 200, "question");
+    let blank = (VOICE_PAUSE.0, 200, "quiet");
+    for eof in [false, true] {
+        with_host(&[HEALTH, CAPS, START, pause, blank, CANCEL], |dir, _| {
+            let mut child = start(dir, json!({"op":"record","autoFinish":true}));
+            assert_eq!(event(&mut child)["event"], "recording");
+            assert_eq!(event(&mut child)["event"], "transcribing");
+            assert_eq!(event(&mut child)["event"], "recording");
+            stop_voice(child, eof);
+        });
+    }
+}
+
+#[test]
+fn explicitly_finishing_an_empty_recording_never_reopens_the_mic() {
+    use fixture::*;
+    let blank = (FINISH.0, 200, "blank");
+    let room = (LEVELS.0, 200, "room");
+    with_capture_source(
+        "Flow Voice follow-up",
+        &[HEALTH, CAPS, START, room, blank],
+        |dir, _| {
+            let mut child = start(
+                dir,
+                json!({"op":"record","autoFinish":true,"afterPlayback":true}),
+            );
+            assert_eq!(event(&mut child)["event"], "recording");
+            send(&mut child, json!({"op":"finish"}));
+            wait_for_voice_exit(&mut child);
+            assert_eq!(event(&mut child)["event"], "transcribing");
+            assert_eq!(finish(child), json!({"event":"transcript","text":""}));
+        },
+    );
+    with_host(&[HEALTH, CAPS, START, blank], |dir, _| {
+        let mut child = start(dir, json!({"op":"record"}));
+        assert_eq!(event(&mut child)["event"], "recording");
+        send(&mut child, json!({"op":"finish"}));
+        assert_eq!(event(&mut child)["event"], "transcribing");
+        assert_eq!(
+            finish(child),
+            json!({"event":"error","text":"No words received"})
+        );
+    });
+}
+
+#[test]
+fn after_playback_requires_voice_chat_before_contacting_the_engine() {
+    let tmp = tempfile::tempdir().unwrap();
+    for request in [
+        json!({"op":"record","afterPlayback":true}),
+        json!({"op":"record","afterPlayback":true,"autoFinish":false}),
+    ] {
+        assert_eq!(
+            finish(start(tmp.path(), request)),
+            json!({"event":"error","text":"Playback follow-ups require voice chat."})
+        );
+    }
+}
 
 // The fixture runs under the engine's bundle filename. No installed app or
 // personal discovery document participates in this test.
@@ -376,4 +679,213 @@ echo '{"text":"private","steps":[1]}' > "$2""#,
     assert_eq!(malformed["event"], "error");
     assert!(!malformed.to_string().contains("private"));
     assert!(!dir.join("links").exists());
+}
+
+#[test]
+fn discovery_is_passive_and_an_unavailable_choice_never_falls_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let run = |request| finish(start(dir, request));
+    let catalog = || run(json!({"op":"providers"}));
+    let choose = |id| run(json!({"op":"providers","select":id}));
+    for id in ["codex", "kiro-cli", "opencode", "kimi", "agy"] {
+        script(dir, id, "touch \"$HOME/called\"; exit 1");
+    }
+    let local = dir.join(".local/bin");
+    fs::create_dir_all(&local).unwrap();
+    script(&local, "claude", "touch \"$HOME/called\"; exit 1");
+    let discovered = catalog();
+    let options = discovered["providers"].as_array().unwrap();
+    assert_eq!(options.len(), 6);
+    assert!(options.iter().all(|p| p["installed"] == true));
+    assert_eq!(discovered["selected"], "codex");
+    for provider in options {
+        let id = provider["id"].as_str().unwrap();
+        assert_eq!(choose(id)["selected"], id);
+        assert_eq!(catalog()["selected"], id);
+    }
+    assert_eq!(choose("/bin/sh")["event"], "error");
+    // The picker order can change. Remove the explicitly selected executable.
+    assert_eq!(choose("agy")["selected"], "agy");
+    fs::remove_file(dir.join("agy")).unwrap();
+    assert_eq!(choose("agy")["event"], "error");
+    let current = catalog();
+    assert_eq!(current["selected"], "agy");
+    assert!(
+        current["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == "agy" && p["installed"] == false)
+    );
+    let rewrite =
+        |id| run(json!({"op":"rewrite","provider":id,"text":"A sample","prompt":"Make brief"}));
+    assert_eq!(rewrite("codex")["event"], "error");
+    assert_eq!(rewrite("agy")["event"], "error");
+    fs::write(dir.join("ai-provider"), "unexpected").unwrap();
+    assert_eq!(catalog()["selected"], "");
+    assert_eq!(rewrite("codex")["event"], "error");
+    assert_eq!(choose("claude")["selected"], "claude");
+    assert!(!dir.join("called").exists());
+}
+
+#[test]
+fn meetings_request_structured_fields_and_reject_plain_rewrites() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let run = |kind: &str| {
+        finish(start(
+            dir,
+            json!({
+                "op":"rewrite","provider":"codex","meeting":kind,"prompt":"Make notes","text":"Sample meeting"
+            }),
+        ))
+    };
+    script(
+        dir,
+        "codex",
+        r#"
+while [ "$1" != --output-schema ]; do shift; done
+schema=$(cat "$2")
+case "$schema" in *title*summary*|*summary*title*) ;; *) exit 3;; esac
+while [ "$1" != --output-last-message ]; do shift; done
+printf '%s' '{"title":"Fixture","summary":"Meeting"}' > "$2"
+"#,
+    );
+    let result = run("notes");
+    assert_eq!(result["event"], "preview");
+    let notes: Value = serde_json::from_str(result["text"].as_str().unwrap()).unwrap();
+    assert_eq!(notes, json!({"title":"Fixture","summary":"Meeting"}));
+    assert_eq!(run("chapter")["event"], "error");
+    assert_eq!(run("unknown")["event"], "error");
+    script(
+        dir,
+        "codex",
+        r#"
+while [ "$1" != --output-last-message ]; do shift; done
+printf '%s' '{"text":"Wrong shape"}' > "$2"
+"#,
+    );
+    assert_eq!(run("notes")["event"], "error");
+}
+
+#[test]
+fn ask_keeps_the_live_count_current_after_a_burst_and_ignores_replays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let key = finish(start(dir, json!({"op":"list","repo":dir})))["key"].clone();
+    script(
+        dir,
+        "codex",
+        r#"
+cat >/dev/null
+while [ "$1" != --output-last-message ]; do shift; done
+i=0
+while [ "$i" -lt 90 ]; do
+    printf '{"type":"item.completed","item":{"type":"command_execution","id":"%s","status":"completed","exit_code":0}}\n' "$i"
+    i=$((i + 1))
+done
+echo '{"type":"item.completed","item":{"type":"command_execution","id":"ignored","status":"completed","exit_code":1}}'
+echo '{"type":"item.completed","item":{"type":"web_search","id":"search"}}'
+echo '{"type":"item.completed","item":{"type":"mcp_tool_call","id":"tool","status":"completed"}}'
+echo '{"type":"item.completed","item":{"type":"command_execution","status":"completed","exit_code":0}}'
+echo '{"type":"item.started","item":{"type":"command_execution","id":"next"}}'
+echo '{"type":"item.completed","item":{"type":"mcp_tool_call","id":"tool","status":"completed"}}'
+echo '{"type":"turn.completed"}'
+printf 'Answer' > "$2"
+"#,
+    );
+    let request = json!({"op":"ask","trust":true,"repo":dir,"key":key,"text":"Question","provider":"codex","progress":true});
+    let mut child = start(dir, request);
+    let mut last_live = Value::Null;
+    loop {
+        let update = event(&mut child);
+        assert_eq!(update["event"], "progress");
+        if update["stage"] == "finishing" {
+            assert_eq!(last_live["stage"], "command");
+            assert_eq!(last_live["activity"], update["activity"]);
+            assert_eq!(
+                update["activity"],
+                json!({"command":90,"read":0,"search":1,"agent":0,"tool":1,"last":"tool"})
+            );
+            break;
+        }
+        last_live = update;
+    }
+    assert_eq!(finish(child), json!({"event":"answer","text":"Answer"}));
+}
+
+#[test]
+fn ask_streams_safe_activity_before_the_answer_only_when_requested() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let key = finish(start(dir, json!({"op":"list","repo":dir})))["key"].clone();
+    script(
+        dir,
+        "codex",
+        r#"
+cat >/dev/null
+while [ "$1" != --output-last-message ]; do shift; done
+echo '{"type":"thread.started","thread_id":"01234567-0123-0123-0123-0123456789ab"}'
+echo '{"type":"turn.started"}'
+printf '{"type":"item.started","item":{"type":"command_'
+sleep .05
+echo 'execution","id":"private-id","command":"private command"}}'
+echo '{"type":"item.completed","item":{"type":"command_execution","id":"private-id","status":"completed","exit_code":0,"aggregated_output":"private output"}}'
+echo '{"type":"item.completed","item":{"type":"command_execution","id":"private-id","status":"completed","exit_code":0}}'
+echo '{"type":"item.completed","item":{"type":"command_execution","id":"failed","status":"failed","exit_code":1}}'
+echo '{"type":"item.completed","item":{"type":"command_execution","id":"another","status":"completed","exit_code":0}}'
+echo '{"type":"item.completed","item":{"type":"collab_tool_call","id":"agent","status":"completed","tool":"spawn_agent"}}'
+echo '{"type":"item.updated","item":{"type":"todo_list","items":[{"text":"private plan"}]}}'
+echo '{"type":"progress","stage":"private spoof"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"private partial"}}'
+echo '{"type":"turn.completed"}'
+printf 'Only the final answer' > "$2"
+"#,
+    );
+    let mut request = json!({"op":"ask","trust":true,"repo":dir,"key":key,"conversation":"test","text":"Question","provider":"codex","progress":true});
+    let mut child = start(dir, request.clone());
+    for stage in ["starting", "running", "command"] {
+        assert_eq!(event(&mut child), json!({"event":"progress","stage":stage}));
+    }
+    for (stage, commands, agents, last) in [
+        ("reviewing", 1, 0, "command"),
+        ("working", 1, 0, "command"),
+        ("reviewing", 2, 0, "command"),
+        ("reviewing", 2, 1, "agent"),
+        ("planning", 2, 1, "agent"),
+        ("responding", 2, 1, "agent"),
+        ("finishing", 2, 1, "agent"),
+    ] {
+        assert_eq!(
+            event(&mut child),
+            json!({"event":"progress","stage":stage,
+                "activity":{"command":commands,"read":0,"search":0,"agent":agents,"tool":0,"last":last}
+            })
+        );
+    }
+    let result = finish(child);
+    assert_eq!(
+        result,
+        json!({"event":"answer","text":"Only the final answer","thread":"01234567-0123-0123-0123-0123456789ab"})
+    );
+    request["expected"] = result["thread"].clone();
+    request["progress"] = json!(false);
+    assert_eq!(finish(start(dir, request)), result);
 }

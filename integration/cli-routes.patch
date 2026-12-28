@@ -1,0 +1,604 @@
+diff --git a/src/app_settings/labs.rs b/src/app_settings/labs.rs
+index 74ae76b..2fd4de5 100644
+--- a/src/app_settings/labs.rs
++++ b/src/app_settings/labs.rs
+@@ -489,4 +489,6 @@ pub struct LabsSettings {
+     /// Offer the optional five-sentence reading test in Labs.
+     pub voice_accuracy: bool,
++    /// Send enabled AI rewrites and meeting summaries to Flow's selected CLI.
++    pub flow_cli_routes: bool,
+     /// Labs › Translate: hold `translate_hotkey` to translate a dictation
+     /// into `translate_target` (macOS, with Translate available).
+@@ -845,4 +847,5 @@ impl Default for LabsSettings {
+             compact_sidebar: false,
+             voice_accuracy: false,
++            flow_cli_routes: false,
+             translate: false,
+             local_ocr: false,
+diff --git a/src/control/settings/registry.rs b/src/control/settings/registry.rs
+index fb0d423..f33b561 100644
+--- a/src/control/settings/registry.rs
++++ b/src/control/settings/registry.rs
+@@ -418,4 +418,9 @@ pub(super) const KEYS: &[Key] = &[
+         "Enable the reading test in Labs",
+     ),
++    key(
++        "labs.flow_cli_routes",
++        Kind::Bool,
++        "Use the selected CLI for enabled AI rewrites and OpenCode meeting summaries on this Mac",
++    ),
+     key(
+         "labs.only_my_languages",
+diff --git a/src/desktop/i18n/settings_rows.rs b/src/desktop/i18n/settings_rows.rs
+index 9a67b58..5932560 100644
+--- a/src/desktop/i18n/settings_rows.rs
++++ b/src/desktop/i18n/settings_rows.rs
+@@ -6,4 +6,6 @@
+ #[rustfmt::skip]
+ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
++    ("Default CLI for rewrites and meeting notes", ["Domyślne CLI dla zmian tekstu i notatek ze spotkań", "用默认 CLI 改写和生成会议笔记", "書き換えと会議メモに既定の CLI を使用", "Standard-CLI für Überarbeitungen und Besprechungsnotizen", "CLI predeterminada para reescrituras y notas de reuniones", "Типовий CLI для редагування й нотаток зустрічей"]),
++    ("Send enabled rewrites and meeting transcripts to your selected CLI instead of OpenCode. Local settings stay local. Turn off to use OpenCode again.", ["Wyślij tekst i transkrypcje spotkań do wybranego CLI zamiast do OpenCode, jeśli te funkcje są włączone. Funkcje lokalne pozostaną lokalne. Wyłącz, aby wrócić do OpenCode.", "将已启用的改写和会议转录发送给所选 CLI 而非 OpenCode。本地功能不受影响。关闭后恢复使用 OpenCode。", "有効な書き換えと会議の文字起こしを OpenCode の代わりに選択した CLI に送信します。ローカル設定はそのままです。オフにすると OpenCode に戻ります。", "Sende aktivierte Überarbeitungen und Besprechungstranskripte an die gewählte CLI statt an OpenCode. Lokale Funktionen bleiben lokal. Deaktiviere dies für OpenCode.", "Envía las reescrituras activadas y transcripciones de reuniones a la CLI elegida en lugar de OpenCode. Las funciones locales siguen siendo locales. Desactiva para volver a OpenCode.", "Надсилати ввімкнені запити на редагування і транскрипції зустрічей у вибраний CLI замість OpenCode. Локальні функції залишаться локальними. Вимкніть для повернення до OpenCode."]),
+     ("Voice accuracy", ["Dokładność rozpoznawania mowy", "语音识别准确率", "音声認識の精度", "Spracherkennungsgenauigkeit", "Precisión de voz", "Точність розпізнавання мовлення"]),
+     ("Read five English sentences to compare recognition after changing your microphone or model.", ["Przeczytaj pięć angielskich zdań, aby sprawdzić, jak dobrze Flow Voice rozpoznaje Twoją mowę.", "朗读五个英语句子，测量 Flow Voice 的语音识别准确率。", "英語の文を5つ読み上げて、Flow Voice の音声認識の精度を測定します。", "Lies fünf englische Sätze vor, um zu messen, wie gut Flow Voice dich versteht.", "Lee cinco frases en inglés para medir lo bien que Flow Voice reconoce tu voz.", "Прочитайте п’ять англійських речень, щоб виміряти точність розпізнавання мовлення у Flow Voice."]),
+@@ -70,4 +72,6 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+ #[rustfmt::skip]
+ pub(super) const FRENCH: &[(&str, &str)] = &[
++    ("Default CLI for rewrites and meeting notes", "CLI par défaut pour les réécritures et les notes de réunion"),
++    ("Send enabled rewrites and meeting transcripts to your selected CLI instead of OpenCode. Local settings stay local. Turn off to use OpenCode again.", "Envoyez les réécritures activées et les transcriptions de réunion à la CLI choisie au lieu d’OpenCode. Les fonctions locales restent locales. Désactivez pour revenir à OpenCode."),
+     ("Voice accuracy", "Précision vocale"),
+     ("Read five English sentences to compare recognition after changing your microphone or model.", "Lisez cinq phrases en anglais pour mesurer la précision de la reconnaissance vocale de Flow Voice."),
+@@ -134,4 +138,6 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
+ #[rustfmt::skip]
+ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
++    ("Default CLI for rewrites and meeting notes", "CLI padrão para reescritas e notas de reuniões"),
++    ("Send enabled rewrites and meeting transcripts to your selected CLI instead of OpenCode. Local settings stay local. Turn off to use OpenCode again.", "Envie reescritas ativadas e transcrições de reuniões à CLI escolhida em vez do OpenCode. Os recursos locais permanecem locais. Desative para voltar ao OpenCode."),
+     ("Voice accuracy", "Precisão de voz"),
+     ("Read five English sentences to compare recognition after changing your microphone or model.", "Leia cinco frases em inglês para medir a precisão do reconhecimento de fala do Flow Voice."),
+@@ -198,4 +204,6 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+ #[rustfmt::skip]
+ pub(super) const RUSSIAN: &[(&str, &str)] = &[
++    ("Default CLI for rewrites and meeting notes", "CLI по умолчанию для правок и заметок встреч"),
++    ("Send enabled rewrites and meeting transcripts to your selected CLI instead of OpenCode. Local settings stay local. Turn off to use OpenCode again.", "Отправлять включённые запросы на правки и расшифровки встреч в выбранный CLI вместо OpenCode. Локальные функции останутся локальными. Отключите для возврата к OpenCode."),
+     ("Voice accuracy", "Точность распознавания речи"),
+     ("Read five English sentences to compare recognition after changing your microphone or model.", "Прочитайте пять английских предложений, чтобы измерить точность распознавания вашей речи в Flow Voice."),
+@@ -262,4 +270,6 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
+ #[rustfmt::skip]
+ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
++    ("Default CLI for rewrites and meeting notes", "Alapértelmezett CLI átfogalmazáshoz és értekezletjegyzetekhez"),
++    ("Send enabled rewrites and meeting transcripts to your selected CLI instead of OpenCode. Local settings stay local. Turn off to use OpenCode again.", "A bekapcsolt átfogalmazásokat és értekezletátiratokat az OpenCode helyett a kiválasztott CLI kapja. A helyi funkciók helyiek maradnak. Kikapcsolva újra az OpenCode lesz aktív."),
+     ("Voice accuracy", "Beszédfelismerés pontossága"),
+     ("Read five English sentences to compare recognition after changing your microphone or model.", "Olvass fel öt angol mondatot, és mérd meg, milyen jól ismeri fel a Flow Voice a beszédedet."),
+@@ -326,4 +336,6 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+ #[rustfmt::skip]
+ pub(super) const TURKISH: &[(&str, &str)] = &[
++    ("Default CLI for rewrites and meeting notes", "Yeniden yazma ve toplantı notları için varsayılan CLI"),
++    ("Send enabled rewrites and meeting transcripts to your selected CLI instead of OpenCode. Local settings stay local. Turn off to use OpenCode again.", "Etkin yeniden yazmaları ve toplantı dökümlerini OpenCode yerine seçilen CLI’ya gönder. Yerel işlevler yerel kalır. OpenCode’a dönmek için kapatın."),
+     ("Voice accuracy", "Konuşma tanıma doğruluğu"),
+     ("Read five English sentences to compare recognition after changing your microphone or model.", "Flow Voice’un konuşmanızı ne kadar iyi tanıdığını ölçmek için ana sayfada beş İngilizce cümle okuyun."),
+diff --git a/src/dictation/processor.rs b/src/dictation/processor.rs
+index fd4c675..7ce5f4d 100644
+--- a/src/dictation/processor.rs
++++ b/src/dictation/processor.rs
+@@ -742,5 +742,5 @@ impl Profiles {
+             tracing::info!(
+                 profile = profile.name,
+-                "dictation post-processing skipped: the OpenCode rewrite is off for this mode"
++                "dictation post-processing skipped: rewriting is off for this mode"
+             );
+         }
+@@ -797,4 +797,5 @@ impl Profiles {
+         let (text, observation) = generate_observed(
+             &prompt,
++            Some(&corrected),
+             profile.model.as_ref(),
+             profile.deadline,
+@@ -909,4 +910,5 @@ pub(crate) fn generate_text_with(
+ fn generate_observed(
+     prompt: &str,
++    source: Option<&str>,
+     model: Option<&Model>,
+     deadline: Duration,
+@@ -915,4 +917,24 @@ fn generate_observed(
+     started: Instant,
+ ) -> (Option<String>, ProcessingObservation) {
++    // Only mode rewrites and Rewrite by voice come through here. Retain the
++    // same local fallback on cancellation or failure. Never try another CLI.
++    if crate::flow_cli_routes::enabled() {
++        let selected = crate::flow_cli_routes::selected();
++        let requested = selected.as_ref().ok().map(|cli| Model {
++            provider: cli.id().into(),
++            id: "default".into(),
++            variant: None,
++        });
++        let result = selected.and_then(|cli| {
++            let (text, instructions) = crate::flow_cli_routes::rewrite_parts(prompt, source)?;
++            crate::flow_cli_routes::request(cli, text, instructions, None, deadline, cancelled)
++        });
++        return observed(
++            result.map(|text| Generated { text, model: requested.clone() }).map_err(Into::into),
++            requested.as_ref(),
++            profile_name,
++            started.elapsed(),
++        );
++    }
+     observed(
+         generate_cancellable(prompt, model, deadline, cancelled),
+diff --git a/src/dictation/processor/voice_prompt.rs b/src/dictation/processor/voice_prompt.rs
+index a366880..73608b1 100644
+--- a/src/dictation/processor/voice_prompt.rs
++++ b/src/dictation/processor/voice_prompt.rs
+@@ -50,4 +50,9 @@ pub(super) fn voice_prompt_processed(
+     let (text, observation) = generate_observed(
+         &request,
++        match instruction {
++            Instruction::Rewrite { text, .. } | Instruction::RewriteText { text } => Some(text),
++            Instruction::Write { .. } => None,
++            Instruction::Nothing => unreachable!(),
++        },
+         profile.model.as_ref(),
+         profile.deadline,
+diff --git a/src/labs/card.rs b/src/labs/card.rs
+index 880c17d..6a20e62 100644
+--- a/src/labs/card.rs
++++ b/src/labs/card.rs
+@@ -136,4 +136,5 @@ impl Feature {
+             Self::CompactSidebar => "Compact sidebar",
+             Self::VoiceAccuracy => "Voice accuracy",
++            Self::FlowCliRoutes => "Default CLI for rewrites and meeting notes",
+             Self::ToggleStopImmediately => "Stop immediately in Toggle mode",
+             Self::MeetingExcludeDictation => "Leave dictation out of meetings",
+@@ -527,4 +528,7 @@ impl Feature {
+                 "Show Ask and Computer Use as icons below Search and move Labs and What's new beside the version."
+             }
++            Self::FlowCliRoutes => {
++                "Send enabled rewrites and meeting transcripts to your selected CLI instead of OpenCode. Local settings stay local. Turn off to use OpenCode again."
++            }
+             Self::VoiceAccuracy => {
+                 "Read five English sentences to compare recognition after changing your microphone or model."
+diff --git a/src/labs/description.rs b/src/labs/description.rs
+index e57ed6f..3ac9a21 100644
+--- a/src/labs/description.rs
++++ b/src/labs/description.rs
+@@ -382,5 +382,5 @@ impl Feature {
+                 "With Language on Auto, choose the languages you speak under General › Language, and dictations come out only in those. Whisper, Qwen3-ASR and Cohere Transcribe 2 guess among your languages alone and say which one they heard; a clip too short or unclear to tell keeps the language the model last heard. Parakeet v3, Nemotron 3.5, Granite and the other models that don't say which language they heard block alphabets none of your languages use instead, such as Cyrillic or Chinese characters when you speak English and Spanish; Latin letters, digits and punctuation are never blocked. The list is shared by every model, and each uses the languages it knows. Only dictation is limited: meetings, Annotate and transcribed files keep plain Auto. Also hex model use <model> --language en,es. Off, or with none of your languages on the model, Auto guesses among every language the model knows, as before"
+             }
+-            Self::CompactSidebar | Self::VoiceAccuracy => self.summary(),
++            Self::CompactSidebar | Self::VoiceAccuracy | Self::FlowCliRoutes => self.summary(),
+             Self::NewSettingsWindow => {
+                 "Draw every settings view in flat groups with headings on the rows' text edge, roomier rows and optional row icons, and shortcut keys without a tray until you point at them. General is regrouped to follow a dictation: Shortcut, Microphone, Transcription, Spelling, While dictating, History, App, then Agents. Rows get plainer names and subtitles, the update channel becomes a Get Dev builds switch, and an optional shortcut's recorder has a ⌫ key that turns it off. The sidebar gets a Search field whose results replace its items until it's cleared (Command-F or Ctrl+F focuses it, Command-K or Ctrl+K still opens the search pop-up), taller items with a glyph on a shaded tile, Labs last, and a quieter footer with a compact Restart to update button"
+diff --git a/src/labs/feature.rs b/src/labs/feature.rs
+index d127036..3a55c3c 100644
+--- a/src/labs/feature.rs
++++ b/src/labs/feature.rs
+@@ -130,5 +130,5 @@ macro_rules! define_features {
+             pub const fn lock(self) -> Option<crate::policy::Lock> {
+                 match self {
+-                    Self::VoicePrompt => Some(crate::policy::Lock::OpenCodeProcessing),
++                    Self::VoicePrompt | Self::FlowCliRoutes => Some(crate::policy::Lock::OpenCodeProcessing),
+                     _ if matches!(self.group(), Group::Meetings) => {
+                         Some(crate::policy::Lock::Meetings)
+@@ -316,4 +316,5 @@ define_features! {
+     CompactSidebar => labs(compact_sidebar), "compact-sidebar", Dictation, Everyone, EVERY, 20261228;
+     VoiceAccuracy => labs(voice_accuracy), "voice-accuracy", Dictation, Everyone, MACOS, 20261228;
++    FlowCliRoutes => labs(flow_cli_routes), "flow-cli-routes", Output, Everyone, MACOS, 20261228;
+     ToggleStopImmediately => labs(toggle_stop_immediately), "toggle-stop-immediately", Dictation, Everyone, MACOS, 20261214;
+     MeetingExcludeDictation => labs(meeting_exclude_dictation), "meeting-exclude-dictation", Meetings, Everyone, MACOS_WINDOWS, 20261214;
+diff --git a/src/labs/web.rs b/src/labs/web.rs
+index 0ac9cc8..0545397 100644
+--- a/src/labs/web.rs
++++ b/src/labs/web.rs
+@@ -17,4 +17,5 @@ impl Feature {
+                 Self::CompactSidebar
+                     | Self::VoiceAccuracy
++                    | Self::FlowCliRoutes
+                     | Self::Screenshots
+                     | Self::ScreenRecording
+diff --git a/src/main.rs b/src/main.rs
+index 242168d..a243a8c 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -80,4 +80,5 @@ mod parakeet;
+ mod flow_pin;
+ mod flow_metrics;
++mod flow_cli_routes;
+ mod paste;
+ #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
+diff --git a/src/meeting/generator.rs b/src/meeting/generator.rs
+index 3f9634c..715fe75 100644
+--- a/src/meeting/generator.rs
++++ b/src/meeting/generator.rs
+@@ -33,4 +33,5 @@ pub struct GeneratedNotes {
+ #[serde(tag = "writer", rename_all = "snake_case")]
+ pub enum NotesWriter {
++    Cli { name: String },
+     AppleIntelligence,
+     #[serde(rename = "opencode")]
+@@ -81,4 +82,5 @@ impl std::fmt::Display for GenerationError {
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ enum Writer {
++    Cli(crate::provider::Cli),
+     #[cfg(target_os = "macos")]
+     AppleIntelligence,
+@@ -92,9 +94,15 @@ enum Writer {
+ /// loopback, so call this off the UI thread.
+ fn writer() -> Result<Writer, String> {
+-    decide(
+-        crate::app_settings::meeting_summaries(),
+-        on_this_mac,
+-        crate::desktop::opencode_service::running,
+-    )
++    let summaries = crate::app_settings::meeting_summaries();
++    if use_cli(summaries, crate::flow_cli_routes::enabled()) {
++        return crate::flow_cli_routes::selected()
++            .map(Writer::Cli)
++            .map_err(|_| "Check the selected CLI in Flow settings".to_owned());
++    }
++    decide(summaries, on_this_mac, crate::desktop::opencode_service::running)
++}
++
++fn use_cli(summaries: MeetingSummaries, enabled: bool) -> bool {
++    enabled && summaries == MeetingSummaries::OpenCode
+ }
+ 
+@@ -154,4 +162,5 @@ pub(crate) fn context_tokens() -> usize {
+         Ok(Writer::AppleIntelligence) => crate::apple_intelligence::context_tokens(),
+         Ok(Writer::OpenCode) => OPENCODE_CONTEXT_TOKENS,
++        Ok(Writer::Cli(_)) => 4_096,
+         Err(_) => 0,
+     }
+@@ -173,4 +182,13 @@ pub(crate) fn generate_notes(
+             })
+         }
++        Writer::Cli(cli) => {
++            let notes = cli_json::<GeneratedNotes>(
++                cli, instructions, prompt, "notes", timeout,
++            )?;
++            Ok(GeneratedNotes {
++                written_by: Some(NotesWriter::Cli { name: cli.label().into() }),
++                ..notes
++            })
++        }
+         Writer::OpenCode => {
+             let (notes, model) = opencode_reporting::<GeneratedNotes>(
+@@ -201,4 +219,7 @@ pub(crate) fn generate_title(
+             crate::apple_intelligence::generate_title(instructions, prompt, timeout)
+         }
++        Writer::Cli(cli) => cli_json::<GeneratedNotes>(
++            cli, instructions, prompt, "title", timeout,
++        ).map(|notes| notes.title),
+         Writer::OpenCode => {
+             opencode::<GeneratedNotes>(instructions, prompt, r#"{"title": "..."}"#, timeout)
+@@ -219,4 +240,7 @@ pub(crate) fn generate_chapter(
+             crate::apple_intelligence::generate_chapter(instructions, prompt, timeout)
+         }
++        Writer::Cli(cli) => cli_json(
++            cli, instructions, prompt, "chapter", timeout,
++        ),
+         Writer::OpenCode => opencode(
+             instructions,
+@@ -239,4 +263,7 @@ pub(crate) fn generate_chapter_lines(
+             crate::apple_intelligence::generate_chapter_lines(instructions, prompt, timeout)
+         }
++        Writer::Cli(cli) => cli_json::<GeneratedChapterLines>(
++            cli, instructions, prompt, "lines", timeout,
++        ).map(|generated| generated.lines),
+         Writer::OpenCode => opencode::<GeneratedChapterLines>(
+             instructions,
+@@ -249,4 +276,19 @@ pub(crate) fn generate_chapter_lines(
+ }
+ 
++fn cli_json<T: DeserializeOwned>(
++    cli: crate::provider::Cli,
++    instructions: &str,
++    transcript: &str,
++    kind: &str,
++    timeout: Duration,
++) -> Result<T, GenerationError> {
++    // Ask for the meeting fields directly, without a nested text envelope.
++    let result = crate::flow_cli_routes::request(
++        cli, transcript, instructions, Some(kind), timeout, &AtomicBool::new(false),
++    ).map_err(|error| GenerationError::Failed(error.to_string()))?;
++    parse_json(&result)
++        .map_err(|_| GenerationError::Failed(format!("{} returned invalid meeting notes", cli.label())))
++}
++
+ /// One OpenCode generation answered as JSON of `shape`.
+ fn opencode<T: DeserializeOwned>(
+@@ -341,4 +383,15 @@ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn flow_cli_routes_require_both_meeting_and_lab_consent() {
++        for choice in [MeetingSummaries::Mac, MeetingSummaries::Off, MeetingSummaries::OpenCode] {
++            assert!(!use_cli(choice, false));
++            assert_eq!(use_cli(choice, true), choice == MeetingSummaries::OpenCode);
++        }
++        let writer = NotesWriter::Cli { name: "Claude Code".into() };
++        let saved = serde_json::to_string(&writer).unwrap();
++        assert_eq!(serde_json::from_str::<NotesWriter>(&saved).unwrap(), writer);
++    }
++
+     #[test]
+     fn answers_are_read_through_fences_and_prose() {
+diff --git a/src/meeting/notes.rs b/src/meeting/notes.rs
+index 014dbf4..db615db 100644
+--- a/src/meeting/notes.rs
++++ b/src/meeting/notes.rs
+@@ -511,4 +511,7 @@ fn notes_footer_for(writer: Option<&NotesWriter>, details: &str, without_a_write
+             format!("Written on this Mac by Apple Intelligence; {details}")
+         }
++        Some(NotesWriter::Cli { name }) => {
++            format!("Written by {name}. {details}")
++        }
+         Some(NotesWriter::OpenCode { model: Some(model) }) => {
+             format!("Written by {model} through OpenCode; {details}")
+diff --git a/src/rune_ui.rs b/src/rune_ui.rs
+index 42d1a0e..f58f83e 100644
+--- a/src/rune_ui.rs
++++ b/src/rune_ui.rs
+@@ -1413,4 +1413,5 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
+     changed |= ui.models.poll(
+         ui.live()
++            && !ui.settings.labs.flow_cli_routes
+             && (ui.pane == Pane::Modes || platform_settings::summary_model_shown(ui))
+             && on_screen,
+diff --git a/src/rune_ui/find_popover/catalog.rs b/src/rune_ui/find_popover/catalog.rs
+index fdccb36..85006de 100644
+--- a/src/rune_ui/find_popover/catalog.rs
++++ b/src/rune_ui/find_popover/catalog.rs
+@@ -489,7 +489,15 @@ fn modes(ui: &Ui, c: &mut Catalog) {
+         "processing-enabled",
+         Some(tr("Processing")),
+-        tr_both("Rewrite with OpenCode"),
++        tr_both(if ui.settings.labs.flow_cli_routes {
++            "Rewrite with default CLI"
++        } else {
++            "Rewrite with OpenCode"
++        }),
+     )
+-    .about(tr("Sends the transcript to your OpenCode model"))
++    .about(if ui.settings.labs.flow_cli_routes {
++        "Uses the model selected in General → AI provider."
++    } else {
++        tr("Sends the transcript to your OpenCode model")
++    })
+     .keywords("modes processing rewrite opencode post processing");
+ }
+@@ -636,4 +644,5 @@ fn meetings(ui: &Ui, c: &mut Catalog) {
+     if on
+         && ui.settings.meetings.summaries == MeetingSummaries::OpenCode
++        && !ui.settings.labs.flow_cli_routes
+         && !platform_settings::opencode_managed()
+     {
+diff --git a/src/rune_ui/labs.rs b/src/rune_ui/labs.rs
+index 84623da..9246962 100644
+--- a/src/rune_ui/labs.rs
++++ b/src/rune_ui/labs.rs
+@@ -652,5 +652,12 @@ fn rows(ui: &Ui) -> Vec<Row> {
+                 tr("Record the screen under the pointer").into()
+             } else {
+-                tr(feature.summary()).into()
++                let description = tr(feature.summary());
++                if settings.labs.flow_cli_routes
++                    && matches!(feature, Feature::ModesEditor | Feature::SkipShortRewrites)
++                {
++                    description.replace("OpenCode", crate::flow_cli_routes::label()).into()
++                } else {
++                    description.into()
++                }
+             },
+             note: None,
+@@ -782,4 +789,5 @@ fn rows(ui: &Ui) -> Vec<Row> {
+     if caps.os == super::platform::Os::Macos {
+         rows.push(row(Feature::VoiceAccuracy, Some(&WAVE)));
++        rows.push(row(Feature::FlowCliRoutes, Some(&SPARKLES)));
+     }
+     // Dev builds list every shortcut the current settings and desktop have in
+@@ -999,6 +1007,9 @@ fn rows(ui: &Ui) -> Vec<Row> {
+         rows.push(Row {
+             note: Some(
+-                tr("That text goes to the mode's OpenCode model, which may be a cloud provider. Password fields are never read.")
+-                    .to_owned(),
++                if settings.labs.flow_cli_routes {
++                    "Nearby text goes to the selected CLI and may reach a cloud provider. Password fields are never read.".to_owned()
++                } else {
++                    tr("That text goes to the mode's OpenCode model, which may be a cloud provider. Password fields are never read.").to_owned()
++                },
+             ),
+             ..row(Feature::CursorContext, Some(&BOOK))
+diff --git a/src/rune_ui/labs/keys.rs b/src/rune_ui/labs/keys.rs
+index 3c9abdc..6f7a6e6 100644
+--- a/src/rune_ui/labs/keys.rs
++++ b/src/rune_ui/labs/keys.rs
+@@ -139,4 +139,5 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
+         Feature::CompactSidebar => "lab-compact-sidebar",
+         Feature::VoiceAccuracy => "lab-voice-accuracy",
++        Feature::FlowCliRoutes => "lab-flow-cli-routes",
+         Feature::ToggleStopImmediately => "lab-toggle-stop-immediately",
+         Feature::MeetingExcludeDictation => "lab-meeting-exclude-dictation",
+diff --git a/src/rune_ui/modes.rs b/src/rune_ui/modes.rs
+index 243d16e..e122165 100644
+--- a/src/rune_ui/modes.rs
++++ b/src/rune_ui/modes.rs
+@@ -1269,5 +1269,17 @@ fn processing(
+     }
+     let enabled = current.post_processing.enabled;
+-    let can_toggle = enabled || ui.models.available();
++    let use_cli = ui.settings.labs.flow_cli_routes;
++    let can_toggle = enabled || if use_cli {
++        crate::flow_cli_routes::selected().is_ok()
++    } else {
++        ui.models.available()
++    };
++    let cli_title;
++    let title = if use_cli {
++        cli_title = format!("Rewrite with {}", crate::flow_cli_routes::label());
++        &cli_title
++    } else {
++        tr("Rewrite with OpenCode")
++    };
+     let toggle = switch(enabled)
+         .disabled(!can_toggle)
+@@ -1281,6 +1293,12 @@ fn processing(
+         .build(p.k)
+         .key("processing-toggle")
+-        .label(tr("Rewrite with OpenCode"));
+-    let reason = if can_toggle {
++        .label(title);
++    let reason = if use_cli {
++        Some(if crate::flow_cli_routes::selected().is_ok() {
++            "Uses the model selected in General → AI provider."
++        } else {
++            "Rewriting unavailable. Check AI provider in General."
++        })
++    } else if can_toggle {
+         Some(tr("Sends the transcript to your OpenCode model"))
+     } else {
+@@ -1290,5 +1308,5 @@ fn processing(
+         p,
+         "processing-enabled",
+-        tr("Rewrite with OpenCode"),
++        title,
+         reason,
+         toggle,
+@@ -1299,5 +1317,7 @@ fn processing(
+     rows.extend(prompt_rewrite::row(ui, p));
+     if enabled {
+-        rows.extend(models::rows(ui, p, Target::Mode(selection), layer));
++        if !use_cli {
++            rows.extend(models::rows(ui, p, Target::Mode(selection), layer));
++        }
+         rows.extend(short_rewrite::row(ui, p));
+         rows.push(setting_row(
+@@ -1328,5 +1348,9 @@ fn processing(
+                 .child(
+                     TextArea::new(&ui.modes.editor.prompt)
+-                        .placeholder(tr("Describe how OpenCode should rewrite your dictation…"))
++                        .placeholder(if use_cli {
++                            "Describe how to rewrite your dictation…"
++                        } else {
++                            tr("Describe how OpenCode should rewrite your dictation…")
++                        })
+                         .rows(4)
+                         .width(None)
+@@ -1338,5 +1362,5 @@ fn processing(
+         );
+     }
+-    if let Some(notice) = models::unavailable(ui, p, OpenCodeFeature::Transformation) {
++    if !use_cli && let Some(notice) = models::unavailable(ui, p, OpenCodeFeature::Transformation) {
+         rows.push(notice);
+     }
+diff --git a/src/rune_ui/notes_writer.rs b/src/rune_ui/notes_writer.rs
+index 8b1ee29..c347e3e 100644
+--- a/src/rune_ui/notes_writer.rs
++++ b/src/rune_ui/notes_writer.rs
+@@ -29,4 +29,7 @@ impl NotesWriter {
+         match self {
+             Self::AppleIntelligence => tr("Writing a title and summary with Apple Intelligence…"),
++            Self::OpenCode if crate::flow_cli_routes::enabled() => {
++                "Writing a title and summary with your selected CLI…"
++            }
+             Self::OpenCode => tr("Writing a title and summary with OpenCode…"),
+         }
+diff --git a/src/rune_ui/output.rs b/src/rune_ui/output.rs
+index ee331ef..675547c 100644
+--- a/src/rune_ui/output.rs
++++ b/src/rune_ui/output.rs
+@@ -181,7 +181,12 @@ fn steps(ui: &Ui) -> Vec<Step> {
+     }
+     if mode.post_processing.enabled {
++        let (title, detail) = if ui.settings.labs.flow_cli_routes {
++            (format!("Rewrite with {}", crate::flow_cli_routes::label()), Some("Default model".into()))
++        } else {
++            (tr("Rewrite with OpenCode").into(), mode.post_processing.model.clone())
++        };
+         steps.push(Step {
+-            title: tr("Rewrite with OpenCode").into(),
+-            detail: mode.post_processing.model.clone(),
++            title,
++            detail,
+             runner: Runner::Rewrite,
+         });
+diff --git a/src/rune_ui/platform_settings.rs b/src/rune_ui/platform_settings.rs
+index 8fd58fd..e5ee67e 100644
+--- a/src/rune_ui/platform_settings.rs
++++ b/src/rune_ui/platform_settings.rs
+@@ -342,4 +342,13 @@ fn summaries_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+     if ui.platform.caps.os == Os::Macos {
+         let notes = ui.platform.notes;
++        let cli = ui.settings.labs.flow_cli_routes;
++        let unavailable = cli && crate::flow_cli_routes::selected().is_err();
++        let detail = if unavailable {
++            "Unavailable. Check AI provider in General."
++        } else if cli {
++            "Uses the model selected in General → AI provider."
++        } else {
++            tr("Sends the transcript to your OpenCode model")
++        };
+         let (description, color) = match chosen {
+             MeetingSummaries::Off => (tr("No titles or summaries"), p.muted()),
+@@ -347,5 +356,5 @@ fn summaries_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+             MeetingSummaries::Mac => (notes_description(notes), p.warning()),
+             MeetingSummaries::OpenCode => {
+-                (tr("Sends the transcript to your OpenCode model"), p.muted())
++                (detail, if unavailable { p.warning() } else { p.muted() })
+             }
+         };
+@@ -353,4 +362,5 @@ fn summaries_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+             MeetingSummaries::Off => tr("Off"),
+             MeetingSummaries::Mac => tr("On this Mac"),
++            MeetingSummaries::OpenCode if cli => crate::flow_cli_routes::label(),
+             MeetingSummaries::OpenCode => "OpenCode",
+         };
+@@ -368,10 +378,6 @@ fn summaries_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
+             SummariesOption {
+                 choice: MeetingSummaries::OpenCode,
+-                detail: Some(if managed {
+-                    super::managed_note()
+-                } else {
+-                    tr("Sends the transcript to your OpenCode model")
+-                }),
+-                disabled: managed,
++                detail: Some(if managed { super::managed_note() } else { detail }),
++                disabled: managed || unavailable,
+             },
+         ];
+@@ -878,4 +884,5 @@ pub(super) fn summary_model_shown(ui: &Ui) -> bool {
+         && ui.settings.meetings.enabled
+         && ui.settings.meetings.summaries == MeetingSummaries::OpenCode
++        && !ui.settings.labs.flow_cli_routes
+         && !opencode_managed()
+ }
+diff --git a/src/rune_ui/accessibility_tests.rs b/src/rune_ui/accessibility_tests.rs
+index e8a0dc7..60a64a1 100644
+--- a/src/rune_ui/accessibility_tests.rs
++++ b/src/rune_ui/accessibility_tests.rs
+@@ -269,4 +269,28 @@ fn flow_accuracy_is_an_optional_lab() {
+ }
+ 
++#[test]
++fn flow_cli_routes_lab_keeps_local_settings_and_other_labs_unchanged() {
++    let mut rt = runtime("mac-labs");
++    let feature = crate::labs::Feature::FlowCliRoutes;
++    let summaries = rt.state.settings.meetings.summaries;
++    let rewrite = rt.state.settings.dictation_processing.default_mode.post_processing.enabled;
++    let voice_prompt = rt.state.settings.labs.voice_prompt;
++    rt.state.lab_store.group = Some(feature.group());
++    rt.invalidate();
++    settle(&mut rt);
++    let key = "lab-flow-cli-routes";
++    assert_eq!(name(&node(&rt, key)), feature.title());
++    assert!(!feature.on(&rt.state.settings));
++    for on in [true, false] {
++        assert!(rt.accessibility_action(key, Action::Click, None));
++        settle(&mut rt);
++        assert_eq!(feature.on(&rt.state.settings), on);
++        assert_eq!(states(&node(&rt, key)).contains(&"checked"), on);
++        assert_eq!(rt.state.settings.meetings.summaries, summaries);
++        assert_eq!(rt.state.settings.dictation_processing.default_mode.post_processing.enabled, rewrite);
++        assert_eq!(rt.state.settings.labs.voice_prompt, voice_prompt);
++    }
++}
++
+ #[test]
+ fn return_to_app_lab_switches_on_and_off() {

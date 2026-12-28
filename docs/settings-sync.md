@@ -10,11 +10,11 @@ Flow app and its account data are independent.
 
 ## Setup and everyday use
 
-1. Open **General → Settings sync with Google** on the source Mac. If necessary,
+1. Open the account control beside the bell in the top right of any pane. If necessary,
    choose a Google Desktop OAuth client file. Enable the Drive API for the
    project. Keep client configuration out of the public repo and build exports.
 2. Choose **Sign in with Google** and finish authorization in the system browser.
-   This authorizes automatic transfer of eligible settings and prompt contents
+   This authorizes automatic transfer of Home figures, eligible settings and prompt contents
    to the selected account. Wait until a successful sync appears.
 3. Launch a configured Flow Voice build on another Mac and use the same Google
    account and project. Matching cloud values take precedence on first connection.
@@ -41,17 +41,18 @@ it in the sheet first. The checklist does not block dictation or enable a Lab.
   Local OCR, plus supported local Labs enabled on another installation.
   **Show in Labs** opens the exact card. Screen Recording is a separate
   permission for OCR and optional screenshots.
-- **Optional tools** checks Codex CLI sign-in, a saved Git project, the
+- **Optional tools** checks the selected CLI installation, Codex sign-in when selected, a saved Git project, the
   bundled controller, Accessibility, Meetings and calendar connection.
   The Git folder check does not authorize a project. Confirm trust in Ask.
   Review planner, target and sharing choices in Computer Use. Offline
-  commands can run without Codex. Meetings opens the existing opt-in screen
+  commands can run without any CLI. Meetings opens the existing opt-in screen
   or meeting pane.
 
 Opening a Flow pane dismisses the sheet. Return through **General → Settings
 sync with Google** to check progress. These checks do not add any new fields
-to the Drive schema. Project paths, access decisions and account credentials
-stay on this Mac.
+to the Drive schema. Project paths, access decisions, the AI provider choice,
+the automatic CLI routing and Grill me Labs, and account credentials stay
+on this Mac. Drive sync excludes Ask conversations and interview decisions.
 
 ## What travels
 
@@ -68,6 +69,62 @@ Labs are reported for device review. New upstream features require an explicit
 schema review before automatic transfer. Cloud data never supplies a file path
 or code to run. If a mode has local-only dependencies, check them after restoring.
 
+## Home measurements
+
+Each device contributes a running word count, dictation count and recorded
+duration, the corresponding figures for its latest local calendar day, and
+the latest saved Voice accuracy percentage and measurement time if available.
+The optional field in the v2 record contains a random source ID and numbers.
+No audio, transcript, application name or test response accompanies them.
+The Voice accuracy switch and shortcut tip dismissal are local choices.
+
+Home sums distinct sources once. A repeat sync, restart or duplicate device
+record with the same source cannot add the same contribution twice. Today's
+figures use matching local calendar dates. The score with the latest timestamp
+wins. Each Mac estimates saved time using its current typing speed. Counts
+and scores are available offline and update after a successful exchange.
+The recent dictations list and its daily counts come from local History only.
+
+On first use, Flow takes the fuller count for each available day in History
+and the enabled Dictation stats ledger, excluding known cancellations.
+Missing days cannot be reconstructed. The new counters have no age
+limit. They survive History clearing, deletion and automatic expiration.
+History off pauses new counts. Turning off the accuracy Lab hides its score.
+Sign-out hides account figures and retains the account's private cache.
+Usage recorded while signed out joins the next account to sync. Other linked
+accounts' contributions remain separate. Remote recovery requires access to
+the same Google account and Drive application data.
+
+## Previous Flow totals
+
+A one-time migration can add older counters without importing History.
+Confirm that the old profile represents separate use. The original counters
+contain no event IDs, so an overlap with previously recorded speech cannot
+be removed from those numbers automatically.
+
+Complete Google Sync and quit Flow Voice first. From the checkout, compile
+the maintenance command and supply the original word count and speech
+duration in milliseconds. Never pass profile contents or rounded hours.
+
+```sh
+(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -r "$work"' EXIT
+  swiftc -swift-version 5 -parse-as-library desktop/Settings{Store,Drive,Sync}.swift \
+    desktop/FlowMetrics.swift desktop/tools/ImportTotals.swift -o "$work/import-totals"
+  "$work/import-totals" "$WORDS" "$SPEECH_MILLISECONDS"
+)
+```
+
+Reopen Flow Voice and click the account icon to check **Settings sync** for the synced
+import count. Each v2 replica may carry the same optional `oldFlowV1`
+field containing only words and milliseconds. Home adds it once per
+linked account, outside the per-device totals. Repeating an identical
+import has no effect. A different snapshot is refused. These numbers
+have no expiry and do not affect today, dictation counts or reading scores.
+A fresh Mac restores the snapshot through the same Google account.
+
 ## Storage and recovery
 
 The [desktop authorization flow](https://developers.google.com/identity/protocols/oauth2/native-app)
@@ -76,6 +133,14 @@ uses a random loopback port, request state and PKCE. Only the
 is requested. Each Mac keeps its own refresh token in the login Keychain.
 Flow Voice verifies the account before resuming. Keep personal builds containing
 a desktop client private. No account token is stored in the app bundle.
+
+The same verified Drive account response supplies the optional display name
+and photo link. Flow requests the thumbnail separately without the Drive
+token or cookies. It accepts JPEG, PNG and WebP images up to 256 KiB from
+Google image hosts. The header and account sheet share a cropped copy
+stored in `google-avatar.json` on this Mac. Sign-out removes that file.
+The photo stays out of the settings record. If the photo is missing or
+unavailable, sync continues and the account control remains accessible.
 
 Each installation writes one version 2 record in the application's Drive space.
 Versions are compared for each setting, mode or prompt without relying on clock
@@ -96,6 +161,20 @@ the chosen binding. Signing into a different account can upload this Mac's
 current settings, so check the account before proceeding.
 
 ## Test evidence and open checks
+
+- The linked main app showed the same imported count on two consecutive
+  successful Google Sync receipts. A relaunch kept the combined Home
+  total. In the simulated three-profile test, two copies of the same
+  snapshot contributed once after fresh restore. Tests cover both startup
+  orders when retained History overlaps the recovering device’s counters.
+
+- Two signed profiles with simulated Drive restored Home totals and a
+  score, added offline usage once, repeated the exchange across relaunches
+  and updated just the score without editing preferences. Unit tests covered
+  a missing local metrics file, distinct accounts and duplicate sources.
+  The installed signed app imported the available counts on upgrade, then
+  reported a completed sync in the linked Google sheet. Recovery through
+  live Drive on a second physical Mac remains unverified.
 
 - `desktop/tests/MacSetupTest.swift` covers sign-in visibility, permission
   and model states, local opt-outs, unavailable Labs and optional tools.
@@ -123,10 +202,10 @@ current settings, so check the account before proceeding.
 - `desktop/test.sh` exercises an actual loopback callback with a simulated browser,
   token refresh, incorrect scopes, typed fields, malformed responses,
   concurrent updates, edit versus delete, and restart-safe merge behavior.
-- `desktop/tests/live-sync.sh` runs two isolated instances of the signed engine.
+- `desktop/tests/live-sync.sh` runs three isolated instances of the signed engine.
   It exercises the production sync coordinator, real settings reads and writes,
   mode and prompt transfer, retention opt-outs, restart, offline retry, reverse
-  changes and conflict resolution. Google responses are simulated.
+  changes, conflict resolution and fresh restore of an old Flow snapshot. Google responses are simulated.
 - The signed private installation completed Google sign-in, uploaded its
   record and reconnected after an upgrade with macOS Keychain approval. A
   second profile on the same Mac reused the linked installation identity

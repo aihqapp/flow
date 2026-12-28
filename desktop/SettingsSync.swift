@@ -20,13 +20,66 @@ struct PreferenceChange: Codable, Equatable {
 typealias Preferences = [String: Preference]
 typealias Revisions = [String: PreferenceChange]
 
+// Only aggregate measurements cross the account boundary. A source is stable
+// across checkpoint recovery so the same installation is never summed twice.
+struct UsageTotals: Codable, Equatable {
+  var words: UInt64 = 0
+  var dictations: UInt64 = 0
+  var audioMs: UInt64 = 0
+}
+
+// One immutable snapshot per linked account. Every replica can carry the
+// same snapshot for recovery, independently of its own usage source.
+struct OldFlowTotals: Codable, Equatable {
+  let words: UInt64
+  let audioMs: UInt64
+
+  func validate() throws {
+    guard (1...1_000_000_000_000).contains(words),
+      (1...100_000_000_000_000).contains(audioMs)
+    else { throw TransferError.invalid }
+  }
+}
+
+struct AccuracyResult: Codable, Equatable {
+  let percent: Int
+  let measuredAt: UInt64  // milliseconds since the Unix epoch
+}
+
+struct UsageReplica: Codable, Equatable {
+  var source = UUID().uuidString
+  var total = UsageTotals()
+  var day: Int64 = 0  // local calendar day since the Unix epoch
+  var today = UsageTotals()
+  var accuracy: AccuracyResult? = nil
+
+  func validate() throws {
+    // Leave room to sum all 64 Drive records and convert words to typing time.
+    guard UUID(uuidString: source)?.uuidString == source,
+      total.words <= 1_000_000_000_000, total.dictations <= 1_000_000_000_000,
+      total.audioMs <= 100_000_000_000_000, (0...2_932_896).contains(day),
+      today.words <= total.words, today.dictations <= total.dictations,
+      today.audioMs <= total.audioMs
+    else { throw TransferError.invalid }
+    if let accuracy {
+      guard (0...100).contains(accuracy.percent),
+        (1...253_402_300_799_999).contains(accuracy.measuredAt)
+      else { throw TransferError.invalid }
+    }
+  }
+}
+
 struct SyncReplica: Codable, Equatable {
   var format = 2
   let device: String
   var edits: Revisions = [:]
   var deviceLabs: [String]? = nil
+  var usage: UsageReplica? = nil
+  var oldFlowV1: OldFlowTotals? = nil
 
   func validate() throws {
+    try oldFlowV1?.validate()
+    try usage?.validate()
     guard format == 2, UUID(uuidString: device) != nil, edits.count <= 4096 else {
       throw TransferError.invalid
     }
@@ -345,6 +398,9 @@ struct PortableProfile {
     else { throw TransferError.settings }
     for field in fields {
       guard let key = field["key"] as? String, let raw = field["value"] else { continue }
+      // Device-only choices stay out of both settings and the other Macs' Lab reminders.
+      if ["labs.compact_sidebar", "labs.voice_accuracy", "labs.flow_cli_routes",
+          "labs.continuous_dictation", "labs.grill_me", "labs.hands_free_conversation"].contains(key) { continue }
       guard field["available"] as? Bool == true && field["writable"] as? Bool == true else {
         continue
       }

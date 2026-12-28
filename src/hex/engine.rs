@@ -8,8 +8,7 @@ use std::{
     process::Command,
 };
 
-#[path = "profile.rs"]
-mod profile;
+use crate::flow_profile as profile;
 
 #[derive(Clone)]
 pub(super) struct Engine {

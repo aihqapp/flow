@@ -8,6 +8,9 @@ struct WorkspaceView: View {
         VStack(spacing: 0) {
             header
             Rectangle().fill(Color.hairline).frame(height: 1)
+            if model.mode == .ask && model.grillLab && model.project != nil && !model.historyUnavailable {
+                GrillToolbar(model: model)
+            }
             if model.mode == .computer && model.computerMode == .tasks {
                 ContinuousBar(listener: listener, model: model)
                 Divider()
@@ -18,6 +21,10 @@ struct WorkspaceView: View {
                     Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
                     Text(model.error).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     Spacer()
+                    if model.canRetryQuestion {
+                        Button("Retry", action: model.retryQuestion).fixedSize()
+                            .help("Resend to \(model.askProvider?.label ?? "the same CLI"). Check for changes first.")
+                    }
                     Button { model.error = "" } label: { Image(systemName: "xmark") }
                         .buttonStyle(.plain).accessibilityLabel("Dismiss")
                 }.font(.system(size: 13)).padding(.horizontal, 32).padding(.vertical, 10)
@@ -41,6 +48,9 @@ struct WorkspaceView: View {
             NSApp.dockTile.badgeLabel = model.matchedCount == 0 ? nil : String(model.matchedCount)
         }
         .sheet(isPresented: $model.showControls) { ControlSheet(model: model) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+            model.resignActive()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if model.idle {
                 model.checkHex()
@@ -53,12 +63,22 @@ struct WorkspaceView: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Button { model.showingTools.toggle() } label: {
-                    Label(model.mode == .ask ? "Conversations" : "Task tools", systemImage: model.mode == .ask ? "bubble.left.and.bubble.right" : "clock.arrow.circlepath")
-                        .font(.system(size: 13, weight: .medium))
+                    if model.mode == .ask {
+                        HStack(spacing: 6) {
+                            Label("Conversations", systemImage: "bubble.left.and.bubble.right")
+                            Text("\(model.names.count)").font(.caption.bold()).monospacedDigit()
+                                .padding(.horizontal, 6).padding(.vertical, 2).background(Color.wash, in: Capsule())
+                            Image(systemName: "chevron.down").font(.caption2.bold())
+                        }.foregroundStyle(Color.violet).font(.system(size: 13, weight: .semibold))
+                    } else {
+                        Label("Task tools", systemImage: "clock.arrow.circlepath").font(.system(size: 13, weight: .medium))
+                    }
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(model.mode == .ask ? "Conversations" : "Task tools")
+                .accessibilityValue(model.mode == .ask ? "\(model.names.count) saved" : "")
                 .popover(isPresented: $model.showingTools, arrowEdge: .bottom) {
-                    Sidebar(model: model, showing: $model.showingTools).frame(width: 284, height: 500)
+                    Sidebar(model: model, showing: $model.showingTools).frame(width: model.mode == .ask ? 340 : 284, height: 500)
                 }
                 if model.mode == .ask {
                     Text(model.project.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "No project selected")
@@ -72,6 +92,16 @@ struct WorkspaceView: View {
             Spacer(minLength: 6)
             if model.mode == .ask {
                 if model.loading { ProgressView().controlSize(.small) }
+                if model.project != nil {
+                    Button { model.openChat(nil) } label: {
+                        Label("New chat", systemImage: "square.and.pencil")
+                    }.buttonStyle(ActionStyle()).disabled(!model.idle || model.loading)
+                        .help("Start a new conversation with your default CLI")
+                }
+                Button(action: { flowAIProvider() }) {
+                    Label(model.defaultProvider?.label ?? "AI provider", systemImage: "slider.horizontal.3")
+                }.buttonStyle(ActionStyle()).disabled(!model.idle)
+                    .help("Change the default AI provider for new questions")
                 if model.project != nil {
                     Button(action: chooseProject) {
                         Label("Change project", systemImage: "folder")
@@ -98,7 +128,7 @@ struct WorkspaceView: View {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.message = "Select a trusted Git project or a folder inside it."
+        panel.message = "Choose a Git project or subfolder you trust. Ask uses your CLI’s permissions."
         panel.prompt = "Choose project"
         panel.directoryURL = model.project
         if panel.runModal() == .OK, let folder = panel.url { model.selectProject(folder) }
@@ -107,25 +137,32 @@ struct WorkspaceView: View {
     @ViewBuilder private var askContent: some View {
         if model.project == nil {
             Intro(title: "Ask about your project",
-                  caption: "Choose a Git project, then ask a question by voice. Codex can read its files, instructions and skills.") {
+                  caption: "Choose a Git project you trust. After you send a request, \(model.askProvider?.label ?? "your CLI") can run commands and edit files if allowed.") {
                 Button(action: chooseProject) {
                     Label("Choose project", systemImage: "folder.badge.plus")
                 }.buttonStyle(ActionStyle(main: true)).disabled(model.loading)
             }
         } else if model.phase == .restoring {
             Spacer()
-            Text("Reading the local Codex transcript…").foregroundStyle(Color.muted)
+            Text("Opening conversation…").foregroundStyle(Color.muted)
             Spacer()
         } else if model.historyUnavailable {
             Intro(title: "Conversation unavailable",
-                  caption: "Check the Codex session and project, then refresh. Your draft is still here.") {
+                  caption: "Check the saved chat and project, then refresh. Your draft is still here.") {
                 Button("Refresh conversations") {
                     if let project = model.project { model.selectProject(project) }
                 }.buttonStyle(ActionStyle(main: true)).disabled(model.loading)
             }
-        } else if model.turns.isEmpty {
-            Intro(title: "What would you like to know?",
-                  caption: "Record a question or start with a suggestion. You can edit your words before sending.") {
+        } else if model.turns.isEmpty && model.phase != .asking && model.grilling {
+            Intro(title: "What idea should we explore?",
+                  caption: "Describe your idea by voice or text. You’ll get one question at a time, then a plan to review.") {
+                Button("Try a project setup example") {
+                    model.draft = "I want to make this project easier for a new contributor to set up."
+                }
+            }.buttonStyle(ActionStyle()).disabled(!model.idle || !model.text.isEmpty)
+        } else if model.turns.isEmpty && model.phase != .asking {
+            Intro(title: "What would you like to do?",
+                  caption: "Ask a question or request a change by voice or text. Review your draft before sending.") {
                 Button("How does this project work?") { model.draft = "How does this project work?" }
                 Button("What changed recently?") { model.draft = "What changed recently?" }
             }.buttonStyle(ActionStyle()).disabled(!model.idle || !model.text.isEmpty)
@@ -149,7 +186,7 @@ struct WorkspaceView: View {
                         Button("Open a blank tab") { model.draft = "New tab" }
                             .disabled(!model.text.isEmpty)
                         Button { model.showPlanner = true } label: {
-                            Label("Planner · " + model.options.planner.rawValue, systemImage: "slider.horizontal.3")
+                            Label("Planner · " + model.options.plannerLabel, systemImage: "slider.horizontal.3")
                         }.popover(isPresented: $model.showPlanner) { PlannerSettings(options: $model.options) }
                     }.buttonStyle(ActionStyle())
                     BrowserHelp()
@@ -237,7 +274,7 @@ private struct TaskSetup: View {
                     Label("Watch", systemImage: "bell")
                 }.buttonStyle(ActionStyle()).help("Watch this window in the background")
                 Button { model.showPlanner = true } label: {
-                    Label("Planner · " + model.options.planner.rawValue, systemImage: "slider.horizontal.3")
+                    Label("Planner · " + model.options.plannerLabel, systemImage: "slider.horizontal.3")
                 }.buttonStyle(ActionStyle()).help("Planner and permissions")
                     .popover(isPresented: $model.showPlanner) { PlannerSettings(options: $model.options) }
             }
@@ -260,18 +297,29 @@ private struct PlannerSettings: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Planner and permissions").font(.headline)
             Picker("Planner", selection: $options.planner) {
-                ForEach(TaskOptions.Planner.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(TaskOptions.Planner.allCases, id: \.self) { planner in
+                    Text(planner == .cli ? options.cliLabel : planner.rawValue).tag(planner)
+                }
             }.pickerStyle(.segmented).labelsHidden()
                 .onChange(of: options.planner) { options.vision = false }
             if options.planner == .offline {
                 Text("Use commands such as “Click Blue” or “Scroll down” without sharing window content with a model.")
+            } else if options.planner == .cli && !options.validProvider {
+                Text("\(options.cliLabel) is unavailable for planning. Choose another CLI in General → AI provider.")
+                    .foregroundStyle(.orange)
             } else {
                 if options.planner == .local {
                     TextField("Port and model, e.g. 1234/my-model", text: $options.localModel)
                         .textFieldStyle(.roundedBorder)
                 }
                 Text("This model can receive the task, replies and window content. Only choose a provider you trust.")
-                if !options.browser { Toggle("Include window screenshots", isOn: $options.vision) }
+                if !options.browser {
+                    if options.supportsImages {
+                        Toggle("Include window screenshots", isOn: $options.vision)
+                    } else {
+                        Text("\(options.cliLabel) receives text only. Screenshots are off.").foregroundStyle(Color.muted)
+                    }
+                }
             }
             if !options.browser {
                 Divider()
@@ -345,44 +393,237 @@ private struct ControllerSheet: View {
     }
 }
 
+private struct GrillToolbar: View {
+    @ObservedObject var model: VoiceModel
+
+    var body: some View {
+        let editing = model.grillRevision != nil || model.grillWrapping
+        let attached = model.annotation != nil || model.pendingAnnotation != nil
+        let canPrepare = model.canEditInterview && model.text.isEmpty && model.canSendQuestion
+        HStack(spacing: 12) {
+            Button(action: model.toggleGrill) {
+                Label("Grill me", systemImage: model.grilling ? "checkmark.bubble.fill" : "bubble.left.and.text.bubble.right")
+                    .fontWeight(.semibold).foregroundStyle(Color.violet)
+                    .padding(.horizontal, 11).frame(height: 29)
+                    .background(model.grilling ? Color.wash : Color.rail, in: Capsule())
+            }.buttonStyle(.plain).fixedSize()
+                .accessibilityValue(model.grilling ? "On" : "Off")
+                .help(model.grilling ? "Return to regular Ask" : "Explore an idea one question at a time")
+                .disabled(!model.canToggleGrill)
+            if editing && model.idle {
+                Text(model.grillWrapping ? "Send to get a plan for review." : "Sending your revision reopens later decisions.")
+                Spacer(minLength: 0)
+                Button(model.grillWrapping ? "Cancel wrap-up" : "Cancel revision", action: model.cancelGrillEdit)
+                    .fixedSize().disabled(!model.canEditInterview)
+                    .foregroundStyle(Color.violet)
+                    .help("Cancel this edit and keep your previous decisions")
+            } else if model.grilling && model.grillStarted {
+                let decisions = model.grillDecisions
+                let reviewedPlan = model.turns.last?.isGrillPlan == true
+                if reviewedPlan { Text(decisions.isEmpty ? "Describe a new idea." : "Describe a new idea or revisit a decision.") }
+                Spacer(minLength: 0)
+                if !decisions.isEmpty {
+                    Menu {
+                        ForEach(decisions.indices, id: \.self) { index in
+                            let entry = decisions[index]
+                            Button { model.grillRevisit(index) } label: {
+                                Text("\(index + 1). \(entry.question.prefix(75))  ·  \(entry.answer.prefix(60))")
+                            }
+                        }
+                    } label: {
+                        Label("Revisit", systemImage: "arrow.uturn.backward")
+                    }.menuStyle(.borderlessButton).fixedSize()
+                        .help("Edit a previous answer")
+                        .disabled(!canPrepare)
+                }
+                if !reviewedPlan {
+                    Button(action: model.grillWrapUp) {
+                        Label("Wrap up", systemImage: "checklist")
+                    }.fixedSize().help("Prepare a request for a plan you can review before making changes")
+                        .disabled(!canPrepare)
+                }
+            } else {
+                if attached {
+                    Text("Remove the image to use Grill me.")
+                } else if !model.continuingChat {
+                    Text("Select “Save chat on this Mac” to use Grill me.")
+                } else {
+                    Text(model.grilling ? "Use your voice or type your idea below." : "Explore an idea one question at a time.")
+                }
+                Spacer(minLength: 0)
+            }
+        }.font(.system(size: 13)).foregroundStyle(Color.muted)
+            .padding(.horizontal, 28).padding(.top, 12)
+    }
+}
+
 private struct ConversationView: View {
     @ObservedObject var model: VoiceModel
+
+    private func question(_ text: String) -> some View {
+        Text(verbatim: text).padding(.horizontal, 16).padding(.vertical, 11)
+            .background(Color.wash, in: RoundedRectangle(cornerRadius: 16))
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.leading, 44)
+    }
+
     var body: some View {
         ScrollViewReader { reader in
-            HStack {
-                Text("\(model.turns.count) " + (model.turns.count == 1 ? "turn" : "turns"))
-                Spacer()
-                Button("First") { if let id = model.turns.first?.id { reader.scrollTo(id, anchor: .top) } }
-                Button("Latest") { if let id = model.turns.last?.id { reader.scrollTo(id, anchor: .top) } }
-            }.buttonStyle(.plain).font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color.muted).padding(.horizontal, 32).padding(.top, 12)
+            if !model.turns.isEmpty {
+                HStack {
+                    Text("\(model.turns.count) " + (model.turns.count == 1 ? "turn" : "turns"))
+                    Spacer()
+                    Button("First") { if let id = model.turns.first?.id { reader.scrollTo(id, anchor: .top) } }
+                    Button("Latest") {
+                        if model.phase == .asking { reader.scrollTo("pending", anchor: .bottom) }
+                        else if model.grillRevision != nil { reader.scrollTo("revision", anchor: .top) }
+                        else if let id = model.turns.last?.id { reader.scrollTo(id, anchor: .top) }
+                    }
+                }.buttonStyle(.plain).font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.muted).padding(.horizontal, 32).padding(.top, 12)
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
                     ForEach(model.turns) { turn in
-                        Text(verbatim: turn.question).padding(.horizontal, 16).padding(.vertical, 11)
-                            .background(Color.wash, in: RoundedRectangle(cornerRadius: 16))
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                            .padding(.leading, 44).id(turn.id)
+                        question(turn.question).id(turn.id)
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
-                                Label("Codex", systemImage: "sparkles").foregroundStyle(Color.violet)
+                                Label(turn.provider, systemImage: "sparkles").foregroundStyle(Color.violet)
+                                if let elapsed = turn.elapsed {
+                                    Text(elapsed).fixedSize().monospacedDigit()
+                                        .accessibilityLabel("Elapsed time").accessibilityValue(elapsed)
+                                        .foregroundStyle(Color.muted).fontWeight(.regular)
+                                }
+                                if let activity = turn.activity {
+                                    Text("·  " + activity.actionCount).monospacedDigit()
+                                        .foregroundStyle(Color.muted).fontWeight(.regular)
+                                        .help(activity.breakdown)
+                                        .accessibilityLabel("\(activity.actionCount) completed")
+                                        .accessibilityValue(activity.breakdown)
+                                }
                                 Spacer()
+                                let reading = model.speakingID == turn.id
+                                Button { model.read(turn) } label: {
+                                    Label(reading ? "Stop" : "Read aloud",
+                                          systemImage: reading ? "stop.fill" : "speaker.wave.2")
+                                }.buttonStyle(.plain).foregroundStyle(Color.violet).disabled(!model.idle)
+                                    .help(reading ? "Stop reading" : "Read this answer aloud")
                                 Button {
                                     NSPasteboard.general.clearContents()
                                     NSPasteboard.general.setString(turn.answer, forType: .string)
                                 } label: { Image(systemName: "doc.on.doc") }
                                 .buttonStyle(.plain).help("Copy answer").accessibilityLabel("Copy answer")
                             }.font(.system(size: 13, weight: .semibold))
-                            Text(verbatim: turn.answer).lineSpacing(5).fixedSize(horizontal: false, vertical: true)
-                                .accessibilityLabel(Text(verbatim: turn.answer))
+                            let activePassage = model.speakingID == turn.id ? model.readingLine : nil
+                            if model.grillLab, let card = turn.grillCard {
+                                let active = model.grillPromptID == turn.id && model.grilling &&
+                                    model.grillStarted && model.grillRevision == nil
+                                GrillQuestion(model: model, card: card, active: active, activePassage: activePassage)
+                            } else {
+                                if model.grillLab && turn.isGrillPlan {
+                                    Label("Plan for review", systemImage: "checklist")
+                                        .font(.callout.weight(.semibold)).foregroundStyle(Color.violet)
+                                }
+                                AskMarkdown(turn.answer, activePassage: activePassage)
+                            }
                         }
                     }
+                    if model.grilling, let index = model.grillRevision {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("Revisiting decision \(index + 1)", systemImage: "arrow.uturn.backward")
+                                .font(.callout.weight(.semibold)).foregroundStyle(Color.violet)
+                            if let prompt = model.grillPrompt {
+                                GrillQuestion(model: model, card: prompt, active: true)
+                            } else if model.grillDecisions.indices.contains(index) {
+                                Text(verbatim: model.grillDecisions[index].question).font(.headline)
+                            }
+                        }.id("revision")
+                    }
+                    if model.phase == .asking { question(model.text).id("pending") }
                 }.font(.system(size: 15)).textSelection(.enabled)
                     .padding(.horizontal, 32).padding(.vertical, 23)
             }
             .onChange(of: model.turns.last?.id, initial: true) {
-                if let id = model.turns.last?.id { reader.scrollTo(id, anchor: .top) }
+                if model.phase != .asking, let id = model.turns.last?.id { reader.scrollTo(id, anchor: .top) }
+            }
+            .onChange(of: model.phase, initial: true) {
+                if model.phase == .asking { reader.scrollTo("pending", anchor: .bottom) }
+            }
+            .onChange(of: model.readingLine) {
+                if model.readingLine != nil { reader.scrollTo(SpokenPassageHighlight.anchor, anchor: .center) }
+            }
+            .onChange(of: model.grillRevision) {
+                if model.grillRevision != nil { reader.scrollTo("revision", anchor: .top) }
             }
         }.padding(.bottom, 12)
+    }
+}
+
+private struct GrillQuestion: View {
+    @ObservedObject var model: VoiceModel
+    let card: GrillCard
+    let active: Bool
+    var activePassage: Int?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if active && model.grillRevision == nil {
+                let decisions = model.grillDecisions
+                if !decisions.isEmpty {
+                    DisclosureGroup("\(decisions.count) " + (decisions.count == 1 ? "decision" : "decisions")) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(decisions.indices, id: \.self) { index in
+                                let entry = decisions[index]
+                                Text(verbatim: entry.question).foregroundStyle(Color.muted)
+                                Label { Text(verbatim: entry.answer) } icon: {
+                                    Image(systemName: "checkmark").foregroundStyle(.green)
+                                }
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
+                    }.font(.callout)
+                }
+                Text("Question \(decisions.count + 1)").font(.callout.weight(.semibold)).foregroundStyle(Color.violet)
+            }
+            Text(verbatim: card.question).font(active ? .title3.weight(.semibold) : .headline)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(SpokenPassageHighlight(active: activePassage == 1))
+            Text(verbatim: card.recommendation).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                .background(SpokenPassageHighlight(active: activePassage == 2))
+            if active && !model.grillWrapping {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { choices }.fixedSize()
+                    VStack(alignment: .leading, spacing: 8) { choices }
+                }
+            }
+            if !card.why.isEmpty {
+                DisclosureGroup {
+                    Text(verbatim: card.why).foregroundStyle(Color.muted)
+                        .fixedSize(horizontal: false, vertical: true).padding(12)
+                        .background(Color.rail, in: RoundedRectangle(cornerRadius: 10))
+                } label: {
+                    Text("Why?").fontWeight(.medium).foregroundStyle(Color.violet)
+                }.font(.callout).help("Show or hide the reasoning behind the recommendation")
+            }
+        }
+    }
+
+    private var choices: some View {
+        ForEach(card.choices.indices, id: \.self) { index in
+            let choice = card.choices[index]
+            Button { model.grillChoose(choice) } label: {
+                HStack(spacing: 6) {
+                    if index == 0 { Image(systemName: "sparkles") }
+                    Text(verbatim: choice).fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.system(size: 13, weight: .semibold)).multilineTextAlignment(.leading)
+                .foregroundStyle(index == 0 ? Color.violet : Color.ink)
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .background(index == 0 ? Color.wash : Color.paper, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(index == 0 ? .clear : Color.hairline))
+            }.buttonStyle(.plain)
+                .disabled(!model.canEditInterview || !model.canSendQuestion || !model.text.isEmpty)
+                .help(index == 0 ? "Use the recommended reply as a draft" : "Use this reply as a draft")
+                .accessibilityLabel(index == 0 ? "Recommended, " + choice : choice)
+        }
     }
 }

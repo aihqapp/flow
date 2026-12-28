@@ -70,10 +70,7 @@ pub fn run(path: &Path, pid: u32, goal: &str, options: Options) -> Result<Value>
         !offline || !options.vision,
         "Offline commands do not require screen capture."
     );
-    ensure!(
-        offline || options.provider == "codex" || options.provider.starts_with("local:"),
-        "Unknown planner."
-    );
+    crate::providers::check_planner(&options.provider, options.vision)?;
     let remaining = if offline {
         action::parse(goal)?
     } else {

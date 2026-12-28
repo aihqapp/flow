@@ -1,0 +1,230 @@
+--- a/src/accessibility.rs
++++ b/src/accessibility.rs
+@@ -677,6 +677,20 @@
+     }
+     // SAFETY: AXUIElementCreateApplication returns a retained Core Foundation object.
+     bounded_element(unsafe { AXUIElementCreateApplication(pid) })
++}
++
++/// Ask only the recorded app to come forward. The caller still has to
++/// verify the foreground PID before allowing a paste.
++pub(crate) fn request_frontmost(pid: i32) {
++    let Some(app) = foreign_application(pid) else {
++        return;
++    };
++    let Some(name) = cf_string_literal(c"AXFrontmost").map(CfObject) else {
++        return;
++    };
++    // SAFETY: bounded, retained application and CFString objects and the
++    // shared Core Foundation boolean. No window or text field is written.
++    let _ = unsafe { AXUIElementSetAttributeValue(app.0, name.0, kCFBooleanTrue) };
+ }
+ 
+ fn bounded_element(element: AxUiElementRef) -> Option<CfObject> {
+--- a/src/paste/return_to_app.rs
++++ b/src/paste/return_to_app.rs
+@@ -53,6 +53,36 @@
+     frontmost == Some(target)
+ }
+ 
++#[derive(Debug, PartialEq, Eq)]
++enum Activation {
++    Wait,
++    RequestFront,
++    Ready,
++    Refuse,
++}
++
++// AppKit can report no foreground app while switching. Only ask for
++// Accessibility activation once and only if the intervening app hasn't changed.
++fn activation(
++    target: i32,
++    previous: Option<i32>,
++    current: Option<i32>,
++    elapsed: Duration,
++    requested: bool,
++) -> Activation {
++    if elapsed >= RETURN_TIMEOUT {
++        Activation::Refuse
++    } else if arrived(target, current) {
++        Activation::Ready
++    } else if current.is_some() && current != previous {
++        Activation::Refuse
++    } else if current.is_some() && !requested && elapsed >= Duration::from_millis(100) {
++        Activation::RequestFront
++    } else {
++        Activation::Wait
++    }
++}
++
+ /// Brings the recorded app back to the front, if it isn't there already.
+ /// `Err` means nothing may be pasted: the app is gone or focus couldn't be
+ /// confirmed in time.
+@@ -60,7 +90,8 @@
+     if !crate::labs::return_to_app() {
+         return Ok(());
+     }
+-    let Decision::ReturnTo(pid) = decision(return_to, frontmost_pid(), our_pid()) else {
++    let previous = frontmost_pid();
++    let Decision::ReturnTo(pid) = decision(return_to, previous, our_pid()) else {
+         return Ok(());
+     };
+     let application =
+@@ -79,18 +110,30 @@
+     let _activated = autoreleasepool(|_| {
+         application.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps)
+     });
+-    let deadline = Instant::now() + RETURN_TIMEOUT;
+-    while !arrived(pid, frontmost_pid()) {
+-        if Instant::now() >= deadline {
+-            tracing::warn!(
+-                pid,
+-                "couldn't confirm the app a dictation started in came to the front"
+-            );
++    let start = Instant::now();
++    let mut requested = false;
++    loop {
++        if application.isTerminated() {
+             return Err(could_not_return());
+         }
++        match activation(pid, previous, frontmost_pid(), start.elapsed(), requested) {
++            Activation::Ready => break,
++            Activation::Wait => {}
++            Activation::RequestFront => {
++                requested = true;
++                crate::accessibility::request_frontmost(pid);
++            }
++            Activation::Refuse => {
++                tracing::warn!(pid, "could not confirm the starting app before paste");
++                return Err(could_not_return());
++            }
++        }
+         thread::sleep(RETURN_POLL);
+     }
+     thread::sleep(RETURN_SETTLE);
++    if application.isTerminated() || !arrived(pid, frontmost_pid()) {
++        return Err(could_not_return());
++    }
+     Ok(())
+ }
+ 
+@@ -118,6 +161,22 @@
+     }
+ 
+     #[test]
++    fn flow_returns_only_to_the_original_app_and_requests_focus_once() {
++        use Activation::*;
++        let step =
++            |pid, ms, requested| activation(7, Some(9), pid, Duration::from_millis(ms), requested);
++        assert_eq!(step(Some(9), 10, false), Wait);
++        assert_eq!(step(None, 120, false), Wait);
++        assert_eq!(step(Some(9), 130, false), RequestFront);
++        assert_eq!(step(Some(9), 140, true), Wait);
++        assert_eq!(step(Some(7), 160, true), Ready);
++        assert_eq!(step(Some(8), 160, false), Refuse);
++        assert_eq!(step(Some(8), 160, true), Refuse);
++        assert_eq!(step(None, 500, true), Refuse);
++        assert_eq!(step(Some(7), 510, true), Refuse);
++    }
++
++    #[test]
+     fn only_the_recorded_pid_is_the_app_that_arrived() {
+         assert!(arrived(7, Some(7)));
+         assert!(!arrived(7, Some(9)));
+--- a/src/parakeet.rs
++++ b/src/parakeet.rs
+@@ -817,6 +817,17 @@
+         }
+         ready.extend(ordered.push(job));
+         for job in ready {
++            // Keep the ordinary dictation's starting app through spacing
++            // and clipboard preparation. Paste Last has its own target.
++            let expected_pid = match &job {
++                OutputJob::Completed { result, .. } if crate::labs::return_to_app() => result
++                    .as_ref()
++                    .as_ref()
++                    .ok()
++                    .and_then(|done| done.return_to)
++                    .and_then(crate::flow_pin::Destination::pid),
++                _ => None,
++            };
+             let event = match job {
+                 OutputJob::PreparePaste | OutputJob::Skipped { .. } => continue,
+                 #[cfg(hex_capture)]
+@@ -832,7 +843,9 @@
+                 }
+                 job => finish_output(
+                     job,
+-                    &mut |text, mode, audio| paster.paste_with_audio(text, mode, audio),
++                    &mut |text, mode, audio| {
++                        paster.paste_with_audio(text, mode, audio, expected_pid)
++                    },
+                     &mut last_transcript,
+                     history.as_ref(),
+                     &mut pending,
+--- a/src/paste/macos.rs
++++ b/src/paste/macos.rs
+@@ -237,7 +237,7 @@
+     /// spacing, are part of what the app holds and so of what a watch
+     /// compares. Copy-only returns an empty string, as nothing was inserted.
+     pub fn paste(&mut self, text: &str, mode: PasteMode) -> Result<String> {
+-        self.paste_with_audio(text, mode, None)
++        self.paste_with_audio(text, mode, None, None)
+     }
+ 
+     /// Like [`Self::paste`], optionally attaching 16 kHz mono dictation audio
+@@ -248,13 +248,14 @@
+         text: &str,
+         mode: PasteMode,
+         audio: Option<&[f32]>,
++        expected_pid: Option<i32>,
+     ) -> Result<String> {
+         if matches!(mode, PasteMode::CopyOnly) {
+             self.copy_only(text)?;
+             return Ok(String::new());
+         }
+         if matches!(mode, PasteMode::Send) {
+-            let inserted = self.paste_with_audio(text, PasteMode::Continue, audio)?;
++            let inserted = self.paste_with_audio(text, PasteMode::Continue, audio, expected_pid)?;
+             self.continuation.clear();
+             return Ok(inserted);
+         }
+@@ -265,7 +266,7 @@
+             keyboard::post_return_paced(super::pacing::return_gap(bundle_id.as_deref()))?;
+             return Ok(String::new());
+         }
+-        self.insert_text(text, mode, None, audio)
++        self.insert_text(text, mode, None, audio, expected_pid)
+     }
+ 
+     /// A selected dictation is text only. The picker has no route, Return,
+@@ -276,6 +277,7 @@
+             text,
+             PasteMode::Continue,
+             Some(&|| target.unchanged()),
++            None,
+             None,
+         )
+         .map(drop)
+@@ -287,6 +289,7 @@
+         mode: PasteMode,
+         target: Option<&dyn Fn() -> bool>,
+         audio: Option<&[f32]>,
++        expected_pid: Option<i32>,
+     ) -> Result<String> {
+         // Before the clipboard is touched: macOS 27.3 drops ⌘V silently for a
+         // process without the posting grant, which would otherwise look like
+@@ -312,7 +315,12 @@
+             });
+         // Paste Last rechecks the app and field it captured, so a new focus
+         // never receives an older dictation or capture.
+-        let focused = || target.is_none_or(|check| check());
++        // A focus switch after Return to app must still cancel insertion,
++        // including the last check immediately before posting Command-V.
++        let focused = || {
++            expected_pid.is_none_or(|pid| crate::dictation::context::frontmost_pid() == Some(pid))
++                && target.is_none_or(|check| check())
++        };
+         let bundle_id = crate::dictation::context::frontmost_bundle_id();
+         match typing_for_frontmost(bundle_id.as_deref()) {
+             Some(_) if target.is_some() && text.contains(['\r', '\n']) => {

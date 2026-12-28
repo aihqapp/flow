@@ -35,22 +35,6 @@ struct ActionStyle: ButtonStyle {
     }
 }
 
-struct FlowMark: View {
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(LinearGradient(colors: [Color(red: 0.6, green: 0.43, blue: 1), .action],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-            HStack(spacing: 2.3) {
-                ForEach(0..<5) { i in
-                    Capsule().fill(.white).frame(width: 2.9, height: [7, 14, 21, 13, 7][i])
-                        .offset(y: [0, -2, 0, 2, 0][i])
-                }
-            }
-        }.frame(width: 36, height: 36).accessibilityHidden(true)
-    }
-}
-
 // Decorative voice motif. The live state indicates elapsed time, not microphone levels.
 struct Wave: View {
     var body: some View {

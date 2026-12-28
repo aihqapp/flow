@@ -88,12 +88,27 @@ while IFS= read -r line; do
 done
 "#).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        if provider == "kiro-cli" {
+            let local = dir.path().join(".local/bin");
+            fs::create_dir_all(&local).unwrap();
+            let cli = local.join(provider);
+            fs::write(dir.path().join("ai-provider"), provider).unwrap();
+            fs::write(&cli,r#"#!/bin/sh
+set -eu
+touch "$HOME/planned"
+case "$*" in *--model*) exit 1;; esac
+case "$(cat)" in *secret*|*XXXX*) exit 2;; *Blue*) ;; *) exit 3;; esac
+printf '%s\n' '{"type":"agent_message_chunk","content":{"text":"{\"kind\":\"press\",\"ref\":\"c2\"}"}}'
+"#).unwrap();
+            fs::set_permissions(cli, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let spawn = || {
             Command::new(env!("CARGO_BIN_EXE_flow"))
                 .arg("desktop")
                 .current_dir(dir.path())
                 .env_clear()
                 .env("HOME", dir.path())
+                .env("FLOW_ENGINE_DIR", dir.path())
                 .env("PATH", "/usr/bin:/bin")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -525,4 +540,18 @@ fn remembered_undo_survives_restart_and_clear_removes_it() {
     run.next(json!({"op":"undo"}));
     run.expect("error");
     assert_eq!(run.actions().len(), 3);
+}
+
+#[test]
+fn selected_cli_plans_a_text_action_but_needs_approval_and_cannot_request_images() {
+    let mut run = Run::start("press the button", "kiro-cli", false, false);
+    let proposal = run.expect("approval");
+    assert!(run.dir.path().join("planned").exists());
+    assert!(run.actions().is_empty());
+    run.send(json!({"op":"cancel","token":proposal["token"]}));
+    run.expect("cancelled");
+    assert!(run.actions().is_empty());
+    let mut rejected = Run::start("press the button", "kiro-cli", true, false);
+    rejected.expect("error");
+    assert!(!rejected.dir.path().join("planned").exists());
 }

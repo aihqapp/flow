@@ -51,6 +51,21 @@ struct PinTest {
         precondition(!DictationPin.shared.insert("stale", token: captured))
         precondition(AXUIElementSetAttributeValue(field, "AXValue" as CFString, "" as CFString) == .success)
         print("Recording bar pinned the current and following turns. Stale click and stale insertion refused.")
+        // Sidebar and menu Unpin use the same bridge. Before stop, return
+        // to ordinary dictation (including Labs › Return to app). A job
+        // frozen at stop cannot be redirected by a later unpin.
+        precondition(DictationPin.shared.capture(practice))
+        _ = begin()
+        flowPinToggle()
+        precondition(flowPinFinish() == 0 && flowPinToken() == 0)
+        precondition(DictationPin.shared.capture(practice))
+        _ = begin()
+        let frozen = flowPinFinish()
+        precondition(frozen != 0 && frozen == flowPinToken())
+        flowPinToggle()
+        precondition(!DictationPin.shared.insert("stale", token: frozen))
+        precondition(read(field, "AXValue") as? String == "")
+        print("Menu Unpin restored ordinary routing only before stop. Frozen insert refused.")
         precondition(pin.capture(practice))
         let original = pin.token
         precondition(original != 0)

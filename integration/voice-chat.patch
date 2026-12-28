@@ -1,0 +1,200 @@
+--- a/src/dictation/audio.rs
++++ b/src/dictation/audio.rs
+@@ -147,6 +147,10 @@
+         at: CaptureInstant,
+         tail: Duration,
+         reply: SyncSender<Finish>,
++    },
++    VoicePause {
++        checked: usize,
++        reply: SyncSender<Option<(DictationClip, usize)>>,
+     },
+     FinishImmediately {
+         at: CaptureInstant,
+@@ -465,6 +469,10 @@
+     /// `ReadyIntentional`.
+     pub fn mark_intentional(&self) -> Result<bool> {
+         self.call(|reply| Command::MarkIntentional { reply })
++    }
++
++    pub(super) fn voice_pause(&self, checked: usize) -> Result<Option<(DictationClip, usize)>> {
++        self.call(|reply| Command::VoicePause { checked, reply })
+     }
+ 
+     pub fn finish(&self, at: CaptureInstant) -> Result<Finish> {
+@@ -828,6 +836,13 @@
+             Command::Finish { at, tail, reply } => {
+                 self.finish_capture(at, FinishTail::After(tail), reply);
+             }
++            Command::VoicePause { checked, reply } => {
++                let mut paused = self.capture.voice_pause(checked);
++                if let Some((clip, _)) = &mut paused {
++                    clip.set_source(self.clip_source());
++                }
++                let _ = reply.send(paused);
++            }
+             Command::FinishImmediately { at, reply } => {
+                 self.finish_capture(at, FinishTail::Immediate, reply);
+             }
+--- a/src/dictation.rs
++++ b/src/dictation.rs
+@@ -15,6 +15,8 @@
+ pub(crate) mod config;
+ #[cfg(target_os = "macos")]
+ pub(crate) mod continuous;
++#[cfg(target_os = "macos")]
++pub(crate) mod voice_chat;
+ #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
+ pub(crate) mod context;
+ #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+@@ -352,6 +354,10 @@
+ 
+     #[cfg(test)]
+     pub fn for_test(samples: Vec<f32>) -> Self {
++        Self::from_pcm(samples)
++    }
++
++    fn from_pcm(samples: Vec<f32>) -> Self {
+         Self {
+             samples,
+             tail_samples: 0,
+@@ -1320,7 +1326,7 @@
+     /// 16 kHz audio recorded so far, from `start` in final-clip coordinates.
+     /// The resampler's tail is only flushed by finishing, so the clip may end
+     /// slightly later than what this has returned.
+-    #[cfg(test)]
++    #[cfg(any(test, target_os = "macos"))]
+     pub fn recorded_from(&self, start: usize) -> &[f32] {
+         let Some(recording) = &self.recording else {
+             return &[];
+--- a/src/local_api/dictation.rs
++++ b/src/local_api/dictation.rs
+@@ -221,11 +221,11 @@
+ /// Sends one control to the capture loop and waits for its typed reply.
+ /// A full control queue is `503 service-capture-busy`; a rejected control is
+ /// `409` with the loop's code; `on_timeout` covers a silent loop.
+-fn call_recognition<T, M: From<DictationControl>>(
++fn call_recognition<T, C, M: From<C>>(
+     controls: &SyncSender<M>,
+     timeout: Duration,
+     on_timeout: HttpResponse,
+-    build: impl FnOnce(SyncSender<std::result::Result<T, String>>) -> DictationControl,
++    build: impl FnOnce(SyncSender<std::result::Result<T, String>>) -> C,
+ ) -> std::result::Result<T, HttpResponse> {
+     let (reply, response) = mpsc::sync_channel(1);
+     if controls.try_send(M::from(build(reply))).is_err() {
+@@ -283,6 +283,16 @@
+                     },
+                 ));
+             }
++            Err(response) => response,
++        },
++        #[cfg(target_os = "macos")]
++        DictationAction::VoicePause => match call_recognition(
++            controls,
++            DICTATION_CONTROL_TIMEOUT,
++            HttpResponse::code(504, "dictation-timeout"),
++            |reply| crate::recognition::RecognitionControl::VoicePause { id, owner_token, reply },
++        ) {
++            Ok(transcript) => HttpResponse::json(200, &serde_json::json!({ "transcript": transcript })),
+             Err(response) => response,
+         },
+         DictationAction::Finish => dictation_finish(id, owner_token, controls),
+--- a/src/local_api.rs
++++ b/src/local_api.rs
+@@ -1048,6 +1048,8 @@
+             return RequestAction::Respond(HttpResponse::code(404, "dictation-not-found"));
+         };
+         let action = match (request.method.as_str(), action) {
++            #[cfg(target_os = "macos")]
++            ("POST", "voice-pause") => Some(DictationAction::VoicePause),
+             ("POST", "finish") => Some(DictationAction::Finish),
+             ("POST", "cancel") => Some(DictationAction::Cancel),
+             ("GET", "levels") => Some(DictationAction::Levels),
+@@ -1404,6 +1406,8 @@
+ 
+ #[derive(Clone, Copy, Debug)]
+ enum DictationAction {
++    #[cfg(target_os = "macos")]
++    VoicePause,
+     Finish,
+     Cancel,
+     Levels,
+--- a/src/recognition.rs
++++ b/src/recognition.rs
+@@ -129,6 +129,11 @@
+     },
+     /// `/dictations`, which a local API client owns.
+     Dictation(DictationControl),
++    VoicePause {
++        id: u64,
++        owner_token: String,
++        reply: SyncSender<Result<String, String>>,
++    },
+ }
+ 
+ impl From<DictationControl> for RecognitionControl {
+@@ -143,6 +148,7 @@
+     source: String,
+     levels: SyncSender<DictationLevel>,
+     audio: Option<SyncSender<DictationAudioChunk>>,
++    voice: crate::dictation::voice_chat::VoiceTurn,
+     /// Whether this capture was pressed while the warm microphone was
+     /// released, so its finish uses wall-clock time instead of the stream's.
+     pressed_cold: bool,
+@@ -480,6 +486,7 @@
+                                     source,
+                                     levels,
+                                     audio: None,
++                                    voice: Default::default(),
+                                     pressed_cold: release.press,
+                                     last_level: Instant::now() - Duration::from_millis(30),
+                                     lease_deadline: Instant::now() + LEASE,
+@@ -513,6 +520,16 @@
+                         }
+                         active.audio = Some(audio);
+                         let _ = reply.send(Ok(()));
++                    }
++                    RecognitionControl::VoicePause { id, owner_token, reply } => {
++                        let Some(active) = programmatic.as_mut()
++                            .filter(|active| active.matches_owner(id, &owner_token))
++                        else {
++                            let _ = reply.send(Err("dictation-not-active".into()));
++                            continue;
++                        };
++                        active.lease_deadline = Instant::now() + LEASE;
++                        active.voice.check(&active.source, &input, &dictation_worker, reply);
+                     }
+                     RecognitionControl::Dictation(DictationControl::Finish {
+                         id,
+@@ -575,8 +592,9 @@
+                             continue;
+                         };
+                         match finish {
+-                            Finish::Transcribe(clip) => {
++                            Finish::Transcribe(mut clip) => {
+                                 let duration_ms = clip.duration_ms();
++                                clip.prepare_voice_reply(&source);
+                                 match dictation_worker.transcribe(
+                                     clip,
+                                     TranscriptionTarget::Service,
+@@ -1090,6 +1108,11 @@
+                     result,
+                     ..
+                 } => {
++                    if let Some(active) = programmatic.as_mut()
++                        && active.voice.complete(job_id, &result)
++                    {
++                        continue;
++                    }
+                     if let Some(finishing) = programmatic_results.remove(&job_id) {
+                         match &result {
+                             Ok(transcript) => tracing::info!(
+@@ -2155,6 +2178,7 @@
+             source: "seer".into(),
+             levels: levels.clone(),
+             audio: None,
++            voice: Default::default(),
+             pressed_cold: false,
+             last_level: Instant::now(),
+             lease_deadline: Instant::now() + LEASE,

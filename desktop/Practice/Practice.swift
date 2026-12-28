@@ -26,6 +26,15 @@ final class Practice: NSObject, NSApplicationDelegate {
             exit(0)
         }
 
+        // This programmatic accessory app has no storyboard Edit menu.
+        // Give the field editor the standard Paste command for dictation.
+        let menu = NSMenu()
+        menu.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = NSMenu(title: "Flow Practice")
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        menu.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = edit
+        NSApp.mainMenu = menu
+
         window.title = "Flow Practice"
         window.appearance = NSAppearance(named: .aqua)
         window.backgroundColor = NSColor(srgbRed: 0.98, green: 0.98, blue: 1, alpha: 1)

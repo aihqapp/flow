@@ -1,13 +1,13 @@
 // One explicit request per preview. The helper never receives a repo, target,
 // Scratchpad library or any other prompt. Edits invalidate the previous answer.
+use super::flow_panes::TransformChoice;
 use super::*;
-use controls::{ButtonKind, button, button_enabled, note};
-use rune::{TextEdit, col, row};
+use crate::provider::Cli;
+use controls::{ButtonKind, button, button_enabled};
+use rune::{TextEdit, col, row, text};
 use rune_kit::TextArea;
 use std::{
     collections::BTreeMap,
-    io::{self, Write},
-    process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -17,7 +17,6 @@ use std::{
 };
 
 const FILE: &str = "transform-prompts.json";
-const JIRA: &str = "Turn the text into a concise Jira issue. Give a summary, description and testable acceptance criteria. Use only facts supplied. Mark unknowns as open questions. Return plain text.";
 
 struct Job {
     cancel: Arc<AtomicBool>,
@@ -29,54 +28,14 @@ impl Drop for Job {
     }
 }
 
-fn request(source: &str, prompt: &str, cancel: &AtomicBool) -> io::Result<Option<String>> {
-    let exe = std::env::current_exe()?.with_file_name("flow");
-    let mut paths = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .filter(|p| p.is_absolute())
-        .collect::<Vec<_>>();
-    for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
-        paths.push(dir.into());
-    }
-    if cancel.load(Ordering::Acquire) {
-        return Ok(None);
-    }
-    let mut child = Command::new(exe)
-        .arg("desktop")
-        .env(
-            "PATH",
-            std::env::join_paths(paths).map_err(io::Error::other)?,
-        )
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let data = serde_json::json!({"op":"rewrite","text":source,"prompt":prompt});
-    let written = writeln!(child.stdin.take().unwrap(), "{data}");
-    // Read before wait so large previews cannot fill the pipe. The helper owns
-    // the provider process group and supervises cancellation and timeout.
-    let stdout = child.stdout.take().unwrap();
-    let reader =
-        std::thread::spawn(move || serde_json::from_reader::<_, serde_json::Value>(stdout));
-    while child.try_wait()?.is_none() {
-        if cancel.load(Ordering::Acquire) || written.is_err() {
-            // SAFETY: child is owned and unreaped. Its interrupt handler cancels the request.
-            unsafe {
-                libc::kill(child.id() as i32, libc::SIGTERM);
-            }
-            child.wait()?;
-            return Ok(None);
-        }
-        std::thread::sleep(Duration::from_millis(40));
-    }
-    let reply = reader.join().map_err(|_| io::Error::other("No reply"))??;
-    Ok(reply["text"]
-        .as_str()
-        .filter(|_| reply["event"] == "preview")
-        .map(str::to_owned))
+unsafe extern "C" {
+    fn flow_provider_revision() -> u64;
+    fn flow_prompt_revision() -> u64;
 }
 
-unsafe extern "C" {
-    fn flow_prompt_revision() -> u64;
+pub(super) fn provider_revision() -> u64 {
+    // SAFETY: accessed only from Rune on the main thread.
+    unsafe { flow_provider_revision() }
 }
 
 fn revision() -> u64 {
@@ -87,9 +46,17 @@ fn revision() -> u64 {
 #[derive(Default)]
 pub(super) struct Prompts {
     revision: u64,
+    provider_revision: u64,
+    provider: Option<Cli>,
+    provider_available: bool,
     saved: BTreeMap<String, String>,
     loaded: bool,
     blocked: bool,
+    // None is the Custom prompt editor. Built-in cards never replace
+    // its unsaved draft. Only explicitly saved prompts go to disk and sync.
+    active: Option<TransformChoice>,
+    drafts: BTreeMap<Option<TransformChoice>, (TextEdit, TextEdit)>,
+    editing: bool,
     name: TextEdit,
     body: TextEdit,
     status: Option<&'static str>,
@@ -100,7 +67,18 @@ pub(super) struct Prompts {
 }
 
 impl Prompts {
+    pub(super) fn provider_label(&self) -> &'static str {
+        self.provider.map_or("AI", Cli::label)
+    }
     pub(super) fn load(&mut self) {
+        self.provider_revision = provider_revision();
+        let selected = crate::provider::selected().ok();
+        self.provider_available =
+            selected.is_some_and(|cli| cli.rewrite() && cli.executable().is_ok());
+        if selected != self.provider {
+            self.reset();
+            self.provider = selected;
+        }
         if self.loaded && self.revision == revision() {
             return;
         }
@@ -122,6 +100,28 @@ impl Prompts {
             }
         }
     }
+    pub(super) fn activate(&mut self, choice: TransformChoice, instructions: &'static str) {
+        let key = (choice != TransformChoice::Custom).then_some(choice);
+        if self.active == key {
+            return;
+        }
+        self.drafts.insert(
+            self.active,
+            (
+                std::mem::take(&mut self.name),
+                std::mem::take(&mut self.body),
+            ),
+        );
+        self.active = key;
+        (self.name, self.body) = self.drafts.remove(&key).unwrap_or_else(|| {
+            (
+                TextEdit::new(key.map_or("", |choice| choice.label().0)),
+                TextEdit::new(instructions.to_string()),
+            )
+        });
+        self.editing = self.body.text != instructions;
+    }
+
     fn select(&mut self, name: &str, body: &str) {
         self.reset();
         self.name = TextEdit::new(name.to_string());
@@ -177,11 +177,15 @@ impl Prompts {
         self.status = Some(if remove {
             "Prompt deleted."
         } else {
-            "Prompt saved on this Mac."
+            "Saved in Custom prompt."
         });
     }
     fn start(&mut self, source: &str, waker: Option<rune::Waker>) {
         self.reset();
+        let Some(cli) = self.provider.filter(|cli| cli.rewrite()) else {
+            self.status = Some("Choose a CLI in AI provider.");
+            return;
+        };
         let source = source.to_owned();
         let prompt = self.body.text.clone();
         self.submitted = Some((source.clone(), prompt.clone()));
@@ -192,14 +196,24 @@ impl Prompts {
             cancel: cancel.clone(),
         });
         std::thread::spawn(move || {
-            let _ = tx.send(request(&source, &prompt, &cancel).ok().flatten());
+            let _ = tx.send(
+                crate::flow_cli_routes::request(
+                    cli,
+                    &source,
+                    &prompt,
+                    None,
+                    Duration::from_secs(95),
+                    &cancel,
+                )
+                .ok(),
+            );
             if let Some(wake) = waker {
                 wake();
             }
         });
     }
     pub(super) fn poll(&mut self, source: &str) -> bool {
-        if self.revision != revision() {
+        if self.revision != revision() || self.provider_revision != provider_revision() {
             self.load();
             return true;
         }
@@ -217,7 +231,7 @@ impl Prompts {
         self.preview = reply;
         if self.preview.is_none() {
             self.status = Some(
-                "No preview. Check Codex installation and sign-in, then retry. Your source is unchanged.",
+                "No preview. Check the selected CLI and its sign-in, then retry. Your text is unchanged.",
             );
         }
         true
@@ -227,6 +241,8 @@ impl Prompts {
 pub(super) fn controls_view(ui: &Ui, p: Paint) -> El {
     let state = &ui.transform.prompts;
     let source = &ui.transform.source.text;
+    let custom = state.active.is_none();
+    let editing = custom || state.editing;
     let name = state.name.text.trim();
     let valid = !state.body.text.trim().is_empty() && state.body.text.len() <= 8192;
     let exists = state.saved.contains_key(name);
@@ -235,75 +251,91 @@ pub(super) fn controls_view(ui: &Ui, p: Paint) -> El {
         && !name.is_empty()
         && name.chars().count() <= 48
         && !name.contains(char::is_control);
-    let presets = row()
-        .key("presets")
-        .gap(6.0)
-        .flex_wrap()
-        .child(button(
-            p,
-            "new-prompt",
-            "New prompt",
-            ButtonKind::Secondary,
-            |ui, _| ui.transform.prompts.select("", ""),
-        ))
-        .child(button(
-            p,
-            "jira-template",
-            "Jira preset",
-            ButtonKind::Secondary,
-            |ui, _| ui.transform.prompts.select("Jira", JIRA),
-        ))
-        .children(state.saved.keys().enumerate().map(|(index, label)| {
-            let key = label.clone();
-            button(
-                p,
-                &format!("preset-{index}"),
-                label,
-                if label == name {
-                    ButtonKind::Primary
-                } else {
-                    ButtonKind::Secondary
-                },
-                move |ui, _| {
-                    let state = &mut ui.transform.prompts;
-                    if let Some(body) = state.saved.get(&key).cloned() {
-                        state.select(&key, &body);
-                    }
-                },
-            )
-        }));
-    let title = TextArea::new(&state.name)
-        .placeholder("Prompt name")
-        .rows(1)
-        .width(None)
-        .on_edit(|ui: &mut Ui| &mut ui.transform.prompts.name)
-        .build(p.k)
-        .key("prompt-name");
-    let body = TextArea::new(&state.body)
-        .placeholder("Rewrite instructions…")
-        .rows(3)
-        .width(None)
-        .return_inserts_newline(true)
-        .on_edit(|ui: &mut Ui| &mut ui.transform.prompts.body)
-        .build(p.k)
-        .key("prompt-body");
+    let mut content = col().key("prompts").gap(8.0);
+    if custom {
+        content = content.child(
+            row()
+                .key("presets")
+                .gap(6.0)
+                .flex_wrap()
+                .child(button(
+                    p,
+                    "new-prompt",
+                    "New prompt",
+                    ButtonKind::Secondary,
+                    |ui, _| ui.transform.prompts.select("", ""),
+                ))
+                .children(state.saved.keys().enumerate().map(|(index, label)| {
+                    let key = label.clone();
+                    button(
+                        p,
+                        &format!("preset-{index}"),
+                        label,
+                        if label == name {
+                            ButtonKind::Primary
+                        } else {
+                            ButtonKind::Secondary
+                        },
+                        move |ui, _| {
+                            let state = &mut ui.transform.prompts;
+                            if let Some(body) = state.saved.get(&key).cloned() {
+                                state.select(&key, &body);
+                            }
+                        },
+                    )
+                })),
+        );
+    }
+    if editing {
+        let title = TextArea::new(&state.name)
+            .placeholder("Prompt name")
+            .rows(1)
+            .width(None)
+            .on_edit(|ui: &mut Ui| &mut ui.transform.prompts.name)
+            .build(p.k)
+            .key("prompt-name");
+        let body = TextArea::new(&state.body)
+            .placeholder("Rewrite instructions…")
+            .rows(3)
+            .width(None)
+            .return_inserts_newline(true)
+            .on_edit(|ui: &mut Ui| &mut ui.transform.prompts.body)
+            .build(p.k)
+            .key("prompt-body");
+        content = content.child(title).child(body);
+    }
     let actions = row()
         .key("prompt-actions")
         .gap(8.0)
         .flex_wrap()
-        .child(button_enabled(
-            p,
-            "save-prompt",
-            if exists {
-                "Update prompt"
-            } else {
-                "Save prompt"
-            },
-            ButtonKind::Secondary,
-            can_save,
-            |ui, _| ui.transform.prompts.store(false),
-        ))
-        .children(exists.then(|| {
+        .children((!custom).then(|| {
+            button(
+                p,
+                "edit-instructions",
+                if editing {
+                    "Hide instructions"
+                } else {
+                    "Edit instructions"
+                },
+                ButtonKind::Secondary,
+                |ui, _| ui.transform.prompts.editing = !ui.transform.prompts.editing,
+            )
+        }))
+        .children(editing.then(|| {
+            button_enabled(
+                p,
+                "save-prompt",
+                if exists {
+                    "Update prompt"
+                } else {
+                    "Save prompt"
+                },
+                ButtonKind::Secondary,
+                can_save,
+                |ui, _| ui.transform.prompts.store(false),
+            )
+        }))
+        .children((custom && exists).then(|| {
             button(
                 p,
                 "delete-prompt",
@@ -328,9 +360,13 @@ pub(super) fn controls_view(ui: &Ui, p: Paint) -> El {
             button_enabled(
                 p,
                 "run-prompt",
-                "Preview with Codex",
+                &format!("Preview with {}", state.provider_label()),
                 ButtonKind::Primary,
-                valid && !source.trim().is_empty() && source.len() <= 48 * 1024 && ui.live(),
+                state.provider_available
+                    && valid
+                    && !source.trim().is_empty()
+                    && source.len() <= 48 * 1024
+                    && ui.live(),
                 |ui, _| {
                     ui.transform
                         .prompts
@@ -339,25 +375,75 @@ pub(super) fn controls_view(ui: &Ui, p: Paint) -> El {
             )
         });
     let hint = if state.blocked {
-        "Couldn’t load saved prompts. The file is unchanged."
+        Some("Couldn’t load saved prompts. The file is unchanged.")
     } else if state.job.is_some() {
-        "Creating a preview…"
+        Some("Creating a preview…")
     } else if state.body.text.len() > 8192 || source.len() > 48 * 1024 {
-        "Use up to 8 KB of instructions and 48 KB of text."
+        Some("Use up to 8 KB of instructions and 48 KB of text.")
     } else {
-        state.status.unwrap_or("Prompts stay on this Mac.")
+        state.status
     };
-    col()
-        .key("prompts")
-        .gap(8.0)
-        .child(presets)
-        .child(title)
-        .child(body)
-        .child(note(
-            "disclosure",
-            "Preview sends your text and instructions to Codex. Nothing is posted to Jira.",
-            p.muted(),
-        ))
-        .child(note("prompt-status", hint, p.muted()))
+    content
+        .child(
+            text(if state.provider.is_some() && !state.provider_available {
+                format!(
+                    "{} is unavailable. Choose an installed CLI in AI provider.",
+                    state.provider_label()
+                )
+            } else if state.provider.is_some() {
+                format!(
+                    "Preview sends the text and instructions to {}. The CLI may keep a copy.",
+                    state.provider_label()
+                )
+            } else {
+                "Choose a CLI in AI provider to preview a rewrite.".to_string()
+            })
+            .key("disclosure")
+            .font(p.description())
+            .color(p.muted())
+            .wrap(),
+        )
+        .children(hint.map(|message| {
+            text(message)
+                .key("prompt-status")
+                .font(p.description())
+                .color(p.muted())
+                .wrap()
+        }))
         .child(actions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Prompts, TransformChoice};
+
+    #[test]
+    fn changing_cards_keeps_unsaved_instructions_separate_without_starting_a_job() {
+        let mut prompts = Prompts::default();
+        prompts.select("My draft", "Keep details");
+        prompts.activate(TransformChoice::Polish, "Improve clarity");
+        prompts.body.text.push_str(" and tone");
+        prompts.activate(TransformChoice::Jira, "Draft an issue");
+        assert_eq!(prompts.body.text, "Draft an issue");
+        prompts.activate(TransformChoice::Custom, "");
+        assert_eq!(prompts.name.text, "My draft");
+        assert_eq!(prompts.body.text, "Keep details");
+        prompts.activate(TransformChoice::Polish, "Improve clarity");
+        assert_eq!(prompts.body.text, "Improve clarity and tone");
+        assert!(prompts.editing);
+        assert!(prompts.saved.is_empty());
+        assert!(prompts.job.is_none() && prompts.submitted.is_none());
+    }
+
+    #[test]
+    fn editing_either_input_invalidates_the_preview() {
+        let mut prompts = Prompts::default();
+        prompts.activate(TransformChoice::Simplify, "Simplify this");
+        prompts.submitted = Some(("Some input".to_string(), prompts.body.text.clone()));
+        prompts.preview = Some("Result".to_string());
+        assert_eq!(prompts.result("Some input"), "Result");
+        assert!(prompts.result("Different input").is_empty());
+        prompts.body.text.push_str(" more");
+        assert!(prompts.result("Some input").is_empty());
+    }
 }

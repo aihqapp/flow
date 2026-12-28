@@ -3,19 +3,40 @@
 //! response_item also contains injected context, commentary and tool traces.
 use crate::input::display_text;
 use anyhow::{Context, Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     fs::File,
     io::{BufRead, BufReader, Read},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
-#[derive(Serialize)]
+// Match previously saved user messages only. Never send the old instruction again.
+const LEGACY_PREFIX: &str = "Answer this question about the current Git worktree. Follow applicable project instructions, relevant local skills and conventions. Inspect current files including uncommitted changes. Cite repository-relative paths for verified facts, distinguish inferences, and disclose missing access or unavailable skills. Answer only. Do not modify files, take external actions, request additional permissions or disclose secrets.\n\nQuestion:\n";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Turn {
-    question: String,
-    answer: String,
+    pub(super) question: String,
+    pub(super) answer: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) grill: Option<super::Grill>,
+}
+
+impl Turn {
+    pub(super) fn new(question: &str, answer: &str) -> Self {
+        let (question, grill) = match super::grill::restore(question) {
+            Some((text, action)) => (display_text(&text), Some(action)),
+            None => (display_text(question), None),
+        };
+        Self {
+            question,
+            answer: display_text(answer),
+            grill,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -24,66 +45,80 @@ pub struct Page {
     pub next: Option<usize>,
 }
 
-// Never follow symlinks or fall back to another thread, even if its title
-// or checkout matches. Only open a unique sessions/YYYY/MM/DD/rollout file.
-fn locate(
-    dir: &Path,
-    components: &[usize],
-    suffix: &str,
-    found: &mut Option<PathBuf>,
-) -> Result<()> {
-    let meta = dir.symlink_metadata()?;
-    ensure!(meta.is_dir(), "Invalid sessions directory");
-    for entry in dir.read_dir()? {
-        ensure!(!crate::interrupted(), "Cancelled");
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if let Some((width, rest)) = components.split_first() {
-            if name.len() == *width
-                && name.bytes().all(|b| b.is_ascii_digit())
-                && entry.file_type()?.is_dir()
-            {
-                locate(&entry.path(), rest, suffix, found)?;
-            }
-        } else if name.starts_with("rollout-") && name.ends_with(suffix) {
-            ensure!(found.is_none(), "Ambiguous session");
-            *found = Some(entry.path());
-        }
-    }
-    Ok(())
+// One traversal per request. Track only linked IDs, and never substitute a
+// session based on its title, checkout or date.
+pub(super) struct Sessions<'a> {
+    paths: HashMap<&'a str, Option<PathBuf>>,
 }
 
-pub(super) fn read(home: &Path, directory: &Path, thread: &str, offset: usize) -> Result<Page> {
-    let mut path = None;
-    locate(
-        &home.join("sessions"),
-        &[4, 2, 2],
-        &format!("-{thread}.jsonl"),
-        &mut path,
-    )?;
-    let path = path.context("Missing session")?;
-    ensure!(path.canonicalize()? == path, "Invalid session path");
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let meta = file.metadata()?;
-    // SAFETY: geteuid takes no arguments and has no preconditions.
-    ensure!(
-        meta.is_file()
-            && meta.nlink() == 1
-            && meta.uid() == unsafe { libc::geteuid() }
-            && meta.mode() & 0o022 == 0,
-        "Unsafe session file"
-    );
-    let page = parse(BufReader::new(&file), directory, thread, offset)?;
-    let after = file.metadata()?;
-    ensure!(
-        after.len() == meta.len() && after.modified()? == meta.modified()?,
-        "Session changed"
-    );
-    Ok(page)
+impl<'a> Sessions<'a> {
+    pub(super) fn find(home: &Path, threads: impl IntoIterator<Item = &'a str>) -> Result<Self> {
+        let paths = threads.into_iter().map(|id| (id, None)).collect();
+        let mut sessions = Self { paths };
+        sessions.locate(&home.join("sessions"), &[4, 2, 2])?;
+        Ok(sessions)
+    }
+
+    fn locate(&mut self, dir: &Path, components: &[usize]) -> Result<()> {
+        let meta = dir.symlink_metadata()?;
+        ensure!(meta.is_dir(), "Invalid sessions directory");
+        for entry in dir.read_dir()? {
+            ensure!(!crate::interrupted(), "Cancelled");
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if let Some((width, rest)) = components.split_first() {
+                if name.len() == *width
+                    && name.bytes().all(|b| b.is_ascii_digit())
+                    && entry.file_type()?.is_dir()
+                {
+                    self.locate(&entry.path(), rest)?;
+                }
+            } else if let Some(stem) = name.strip_suffix(".jsonl")
+                && let Some((prefix, thread)) = stem.split_at_checked(stem.len().saturating_sub(36))
+                && prefix.starts_with("rollout-")
+                && prefix.ends_with('-')
+                && let Some(path) = self.paths.get_mut(thread)
+            {
+                if path.is_some() {
+                    // Discard ambiguous IDs permanently, even on a third match.
+                    self.paths.remove(thread);
+                } else {
+                    *path = Some(entry.path());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn read(&self, directory: &Path, thread: &str, offset: usize) -> Result<Page> {
+        let path = self
+            .paths
+            .get(thread)
+            .and_then(Option::as_deref)
+            .context("Missing or ambiguous session")?;
+        ensure!(path.canonicalize()? == path, "Invalid session path");
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        let meta = file.metadata()?;
+        // SAFETY: geteuid takes no arguments and has no preconditions.
+        ensure!(
+            meta.is_file()
+                && meta.nlink() == 1
+                && meta.uid() == unsafe { libc::geteuid() }
+                && meta.mode() & 0o022 == 0,
+            "Unsafe session file"
+        );
+        let page = parse(BufReader::new(&file), directory, thread, offset)?;
+        let after = file.metadata()?;
+        ensure!(
+            after.len() == meta.len() && after.modified()? == meta.modified()?,
+            "Session changed"
+        );
+        Ok(page)
+    }
 }
 
 fn parse(mut reader: impl BufRead, directory: &Path, thread: &str, offset: usize) -> Result<Page> {
@@ -193,12 +228,19 @@ impl Session {
                 let parts = data["item"]["content"]
                     .as_array()
                     .context("Invalid user item")?;
-                ensure!(
-                    parts.len() == 1 && parts[0]["type"] == "text",
-                    "Unsupported user item"
-                );
+                // An Ask turn can carry one edited image. Never reopen
+                // the path or copy image data from the Codex transcript.
+                let image =
+                    |part: &Value| matches!(part["type"].as_str(), Some("local_image" | "image"));
+                let text = match parts.as_slice() {
+                    [text] => text,
+                    [first, text] if image(first) => text,
+                    [text, last] if image(last) => text,
+                    _ => anyhow::bail!("Unsupported user item"),
+                };
+                ensure!(text["type"] == "text", "Unsupported user item");
                 turn.user = Some(
-                    parts[0]["text"]
+                    text["text"]
                         .as_str()
                         .context("Missing question")?
                         .to_owned(),
@@ -218,7 +260,10 @@ impl Session {
                     return Ok(None);
                 }
                 let user = turn.user.context("Missing user item")?;
-                let Some(question) = user.strip_prefix(super::INSTRUCTIONS) else {
+                let Some(question) = user
+                    .strip_prefix(super::REQUEST)
+                    .or_else(|| user.strip_prefix(LEGACY_PREFIX))
+                else {
                     return Ok(None);
                 };
                 let answer = data["last_agent_message"]
@@ -228,10 +273,7 @@ impl Session {
                     !question.trim().is_empty() && !answer.trim().is_empty(),
                     "Empty turn"
                 );
-                return Ok(Some(Turn {
-                    question: display_text(question),
-                    answer: display_text(answer),
-                }));
+                return Ok(Some(Turn::new(question, answer)));
             }
             _ => {}
         }

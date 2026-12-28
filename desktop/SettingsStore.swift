@@ -2,6 +2,14 @@ import AppKit
 import CryptoKit
 import Foundation
 
+// The refresh token remains in the login Keychain on this Mac. The file
+// contains only an account binding, never a usable grant.
+struct LinkedAccount: Codable, Sendable {
+  let client: String
+  let user: String
+  var binding: String { client + "/" + user }
+}
+
 // All files belong to this installation. No application data from another
 // profile or cloud path is used as a filename.
 struct SettingsStore {
@@ -28,7 +36,7 @@ struct SettingsStore {
   }
   var accountFile: URL { folder.appendingPathComponent("sync-account.json") }
   var marker: [Date] {
-    ["settings.json", "transform-prompts.json"].map { name in
+    ["settings.json", "transform-prompts.json", "flow-metrics.json"].map { name in
       (try? folder.appendingPathComponent(name).resourceValues(forKeys: [
         .contentModificationDateKey
       ]).contentModificationDate) ?? .distantPast
@@ -189,6 +197,21 @@ final class SettingsCoordinator {
     let deviceLabs = local.localLabs.sorted()
     if plan.outgoing.deviceLabs != deviceLabs {
       plan.outgoing.deviceLabs = deviceLabs
+      plan.publish = true
+    }
+    let baseline = try FlowMetrics.reconcileOldFlow(
+      store: store, binding: binding, copies: records.compactMap { $0.copy.oldFlowV1 })
+    if plan.outgoing.oldFlowV1 != baseline {
+      plan.outgoing.oldFlowV1 = baseline
+      plan.publish = true
+    }
+    // Each Mac writes only its contribution. Import the other sources for
+    // Home, never as preference edits or as part of this Mac's word count.
+    if let usage = try FlowMetrics.exchange(
+      store: store, binding: binding, peers: records.compactMap { $0.copy.usage },
+      mine: plan.outgoing.usage
+    ), usage != plan.outgoing.usage {
+      plan.outgoing.usage = usage
       plan.publish = true
     }
     if plan.publish {

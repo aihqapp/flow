@@ -1,6 +1,10 @@
-//! One ephemeral provider request. Callers supply a fixed task and a strict response schema.
+//! One independent provider request. Callers supply a fixed task and a strict response schema.
 
+#[path = "cli_adapter.rs"]
+pub(crate) mod cli_adapter;
 use crate::process::{bounded_text, command, terminate_group};
+use crate::provider::Cli;
+use crate::providers::Options;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
@@ -8,10 +12,10 @@ use std::{
     fs::{self, File},
     io::{Seek, Write},
     os::unix::{
-        fs::{PermissionsExt, symlink},
+        fs::{OpenOptionsExt, PermissionsExt, symlink},
         process::CommandExt,
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
@@ -25,7 +29,110 @@ pub(crate) fn check(cancelled: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn request(
+pub(crate) fn codex_home() -> Result<PathBuf> {
+    let home = env::var_os("CODEX_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".codex")))
+        .context("Cannot locate Codex home")?;
+    ensure!(home.is_absolute(), "Use an absolute CODEX_HOME");
+    Ok(home)
+}
+
+// Import only model and reasoning preferences. Never import tools, startup
+// hooks, trusted directories, custom endpoints or permissions into isolated jobs.
+fn codex_config(home: &Path) -> Result<toml::Table> {
+    let config = match File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(home.join("config.toml"))
+    {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(toml::Table::new()),
+        Err(_) => anyhow::bail!("Cannot read the default Codex model"),
+    };
+    ensure!(config.metadata()?.is_file(), "Invalid Codex configuration");
+    let raw = bounded_text(config, 2 * 1024 * 1024)?;
+    toml::from_str::<toml::Table>(&raw)
+        .ok()
+        .context("Cannot read the default Codex model")
+}
+
+pub(crate) fn codex_model(cmd: &mut std::process::Command, home: &Path) -> Result<()> {
+    apply_codex_options(cmd, home, &Options::load(Cli::Codex)?)
+}
+
+pub(crate) fn codex_defaults(home: &Path) -> Result<Options> {
+    let table = codex_config(home)?;
+    let profile = table
+        .get("profile")
+        .and_then(toml::Value::as_str)
+        .and_then(|name| table.get("profiles")?.get(name));
+    let option = |key: &str| profile.and_then(|p| p.get(key)).or_else(|| table.get(key));
+    if let Some(provider) = option("model_provider") {
+        ensure!(
+            provider.as_str() == Some("openai"),
+            "This Codex provider needs a custom connection. Select a supported CLI in Flow."
+        );
+    }
+    let string = |key| -> Result<String> {
+        match option(key) {
+            Some(value) => Ok(value
+                .as_str()
+                .context("Invalid Codex configuration")?
+                .to_owned()),
+            None => Ok(String::new()),
+        }
+    };
+    let model = string("model")?;
+    ensure!(
+        model.len() <= 256
+            && !model.starts_with('-')
+            && !model.chars().any(|c| c.is_control() || c.is_whitespace()),
+        "Invalid Codex model"
+    );
+    let effort = string("model_reasoning_effort")?;
+    ensure!(
+        effort.len() <= 32 && effort.bytes().all(|b| b.is_ascii_lowercase()),
+        "Invalid Codex effort"
+    );
+    Ok(Options { model, effort })
+}
+
+fn apply_codex_options(
+    cmd: &mut std::process::Command,
+    home: &Path,
+    options: &Options,
+) -> Result<()> {
+    let mut effective = codex_defaults(home)?;
+    if !options.model.is_empty() {
+        effective.model.clone_from(&options.model);
+    }
+    if !options.effort.is_empty() {
+        ensure!(
+            crate::providers::codex_can_inherit(home, &effective.model, &options.effort),
+            "The Codex model changed. Reset the reasoning effort in General → AI provider."
+        );
+        effective.effort.clone_from(&options.effort);
+    } else if !effective.effort.is_empty()
+        && !crate::providers::codex_can_inherit(home, &effective.model, &effective.effort)
+    {
+        // The chosen model does not support the profile's effort. Let
+        // Codex use this model's own default instead.
+        effective.effort.clear();
+    }
+    if !effective.model.is_empty() {
+        cmd.arg("--model").arg(effective.model);
+    }
+    if !effective.effort.is_empty() {
+        cmd.arg("-c")
+            .arg(format!("model_reasoning_effort={}", effective.effort));
+    }
+    Ok(())
+}
+
+pub(crate) fn request_for(
+    cli: Cli,
     instructions: &str,
     data: &str,
     schema: serde_json::Value,
@@ -38,25 +145,18 @@ pub(crate) fn request(
     let dir = scratch.path();
     let work = dir.join("task");
     fs::create_dir(&work)?;
-    let home = env::var_os("CODEX_HOME")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join(".codex")))
-        .context("Cannot locate Codex home")?;
-    ensure!(home.is_absolute(), "Use an absolute CODEX_HOME");
+    check(cancelled)?;
+    if cli != Cli::Codex {
+        ensure!(png.is_none(), "Screen images require Codex.");
+        return cli_adapter::structured(cli, &work, instructions, data, &schema, cancelled);
+    }
+    let home = codex_home()?;
     let auth = home.join("auth.json");
     if auth.is_file() {
         symlink(auth, dir.join("auth.json"))?;
     }
     let path = env::var_os("PATH").unwrap_or_default();
-    let executable = env::split_paths(&path)
-        .filter(|p| p.is_absolute())
-        .map(|p| p.join("codex"))
-        .find(|p| {
-            p.metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-        .context("Cannot find Codex on PATH")?;
+    let executable = cli.executable()?;
     let mut input = tempfile::tempfile()?;
     writeln!(input, "{instructions}\n{data}")?;
     input.rewind()?;
@@ -90,13 +190,12 @@ pub(crate) fn request(
             "history.persistence=\"none\"",
             "-c",
             "project_doc_max_bytes=0",
-            "-c",
-            "model_reasoning_effort=\"low\"",
         ])
         .arg("--output-schema")
         .arg(&spec)
         .arg("--output-last-message")
         .arg(&response);
+    codex_model(&mut cmd, &home)?;
     for feature in [
         "shell_tool",
         "unified_exec",
@@ -181,4 +280,50 @@ mod tests {
             );
         }
     }
+}
+
+#[test]
+fn only_model_and_effort_are_carried_over_to_isolated_codex() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut cmd = std::process::Command::new("codex");
+    apply_codex_options(&mut cmd, home.path(), &Options::default())?;
+    assert_eq!(cmd.get_args().count(), 0);
+    let config = home.path().join("config.toml");
+    fs::write(
+        &config,
+        "model = 'default-choice'\nnotify = ['example-command']",
+    )?;
+    apply_codex_options(&mut cmd, home.path(), &Options::default())?;
+    assert_eq!(
+        cmd.get_args().collect::<Vec<_>>(),
+        ["--model", "default-choice"]
+    );
+    fs::write(
+        &config,
+        "profile = 'p'\nmodel = 'base'\n[profiles.p]\nmodel = 'profile-choice'",
+    )?;
+    let mut cmd = std::process::Command::new("codex");
+    apply_codex_options(&mut cmd, home.path(), &Options::default())?;
+    assert_eq!(
+        cmd.get_args().collect::<Vec<_>>(),
+        ["--model", "profile-choice"]
+    );
+    fs::write(&config, "model_reasoning_effort = 'medium'")?;
+    let mut cmd = std::process::Command::new("codex");
+    apply_codex_options(&mut cmd, home.path(), &Options::default())?;
+    assert_eq!(
+        cmd.get_args().collect::<Vec<_>>(),
+        ["-c", "model_reasoning_effort=medium"]
+    );
+    for bad in [
+        "model_reasoning_effort = 'low --unsafe'",
+        "model = '--unsafe'",
+        "malformed private trace",
+        "model_provider = 'other'",
+    ] {
+        fs::write(&config, bad)?;
+        let error = apply_codex_options(&mut cmd, home.path(), &Options::default()).unwrap_err();
+        assert!(!format!("{error:#}").contains("private"));
+    }
+    Ok(())
 }

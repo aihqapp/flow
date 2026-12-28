@@ -77,7 +77,9 @@ def create_identity():
         try:
             CHAIN.chmod(0o600)
             security("import", archive, "-k", CHAIN, "-x", "-P", phrase, "-T", CODESIGN)
-            security("set-key-partition-list", "-S", "apple-tool:", "-k", password, CHAIN)
+            # security(1) requires apple: for /usr/bin/codesign. Limit this
+            # to signing keys in the newly created development keychain.
+            security("set-key-partition-list", "-S", "apple-tool:,apple:", "-s", "-k", password, CHAIN)
             PIN.write_text(fingerprint)
         finally:
             security("lock-keychain", CHAIN)
@@ -88,6 +90,19 @@ def private(path, kind):
     info = path.lstat()
     if info.st_uid != os.getuid() or not kind(info.st_mode) or info.st_mode & 0o077:
         raise ValueError(f"Expected a private, user-owned {path.name}")
+
+
+def check_identity(fingerprint):
+    # Do not use -v. A local, self-signed certificate need not be trusted
+    # for distribution. Never print certificate details or keychain output.
+    def contains(*args):
+        result = subprocess.run([SECURITY, *args, CHAIN], capture_output=True, check=True)
+        return fingerprint.upper().encode() in result.stdout.upper()
+
+    if not contains("find-identity", "-p", "codesigning"):
+        if not contains("find-certificate", "-a", "-Z"):
+            raise ValueError("Pinned certificate is missing from the development keychain")
+        raise ValueError("Pinned certificate has no matching code-signing identity in the development keychain")
 
 
 @contextlib.contextmanager
@@ -112,6 +127,7 @@ def identity(allow_creation):
             raise ValueError("Invalid signing keychain unlock file")
         security("unlock-keychain", "-p", password, CHAIN)
         try:
+            check_identity(fingerprint)
             yield fingerprint
         finally:
             security("lock-keychain", CHAIN)
@@ -135,15 +151,18 @@ def previous_requirement(previous):
     return requirement[1]
 
 
-def sign(app, previous):
+def sign(app, previous, check_cli=False):
     requirements = [previous_requirement(path) for path in previous]
     with identity(allow_creation=not any(requirements)) as fingerprint:
-        for relative, identifier in PARTS:
+        for relative, identifier in (PARTS[:1] if check_cli else PARTS):
             target = app / relative
             subprocess.run([CODESIGN, "--force", "--timestamp=none", "--sign", fingerprint,
                             "--keychain", CHAIN, "--identifier", identifier, target], check=True)
             requirement = f'identifier "{identifier}" and certificate leaf = H"{fingerprint}"'
             subprocess.run([CODESIGN, "--verify", "--strict", "-R=" + requirement, target], check=True)
+        if check_cli:
+            print("Verified signing with the staged Flow CLI.")
+            return
         subprocess.run([CODESIGN, "--verify", "--deep", "--strict", app], check=True)
     for requirement in requirements:
         if requirement and subprocess.run(
@@ -154,9 +173,13 @@ def sign(app, previous):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    if len(sys.argv) < 2:
-        sys.exit("Usage: desktop/sign.py <staged app> [previous app ...]")
+    args = sys.argv[1:]
+    check_cli = args[:1] == ["--check-cli"]
+    if check_cli:
+        args = args[1:]
+    if not args:
+        sys.exit("Usage: desktop/sign.py [--check-cli] <staged app> [previous app ...]")
     try:
-        sign(Path(sys.argv[1]), map(Path, sys.argv[2:]))
+        sign(Path(args[0]), map(Path, args[1:]), check_cli)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"Flow Voice signing failed ({error}). Check {STATE}. Preserve the original identity.")

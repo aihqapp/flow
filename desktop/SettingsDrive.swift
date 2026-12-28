@@ -2,7 +2,23 @@ import AppKit
 import CryptoKit
 import Foundation
 
+// The fallback badge uses one scalar. Never copy email addresses or
+// Drive account IDs into window state, accessibility labels or preferences.
+enum GoogleAccountBadge {
+  static let signedOut: UInt32 = 0
+  static let linked: UInt32 = 1
+  static let reconnect: UInt32 = 2
+
+  static func connected(_ nameOrEmail: String?) -> UInt32 {
+    guard let first = nameOrEmail?.first, first.isLetter || first.isNumber,
+      let initial = first.uppercased().precomposedStringWithCanonicalMapping.unicodeScalars.first
+    else { return linked }
+    return initial.value
+  }
+}
+
 enum TransferError: String, Error {
+  case oldFlowConflict = "Old Flow totals differ across copies. Sync paused to avoid counting them twice."
   case wrongAccount = "Sign in with the linked Google account or sign out first."
   case config = "Choose a Google Desktop OAuth client JSON file on this Mac."
   case keychain = "Flow Voice couldn’t access its saved sign-in. Check Keychain or sign in again."
@@ -119,11 +135,52 @@ private final class GoogleSession: NSObject, URLSessionTaskDelegate {
       throw TransferError.auth
     }
     guard (200..<300).contains(http.statusCode) else { throw TransferError.drive }
+    return try await read(stream, limit: 2 * 1024 * 1024)
+  }
+
+  static func read(_ stream: URLSession.AsyncBytes, limit: Int) async throws -> Data {
     var data = Data()
     for try await byte in stream {
-      guard data.count < 2 * 1024 * 1024 else { throw TransferError.invalid }
+      guard data.count < limit else { throw TransferError.invalid }
       data.append(byte)
     }
+    return data
+  }
+}
+
+enum GoogleProfilePhoto {
+  static func fetch(_ link: String) async -> Data? {
+    await fetch(link, configuration: .ephemeral)
+  }
+
+  static func fetch(_ link: String, configuration: URLSessionConfiguration) async -> Data? {
+    // Require a literal HTTPS origin without credentials, port or escaped host.
+    guard link.utf8.count <= 4096,
+      let url = URL(string: link, encodingInvalidCharacters: false),
+      let host = url.host()?.lowercased(), host.hasSuffix(".googleusercontent.com"),
+      !host.hasPrefix("."), !host.contains(".."), !host.contains("%"),
+      link.lowercased().hasPrefix("https://\(host)/")
+    else { return nil }
+
+    // Public thumbnails never receive the Drive token, stored credentials or cookies.
+    configuration.httpAdditionalHeaders = nil
+    configuration.urlCredentialStorage = nil
+    configuration.httpCookieStorage = nil
+    configuration.httpShouldSetCookies = false
+    configuration.urlCache = nil
+    configuration.timeoutIntervalForResource = 5
+    let session = URLSession(
+      configuration: configuration, delegate: GoogleSession(), delegateQueue: nil)
+    defer { session.invalidateAndCancel() }
+    var request = URLRequest(url: url, timeoutInterval: 5)
+    request.httpShouldHandleCookies = false
+    let limit = 256 * 1024
+    guard let (stream, response) = try? await session.bytes(for: request),
+      let http = response as? HTTPURLResponse, http.statusCode == 200,
+      http.expectedContentLength <= limit,
+      let type = http.mimeType, ["image/jpeg", "image/png", "image/webp"].contains(type),
+      let data = try? await GoogleSession.read(stream, limit: limit), !data.isEmpty
+    else { return nil }
     return data
   }
 }
@@ -155,13 +212,26 @@ struct SettingsDrive {
   struct Account: Decodable {
     let permissionId: String
     let emailAddress: String?
+    let displayName: String?
+    let photoLink: String?
+
+    private enum CodingKeys: CodingKey { case permissionId, emailAddress, displayName, photoLink }
+
+    init(from decoder: Decoder) throws {
+      let user = try decoder.container(keyedBy: CodingKeys.self)
+      permissionId = try user.decode(String.self, forKey: .permissionId)
+      // Optional profile fields must never block settings sync.
+      emailAddress = try? user.decode(String.self, forKey: .emailAddress)
+      displayName = try? user.decode(String.self, forKey: .displayName)
+      photoLink = try? user.decode(String.self, forKey: .photoLink)
+    }
   }
   func account() async throws -> Account {
     struct About: Decodable {
       let user: Account
     }
     let data = try await send(
-      request("/drive/v3/about", ["fields": "user(permissionId,emailAddress)"]))
+      request("/drive/v3/about", ["fields": "user(permissionId,emailAddress,displayName,photoLink)"]))
     return try JSONDecoder().decode(About.self, from: data).user
   }
   private func current() async throws -> Entry? {

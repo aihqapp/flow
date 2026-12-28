@@ -39,7 +39,7 @@
 +}
 +
 +#[path = "flow_profile.rs"]
-+mod flow_profile;
++pub(crate) mod flow_profile;
  
  pub fn support_dir() -> Result<PathBuf> {
 -    if let Some(path) = std::env::var_os("HEX_APPLICATION_SUPPORT_DIR") {

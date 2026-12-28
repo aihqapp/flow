@@ -56,6 +56,11 @@ expect_failure 'Missing identity for a previously signed build'
 test ! -e "$state/development.keychain-db"
 /usr/bin/python3 desktop/sign.py "$second"
 expect_failure 'does not match the previous signing identity'
+mv "$state/certificate.sha1" "$work/pin"
+printf '%040d' 0 > "$state/certificate.sha1"
+chmod 600 "$state/certificate.sha1"
+expect_failure 'Pinned certificate is missing'
+mv "$work/pin" "$state/certificate.sha1"
 mv "$state/unlock" "$work/saved"
 expect_failure 'unlock'
 test ! -e "$state/unlock"

@@ -4,13 +4,14 @@ use crate::dictation::context::ContextSnapshot;
 
 unsafe extern "C" {
     fn flow_pin_toggle();
-    fn flow_pin_begin(allow_button: bool);
+    fn flow_pin_begin(allow_button: bool, continuous: bool);
     fn flow_pin_recording() -> u64;
     fn flow_pin_from_bar(recording: u64);
     fn flow_pin_refused() -> bool;
     fn flow_pin_finish() -> u64;
     fn flow_pin_token() -> u64;
     fn flow_pin_name(buffer: *mut u8, capacity: usize) -> usize;
+    fn flow_pin_display_name(buffer: *mut u8, capacity: usize) -> usize;
     fn flow_pin_insert(generation: u64, bytes: *const u8, len: usize) -> bool;
 }
 
@@ -26,16 +27,26 @@ pub(crate) fn toggle() {
 }
 
 pub(crate) fn name() -> Option<String> {
+    read_label(flow_pin_name)
+}
+
+// Window titles are for the local menu and HUD only. History and writing
+// styles receive only the app name.
+pub(crate) fn display_name() -> Option<String> {
+    read_label(flow_pin_display_name)
+}
+
+fn read_label(read: unsafe extern "C" fn(*mut u8, usize) -> usize) -> Option<String> {
     let mut bytes = [0u8; 1024];
     // SAFETY: Swift writes at most capacity bytes and retains no pointer.
-    let n = unsafe { flow_pin_name(bytes.as_mut_ptr(), bytes.len()) };
+    let n = unsafe { read(bytes.as_mut_ptr(), bytes.len()) };
     (n > 0).then(|| String::from_utf8_lossy(&bytes[..n]).into_owned())
 }
 
 pub(crate) fn capture() -> Option<Destination> {
     let allow = crate::labs::liquid_glass_hud() && !crate::labs::classic_indicator();
     // SAFETY: thread-safe, no borrowed buffers or UI work on this thread.
-    unsafe { flow_pin_begin(allow) };
+    unsafe { flow_pin_begin(allow, crate::labs::continuous_dictation()) };
     crate::paste::return_to_app::capture_start().map(Destination::Application)
 }
 
@@ -92,6 +103,68 @@ pub(crate) fn insert(token: u64, text: &str) -> Result<(), String> {
         crate::paste::note_paste();
         Ok(())
     } else {
-        Err("Pinned editor unavailable. Unpin in the menu bar and use Paste last dictation to recover the text.".into())
+        Err("Pinned paste unconfirmed. Check the field before using Paste last.".into())
     }
+}
+
+unsafe extern "C" {
+    fn flow_continuous_begin(recording: u64) -> u64;
+    fn flow_continuous_insert(id: u64, bytes: *const u8, len: usize) -> bool;
+    fn flow_continuous_end(id: u64);
+}
+
+/// One editor snapshot. Unlike a normal Pin it expires with this recording.
+pub(crate) struct Field(u64);
+
+impl Field {
+    pub(crate) fn recording(context: &mut ContextSnapshot) -> u64 {
+        // SAFETY: synchronized, non-owning IDs from the current capture.
+        let (id, token) = unsafe { (flow_pin_recording(), flow_pin_token()) };
+        if token != 0 {
+            Destination::Field(token).retarget(context);
+        }
+        id
+    }
+
+    pub(crate) fn capture(recording: u64) -> Option<Self> {
+        // SAFETY: Swift rejects expired IDs and keeps all AX objects.
+        let id = unsafe { flow_continuous_begin(recording) };
+        (id != 0).then_some(Self(id))
+    }
+
+    pub(crate) fn insert(&mut self, text: &str) -> bool {
+        // SAFETY: Swift reads the UTF-8 synchronously and verifies the field.
+        let inserted = unsafe { flow_continuous_insert(self.0, text.as_ptr(), text.len()) };
+        if inserted {
+            crate::paste::note_paste();
+        }
+        inserted
+    }
+}
+
+impl Drop for Field {
+    fn drop(&mut self) {
+        // SAFETY: release only this capture's editor, including on cancel.
+        unsafe { flow_continuous_end(self.0) };
+    }
+}
+
+impl Field {
+    pub(crate) fn invalidate(id: u64) {
+        // SAFETY: Swift holds the same lock for invalidation and the AX setter.
+        if id != 0 { unsafe { flow_continuous_end(id) }; }
+    }
+
+    pub(crate) fn unpinned(&self) -> bool {
+        unsafe extern "C" {
+            fn flow_continuous_unpinned(id: u64) -> bool;
+        }
+        // SAFETY: The bridge checks the recording ID and pin under its lock.
+        unsafe { flow_continuous_unpinned(self.0) }
+    }
+}
+
+pub(crate) fn cancel_continuous() {
+    // SAFETY: Swift rejects expired recording IDs before touching the editor.
+    Field::invalidate(unsafe { flow_pin_recording() });
 }

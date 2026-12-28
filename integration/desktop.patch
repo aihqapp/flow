@@ -267,7 +267,7 @@
          .children(os::permissions_section(ui, p))
 -        .children(os::error_section(ui, p));
 +        .children(os::error_section(ui, p))
-+        .child(crate::rune_ui::flow_panes::pin_hint(p));
++        .child(crate::rune_ui::flow_header::general(ui, p));
      if ui.platform.caps.listener_control {
          content = content.child(s::listener_card(ui, p).1);
      }
@@ -279,7 +279,7 @@
          .children(os::permissions_section(ui, p))
 -        .children(os::error_section(ui, p));
 +        .children(os::error_section(ui, p))
-+        .child(crate::rune_ui::flow_panes::pin_hint(p));
++        .child(crate::rune_ui::flow_header::general(ui, p));
      if ui.platform.caps.listener_control {
          content = content.child(s::listener_card(ui, p).1);
      }

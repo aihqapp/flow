@@ -18,7 +18,6 @@ const NO_PARTIALS: Exchange = (
     200,
     r#"{"serviceCapture":true,"dictationPartials":false}"#,
 );
-const LEVELS: Exchange = ("GET /dictations/47/levels", 200, "");
 const SPEECH: Exchange = (LEVELS.0, 200, "speech");
 
 struct Listener {

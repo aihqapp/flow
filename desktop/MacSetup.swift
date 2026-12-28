@@ -10,7 +10,7 @@ struct MacSetup {
   }
 
   enum Action: Equatable {
-    case microphone, accessibility, screen, signIn, installCodex
+    case microphone, accessibility, screen, signIn, installCodex, provider
     case pane(String)
   }
 
@@ -39,7 +39,10 @@ struct MacSetup {
     let model: Model
   }
 
-  enum Codex { case missing, signedOut, signedIn, unknown }
+  enum CLI: Equatable {
+    case missing, signedOut, signedIn, unknown, undetected
+    case alternate(String, installed: Bool)
+  }
 
   private struct Settings: Decodable {
     struct Field: Decodable {
@@ -71,7 +74,7 @@ struct MacSetup {
 
   init(
     status: Data, settings: Data? = nil, attention: [String] = [],
-    screenAccess: Bool = false, codex: Codex = .unknown,
+    screenAccess: Bool = false, cli: CLI = .undetected,
     hasProject: Bool = false, controller: Bool = false
   ) throws {
     let report = try JSONDecoder().decode(Status.self, from: status)
@@ -150,27 +153,36 @@ struct MacSetup {
           ? "Screen capture access granted."
           : "Needed for Local OCR and optional Computer Use screenshots.",
         ready: screenAccess, button: "Open Settings", action: .screen))
-    let codexItem: Item
-    switch codex {
+    let providerItem: Item
+    switch cli {
+    case .alternate(let label, let installed):
+      providerItem = Item(
+        id: "provider", title: "AI provider · " + label,
+        detail: installed ? "Installed. Check sign-in through the CLI." : "This CLI is unavailable.",
+        ready: false, button: "Change", action: .provider)
+    case .undetected:
+      providerItem = Item(
+        id: "provider", title: "AI provider", detail: "Choose an installed CLI for this Mac.",
+        ready: false, button: "Choose", action: .provider)
     case .missing:
-      codexItem = Item(
-        id: "codex", title: "Codex CLI", detail: "Install for Ask and AI Transforms.",
+      providerItem = Item(
+        id: "codex", title: "Codex CLI", detail: "Install to use your selected CLI and saved chats.",
         ready: false, button: "Install guide", action: .installCodex)
     case .signedOut, .unknown, .signedIn:
       let info =
-        codex == .signedIn
+        cli == .signedIn
         ? "Signed in on this Mac."
-        : codex == .signedOut
+        : cli == .signedOut
           ? "Sign in for Ask and AI Transforms." : "Couldn’t verify the local sign-in."
-      codexItem = Item(
+      providerItem = Item(
         id: "codex", title: "Codex CLI", detail: info,
-        ready: codex == .signedIn, button: "Sign in", action: .signIn)
+        ready: cli == .signedIn, button: "Sign in", action: .signIn)
     }
     let canControl = controller && permissions.accessibility == "ready"
     let meetings = on("meetings.enabled")
     let calendar = on("meetings.calendar.connected")
     integrations = [
-      codexItem,
+      providerItem,
       Item(
         id: "ask", title: "Ask project",
         detail: hasProject

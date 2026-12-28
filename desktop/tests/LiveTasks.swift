@@ -79,7 +79,12 @@ enum LiveTasks {
             let speech = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
             guard let text = speech?["text"] as? String, text.lowercased().contains("blue"),
                   text.lowercased().contains("green") else { throw Failure("Unexpected voice transcript") }
-            model.options.planner = .codex
+            model.providers.refresh()
+            try await wait("Codex selection") { !model.providers.busy }
+            guard model.defaultProvider?.id == "codex" else {
+                throw Failure("The opt-in Codex check requires Codex as the selected CLI.")
+            }
+            model.options.planner = .cli
             model.draft = text
             model.submit()
             guard let task = model.task, task.stage == .review, task.target == app,

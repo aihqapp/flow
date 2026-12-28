@@ -3,10 +3,11 @@ import Foundation
 
 struct TaskOptions {
     enum Planner: String, CaseIterable {
-        case offline = "Offline", codex = "Codex CLI", local = "Local model"
+        case offline = "Offline", cli = "Default CLI", local = "Local model"
     }
 
     var planner = Planner.offline
+    var cli: AIProvider?
     var localModel = ""
     var vision = false
     var allowSwitch = false
@@ -15,19 +16,24 @@ struct TaskOptions {
     var provider: String {
         switch planner {
         case .offline: return "offline"
-        case .codex: return "codex"
+        case .cli: return cli?.id ?? ""
         case .local: return "local:" + localModel.trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
 
     var validProvider: Bool {
+        if planner == .cli { return cli?.installed == true && cli?.planner == true }
         guard planner == .local else { return true }
         let parts = provider.dropFirst("local:".count).split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2, let port = UInt16(parts[0]), port > 0 else { return false }
         return (1...256).contains(parts[1].utf8.count) && parts[1].rangeOfCharacter(from: .controlCharacters) == nil
     }
 
-    var capturesWindow: Bool { !browser && planner != .offline && vision }
+    var cliLabel: String { cli?.label ?? Planner.cli.rawValue }
+    var plannerLabel: String { planner == .cli ? cliLabel : planner.rawValue }
+    var reviewLabel: String { planner == .local ? "Local model · " + localModel : plannerLabel }
+    var supportsImages: Bool { planner == .local || (planner == .cli && cli?.id == "codex") }
+    var capturesWindow: Bool { !browser && supportsImages && vision }
 }
 
 // Receipts stay in memory unless local undo storage was explicitly enabled.
@@ -98,6 +104,11 @@ final class FlowTask: ObservableObject {
 
     func start() {
         guard stage == .review else { return }
+        guard options.validProvider else {
+            stage = .failed
+            status = "Choose an available planner and review the task again."
+            return
+        }
         guard options.browser || redo != nil || targets.isCurrent(target), Self.accepts(goal) else {
             stage = .failed
             status = "Check the goal and choose a running app."

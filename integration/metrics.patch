@@ -1,0 +1,65 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -78,6 +78,7 @@
+ mod parakeet;
+ #[cfg(target_os = "macos")]
+ mod flow_pin;
++mod flow_metrics;
+ mod paste;
+ #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
+ mod personal_commands;
+--- a/src/history/worker.rs
++++ b/src/history/worker.rs
+@@ -190,7 +190,11 @@
+             .spawn(move || {
+                 let initial_save = {
+                     let _signal = ReadyOnDrop(worker_ready);
+-                    let loaded = HistoryStore::open_deferred(worker_path, retention, clock());
++                    let now = clock();
++                    let loaded = HistoryStore::open_deferred(worker_path, retention, now);
++                    if !retention.is_off() {
++                        crate::flow_metrics::seed(&loaded, now);
++                    }
+                     let dirty = loaded.unsaved || loaded.prune_pending;
+                     *worker_store.lock().unwrap_or_else(|e| e.into_inner()) = loaded;
+                     dirty
+@@ -227,7 +231,24 @@
+ 
+     /// Records `draft` in memory at once; the worker saves it right after.
+     pub fn record(&self, draft: HistoryDraft) -> io::Result<Option<u64>> {
+-        self.synced().record(draft, now_ms())
++        let now = now_ms();
++        let words = draft.final_text.split_whitespace().count() as u64;
++        let audio_ms = draft.audio_ms;
++        let result = self.synced().record(draft, now)?;
++        if result.is_some() {
++            crate::flow_metrics::record(now, words, audio_ms);
++        }
++        Ok(result)
++    }
++
++    pub(crate) fn flow_each_retained(&self, mut visit: impl FnMut(&HistoryEntry)) {
++        let store = self.synced_read();
++        let cutoff = store.retention.cutoff(now_ms());
++        for row in store.entries() {
++            if !row.cancelled && cutoff.is_none_or(|ms| row.timestamp_ms >= ms) {
++                visit(row);
++            }
++        }
+     }
+ 
+     /// Labs › YOLO mode: entry `id` was a send whose Return never went.
+@@ -322,7 +343,12 @@
+     }
+ 
+     pub fn set_retention(&self, retention: HistoryRetention) -> io::Result<()> {
+-        self.synced().set_retention(retention, now_ms())
++        let now = now_ms();
++        let mut store = self.synced();
++        let starting = store.retention.is_off() && !retention.is_off();
++        store.set_retention(retention, now)?;
++        if starting { crate::flow_metrics::seed(&store, now); }
++        Ok(())
+     }
+ 
+     /// Bounded snapshot of matching entries, newest first.

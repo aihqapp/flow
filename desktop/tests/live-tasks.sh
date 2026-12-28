@@ -11,7 +11,7 @@ export FLOW_DATA_DIR="$work/data"
 trap 'rm -r "$work"' EXIT
 # A command-line executable uses its directory as Bundle.main.bundleURL.
 ln -s "$app/Contents" "$work/Contents"
-swiftc -swift-version 5 -parse-as-library desktop/{Bridge,Targets,FlowTask,VoiceModel}.swift \
+swiftc -swift-version 5 -parse-as-library desktop/{Bridge,AIProvider,Targets,FlowTask,Design,AskMarkdown,AskSpeaker,Grill,VoiceReply,ConversationMic,VoiceModel}.swift \
     desktop/tests/LiveTasks.swift -o "$work/live-tasks"
 if [[ "${FLOW_TEST_CODEX:-}" == 1 ]]; then
     /usr/bin/say -v Samantha -o "$work/goal.aiff" "Press the blue button once, then press the green button once."

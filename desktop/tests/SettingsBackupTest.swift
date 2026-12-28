@@ -1,8 +1,85 @@
 import Foundation
 
+private final class PhotoFixture: URLProtocol {
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override func stopLoading() {}
+  override func startLoading() {
+    let url = request.url!
+    precondition(url.host == "lh3.googleusercontent.com" && url.scheme == "https")
+    precondition(request.value(forHTTPHeaderField: "Authorization") == nil)
+    precondition(request.value(forHTTPHeaderField: "Cookie") == nil)
+    precondition(!request.httpShouldHandleCookies && request.timeoutInterval == 5)
+    let route = url.lastPathComponent
+    var size = 1
+    var status = 200
+    var type = "image/png"
+    switch route {
+    case "png": size = 256 * 1024
+    case "jpeg", "webp": type = "image/" + route
+    case "empty": size = 0
+    case "large": size = 256 * 1024 + 1
+    case "html": type = "text/html"
+    case "redirect": status = 302
+    case "offline":
+      client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+      return
+    default: fatalError("Unexpected thumbnail request")
+    }
+    // Omit Content-Length to exercise the streaming cap.
+    let response = HTTPURLResponse(
+      url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": type])!
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data(repeating: 42, count: size))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+}
+
 @main
 struct SettingsBackupTest {
+  static func profile() async throws {
+    let base = "https://lh3.googleusercontent.com/"
+    let drive = SettingsDrive(token: "fixture") { request in
+      precondition(request.url?.path == "/drive/v3/about")
+      precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture")
+      let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
+      let fields = URLQueryItem(
+        name: "fields", value: "user(permissionId,emailAddress,displayName,photoLink)")
+      precondition(query == [fields])
+      return Data(
+        #"{"user":{"permissionId":"A","displayName":"Ada","photoLink":"\#(base)png"}}"#.utf8)
+    }
+    let account = try await drive.account()
+    precondition(account.displayName == "Ada" && account.photoLink == base + "png")
+    let malformed = SettingsDrive(token: "fixture") { _ in
+      Data(#"{"user":{"permissionId":"A","photoLink":123,"displayName":false}}"#.utf8)
+    }
+    let fallback = try await malformed.account()
+    precondition(fallback.permissionId == "A")
+    precondition(fallback.photoLink == nil && fallback.displayName == nil)
+
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [PhotoFixture.self]
+    config.httpAdditionalHeaders = ["Authorization": "Bearer fixture", "Cookie": "test=true"]
+    for link in [
+      "", "http://lh3.googleusercontent.com/a", "https://googleusercontent.com/a",
+      "https://other.example/a", "https://lh3.googleusercontent.com.other.example/a",
+      "https://evil.example#@lh3.googleusercontent.com/a", "https://.googleusercontent.com/a",
+      "https://user:pass@lh3.googleusercontent.com/a", "https://lh3.googleusercontent.com:443/a",
+      "https://lh3.googleusercontent.com:badport/a", "https://lh3.googleusercontent.com:8443/a",
+      base + "empty", base + "large", base + "html", base + "redirect", base + "offline",
+    ] {
+      let result = await GoogleProfilePhoto.fetch(link, configuration: config)
+      precondition(result == nil)
+    }
+    for type in ["png", "jpeg", "webp"] {
+      let result = await GoogleProfilePhoto.fetch(base + type, configuration: config)
+      precondition(result?.count == (type == "png" ? 256 * 1024 : 1))
+    }
+  }
+
   static func main() async throws {
+    try await profile()
     let source = Data(
       #"{"status":"done","settings":[{"key":"sound_effects","value":true,"writable":true,"available":true},{"key":"labs.dictation_style_choice","value":"casual","writable":true,"available":true},{"key":"labs.keep_recordings","value":true,"writable":true,"available":true},{"key":"labs.modes_editor","value":true,"writable":false,"available":true},{"key":"dictation_processing.modes","value":[{"command":"hidden"}],"writable":true,"available":true}]}"#
         .utf8)
@@ -52,6 +129,6 @@ struct SettingsBackupTest {
       precondition(problem == .conflict)
     }
     print(
-      "Preferences round trip, filtering, callback validation and Drive conflict handling passed.")
+      "Google profile photos, preferences, callback validation and Drive conflict handling passed.")
   }
 }

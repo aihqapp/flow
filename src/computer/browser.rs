@@ -135,10 +135,7 @@ struct Session<'a> {
 }
 
 pub fn run(goal: &str, provider: &str) -> Result<Value> {
-    ensure!(
-        provider == "offline" || provider == "codex" || provider.starts_with("local:"),
-        "Unknown browser planner."
-    );
+    crate::providers::check_planner(provider, false)?;
     check_text(goal)?;
     send(json!({"event":"progress","text":"Opening a temporary browser…","paused":false}))?;
     let inbox = Inbox::open(Some(Duration::from_secs(1800)));

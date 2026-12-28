@@ -22,7 +22,7 @@ struct BrowserReview: View {
         if options.planner == .offline {
             Label("Offline commands · No model sharing", systemImage: "lock")
         } else {
-            Label(options.planner == .codex ? "Codex CLI" : "Local model · " + options.localModel, systemImage: "network")
+            Label(options.reviewLabel, systemImage: "network")
             Text("The planner receives goals, replies, steps, tab titles and addresses, page text, links and controls. Keep personal information out of this browser.")
         }
         Text("Review each change. Finish closes all temporary tabs and clears browser undo. Website actions can persist.")

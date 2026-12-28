@@ -2,47 +2,13 @@ import AVFoundation
 import AppKit
 import SwiftUI
 
-/// No shell, terminal, account details or credentials pass through this view.
-/// Codex owns its browser sign-in and credential storage.
-private enum SetupCodex {
-  static func run(login: Bool) async throws -> MacSetup.Codex {
-    let env = desktopEnvironment()
-    let paths = (env["PATH"] ?? "").split(separator: ":").map {
-      URL(fileURLWithPath: String($0)).appendingPathComponent("codex")
-    }
-    guard let cli = paths.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) })
-    else { return .missing }
-    let job = Process()
-    job.executableURL = cli
-    job.arguments = login ? ["login"] : ["login", "status"]
-    job.environment = env
-    job.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-    job.standardInput = FileHandle.nullDevice
-    job.standardOutput = FileHandle.nullDevice
-    job.standardError = FileHandle.nullDevice
-    try Task.checkCancellation()
-    try job.run()
-    defer { if job.isRunning { job.terminate() } }
-    let deadline = ContinuousClock.now.advanced(by: .seconds(login ? 180 : 5))
-    while job.isRunning {
-      if ContinuousClock.now >= deadline { return .unknown }
-      try await Task.sleep(for: .milliseconds(100))
-    }
-    guard job.terminationReason == .exit else { return .unknown }
-    switch job.terminationStatus {
-    case 0: return .signedIn
-    case 1: return .signedOut
-    default: return .unknown
-    }
-  }
-}
-
 struct MacSetupView: View {
   let store: SettingsStore
   let attention: [String]
   let syncedAt: Date?
   let open: (String) -> Void
   @StateObject private var model = MacSetupMonitor()
+  @ObservedObject private var providers = AIProviderStore.shared
 
   private func rows(_ items: [MacSetup.Item], required: Bool = false) -> some View {
     VStack(spacing: 0) {
@@ -80,7 +46,7 @@ struct MacSetupView: View {
         Text("Finish setting up this Mac").font(.title3.bold())
         Spacer()
         if model.checking { ProgressView().controlSize(.small) }
-        Button("Check again") { model.refresh += 1 }.disabled(model.checking)
+        Button("Check again") { providers.refresh(); model.refresh += 1 }.disabled(model.checking)
       }
       if !model.message.isEmpty {
         Text(model.message).font(.callout).foregroundStyle(.secondary).fixedSize(
@@ -97,13 +63,18 @@ struct MacSetupView: View {
             rows(report.review)
             Text("Optional tools").font(.headline).padding(.top, 6)
             rows(report.integrations)
-            Text("Return to General → Settings sync with Google to check your progress.")
+            Text("Open your account in the top right to check your progress.")
               .font(.callout).foregroundStyle(.secondary)
           }.padding(.trailing, 10).padding(.vertical, 3)
         }
       } else {
         Spacer(minLength: 0)
       }
+    }
+    .onAppear { providers.refresh() }
+    .onChange(of: providers.catalog) { _, _ in model.refresh += 1 }
+    .sheet(isPresented: $model.chooseProvider) {
+      AIProviderView(store: providers) { model.chooseProvider = false }
     }
     .task(id: model.refresh) { await model.inspectMac(store: store, attention: attention) }
     .onChange(of: syncedAt) { _, _ in model.refresh += 1 }
@@ -119,6 +90,7 @@ struct MacSetupView: View {
 @MainActor
 final class MacSetupMonitor: ObservableObject {
   @Published var report: MacSetup?
+  @Published var chooseProvider = false
   @Published var refresh = 0
   @Published var checking = false
   @Published var login: Task<Void, Never>?
@@ -140,11 +112,20 @@ final class MacSetupMonitor: ObservableObject {
         )
       }.value
       try Task.checkCancellation()
-      let codex = (try? await SetupCodex.run(login: false)) ?? .unknown
+      let cli: MacSetup.CLI
+      if let current = AIProviderStore.shared.catalog?.selected {
+        if current.supportsThreads {
+          cli = (try? await SetupCodex.run(current.path, login: false)) ?? .unknown
+        } else {
+          cli = .alternate(current.label, installed: current.installed)
+        }
+      } else {
+        cli = .undetected
+      }
       try Task.checkCancellation()
       report = try MacSetup(
         status: reports.status, settings: reports.settings, attention: attention,
-        screenAccess: CGPreflightScreenCaptureAccess(), codex: codex,
+        screenAccess: CGPreflightScreenCaptureAccess(), cli: cli,
         hasProject: hasProject, controller: controller)
     } catch {
       guard !Task.isCancelled else { return }
@@ -194,13 +175,15 @@ final class MacSetupMonitor: ObservableObject {
       visit(privacy + "Accessibility")
     case .screen:
       if CGRequestScreenCaptureAccess() { refresh += 1 } else { visit(privacy + "ScreenCapture") }
+    case .provider: chooseProvider = true
     case .installCodex: visit("https://developers.openai.com/codex/cli/")
     case .signIn:
-      guard login == nil else { return }
+      guard login == nil, let selected = AIProviderStore.shared.catalog?.selected,
+        selected.supportsThreads else { return }
       message = "Finish signing in to Codex in your browser."
       login = Task {
         defer { login = nil }
-        let result = try? await SetupCodex.run(login: true)
+        let result = try? await SetupCodex.run(selected.path, login: true)
         guard !Task.isCancelled else { return }
         if result == .signedIn {
           refresh += 1

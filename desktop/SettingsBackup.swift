@@ -2,12 +2,7 @@ import AppKit
 import Security
 import SwiftUI
 
-// The refresh token remains in the login Keychain on this Mac. The file
-// contains only an account binding, never a usable grant.
-private struct LinkedAccount: Codable, Sendable {
-  let client: String
-  let user: String
-  var binding: String { client + "/" + user }
+private extension LinkedAccount {
   var query: [String: Any] {
     [
       kSecClass as String: kSecClassGenericPassword,
@@ -52,11 +47,14 @@ private final class SyncModel: ObservableObject {
   @Published var linked = false
   @Published var status = ""
   @Published var account = ""
+  @Published var displayName = ""
+  let avatar = GoogleAvatar(store: .current)
   @Published var clientReady = false
   @Published var conflicts: [String] = []
   @Published var attention: [String] = []
   @Published var summary = ""
   @Published var lastSync: Date?
+  private(set) var badge = GoogleAccountBadge.signedOut
   private var link: LinkedAccount?
   private var session: GoogleSignIn.Session?
   private var coordinator: SettingsCoordinator?
@@ -72,8 +70,17 @@ private final class SyncModel: ObservableObject {
     do {
       link = try store.read(store.accountFile)
       linked = link != nil
-      if linked { next = Date().addingTimeInterval(2) }
-    } catch { status = "Couldn’t read the linked account. Sign in to reconnect." }
+      if let link {
+        badge = GoogleAccountBadge.linked
+        avatar.restore(for: link)
+        next = Date().addingTimeInterval(2)
+      } else {
+        avatar.clear()
+      }
+    } catch {
+      badge = GoogleAccountBadge.reconnect
+      status = "Couldn’t read the linked account. Sign in to reconnect."
+    }
     timer = Task { [weak self] in
       while !Task.isCancelled {
         try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -139,9 +146,13 @@ private final class SyncModel: ObservableObject {
         try? await Task.detached { try target.remove() }.value
         throw TransferError.settings
       }
+      FlowMetrics.accountChanged()
     }
     link = target
-    account = info.emailAddress ?? "Connected to Google Drive"
+    displayName = info.displayName?.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") ?? ""
+    account = info.emailAddress ?? ""
+    badge = GoogleAccountBadge.connected(displayName.isEmpty ? account : displayName)
+    avatar.refresh(for: target, link: info.photoLink, force: manual)
     linked = true
     session = auth
     if coordinator == nil {
@@ -172,6 +183,11 @@ private final class SyncModel: ObservableObject {
         let modes = current.values.keys.filter { $0.hasPrefix("mode/") }.count
         summary =
           "\(labs) Labs settings  ·  \(modes) app modes  ·  \(current.prompts.count) prompts"
+        if result.conflicts.isEmpty,
+          let prior = result.snapshot.compactMap({ $0.copy.oldFlowV1 }).first
+        {
+          summary += "  ·  \(prior.words.formatted()) words from old Flow"
+        }
         observed = marker
         next = Date().addingTimeInterval(60)
         if conflicts.isEmpty {
@@ -185,7 +201,10 @@ private final class SyncModel: ObservableObject {
         observed = store.marker
         if let issue = error as? TransferError {
           status = issue.rawValue
+          if issue == .config { badge = GoogleAccountBadge.reconnect }
           if issue == .auth || issue == .keychain || issue == .wrongAccount {
+            if issue == .wrongAccount { avatar.clear() }
+            badge = GoogleAccountBadge.reconnect
             session = nil
             next = Date.distantFuture
           }
@@ -210,18 +229,52 @@ private final class SyncModel: ObservableObject {
         if FileManager.default.fileExists(atPath: store.accountFile.path) {
           try FileManager.default.removeItem(at: store.accountFile)
         }
+        FlowMetrics.accountChanged()
         link = nil
+        let photoRemoved = avatar.clear()
         session = nil
         coordinator = nil
         linked = false
+        badge = GoogleAccountBadge.signedOut
         account = ""
+        displayName = ""
         summary = ""
         lastSync = nil
         conflicts = []
         attention = []
         next = Date.distantFuture
-        status = "Signed out. Settings remain on this Mac."
-      } catch { status = TransferError.keychain.rawValue }
+        status = photoRemoved
+          ? "Signed out. Settings remain on this Mac."
+          : "Signed out. Flow couldn’t remove the cached profile photo from this Mac."
+      } catch {
+        badge = GoogleAccountBadge.reconnect
+        status = TransferError.keychain.rawValue
+      }
+    }
+  }
+}
+
+private struct GoogleIdentity: View {
+  @ObservedObject var avatar: GoogleAvatar
+  let name: String
+  let email: String
+
+  var body: some View {
+    HStack(spacing: 10) {
+      Group {
+        if let image = avatar.image {
+          Image(decorative: image, scale: 2).resizable()
+        } else {
+          Image(systemName: "person.crop.circle").resizable().foregroundStyle(.secondary)
+        }
+      }
+      .frame(width: 42, height: 42).clipShape(Circle()).accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(name.isEmpty ? (email.isEmpty ? "Google Drive" : email) : name).bold()
+        if !name.isEmpty && !email.isEmpty && email != name {
+          Text(email).font(.callout).foregroundStyle(.secondary)
+        }
+      }.lineLimit(1)
     }
   }
 }
@@ -246,7 +299,7 @@ private struct BackupView: View {
         }
       }
       if model.linked {
-        Text(model.account.isEmpty ? "Google Drive" : model.account).bold().lineLimit(1)
+        GoogleIdentity(avatar: model.avatar, name: model.displayName, email: model.account)
         if !model.summary.isEmpty { Text(model.summary).foregroundStyle(.secondary) }
         if !model.conflicts.isEmpty {
           ScrollView {
@@ -267,7 +320,7 @@ private struct BackupView: View {
         }.disabled(model.busy)
       } else {
         Text(
-          "Sign in with the same Google account on each Mac. Your writing styles, saved prompts, per-mode vocabulary, shortcuts and supported Labs sync through Google Drive while Flow Voice is running."
+          "Sign in with the same Google account on each Mac. Google Drive syncs writing styles, saved prompts, vocabulary, shortcuts and supported Labs while Flow Voice is running."
         )
         Text(
           "On first sign-in, saved Drive choices replace matching local settings. New local items are uploaded. Only sign in to the account that should receive these settings."
@@ -280,13 +333,16 @@ private struct BackupView: View {
           }
         }.disabled(model.busy)
       }
+      Text(
+        "Google Sync includes usage totals and any saved reading score. It skips dictation text and recordings."
+      ).font(.callout).foregroundStyle(.secondary)
       Divider()
       if setup {
         MacSetupView(
           store: .current, attention: model.attention, syncedAt: model.lastSync, open: open)
         Divider()
       } else if !model.linked {
-        Text("Audio, histories, Scratchpad drafts, sign-ins and executable rules stay on this Mac.")
+        Text("Scratchpad drafts, sign-ins and executable rules also stay on this Mac.")
           .font(.callout).foregroundStyle(.secondary)
       }
       HStack {
@@ -306,6 +362,18 @@ private struct BackupView: View {
 @_cdecl("flow_sync_start")
 @MainActor public func flowSyncStart() { SyncModel.shared.start() }
 
+// Polled by the header. Only the existing sync worker touches Drive and Keychain.
+@_cdecl("flow_account_badge")
+@MainActor public func flowAccountBadge() -> UInt32 { SyncModel.shared.badge }
+
+@_cdecl("flow_account_photo_revision")
+@MainActor public func flowAccountPhotoRevision() -> UInt64 { SyncModel.shared.avatar.revision }
+
+@_cdecl("flow_account_photo")
+@MainActor public func flowAccountPhoto(_ bytes: UnsafeMutablePointer<UInt8>, _ capacity: Int) -> Int {
+  SyncModel.shared.avatar.copyPixels(to: bytes, capacity: capacity)
+}
+
 @_cdecl("flow_settings_backup")
 @MainActor public func flowSettingsBackup(
   _ navigate: @escaping @convention(c) (UnsafePointer<CChar>) -> Void
@@ -319,6 +387,7 @@ private struct BackupView: View {
     contentRect: NSRect(x: 0, y: 0, width: 530, height: 320), styleMask: [.titled],
     backing: .buffered, defer: false)
   sheet.isReleasedWhenClosed = false
+  sheet.appearance = parent.appearance
   var destination: String?
   let host = NSHostingView(
     rootView: BackupView(model: model, window: sheet) { [weak sheet] key in
