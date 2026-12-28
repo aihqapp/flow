@@ -1,0 +1,254 @@
+--- a/src/macos_rune/status_item.rs
++++ b/src/macos_rune/status_item.rs
+@@ -212,7 +212,7 @@
+         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+             match item.action() {
+                 Some(action) if action == sel!(toggleFlowPin:) => {
+-                    let title = crate::flow_pin::name().map_or_else(
++                    let title = crate::flow_pin::display_name().map_or_else(
+                         || "Pin dictation to this field".to_owned(),
+                         |app| format!("Unpin dictation from {app}"),
+                     );
+--- a/src/rune_ui/flow_panes.rs
++++ b/src/rune_ui/flow_panes.rs
+@@ -412,7 +412,7 @@
+ }
+ 
+ pub(super) fn unpin(p: Paint) -> Option<El> {
+-    let name = crate::flow_pin::name()?;
++    let name = crate::flow_pin::display_name()?;
+     let title = format!("Unpin · {}", name.chars().take(15).collect::<String>());
+     Some(
+         button(p, "unpin", &title, ButtonKind::Secondary, |_, _| {
+--- a/src/rune_hud/hover_lock.rs
++++ b/src/rune_hud/hover_lock.rs
+@@ -84,6 +84,10 @@
+     mounted_sensor: [AtomicU32; 4],
+     /// Whether the last `view()` showed Submit rather than Lock.
+     last_view_submit: AtomicBool,
++    /// The pin tip shares the click-through live text plate. Clear it even
++    /// when a recording ends without a pointer exit.
++    #[cfg(target_os = "macos")]
++    pin_hovered: bool,
+     /// When Lock was clicked on the HUD, for [`SUBMIT_GUARD`].
+     pub(super) locked_at: Option<Instant>,
+ }
+@@ -98,6 +102,8 @@
+             zone_mounted: AtomicBool::new(false),
+             mounted_sensor: std::array::from_fn(|_| AtomicU32::new(0)),
+             last_view_submit: AtomicBool::new(false),
++            #[cfg(target_os = "macos")]
++            pin_hovered: false,
+             locked_at: None,
+         }
+     }
+@@ -154,9 +160,23 @@
+     /// Disarms hover and hit-region input immediately while letting the wing
+     /// spring smoothly retract to zero.
+     pub(super) fn disarm(&mut self, overlay: Option<&OverlayHandle<Hud>>) {
++        #[cfg(target_os = "macos")]
++        self.set_pin_hint(None);
+         self.hovered = false;
+         POINTER_OVER_HUD.store(false, Ordering::Release);
+         self.set_input(OverlayInput::None, overlay);
++    }
++
++    #[cfg(target_os = "macos")]
++    fn set_pin_hint(&mut self, recording: Option<u64>) {
++        let message = recording.and_then(|id| {
++            let (active, pinned, refused) = crate::flow_pin::button()?;
++            (id == active).then(|| pin_labels(pinned, refused).1)
++        });
++        if self.pin_hovered || message.is_some() {
++            self.pin_hovered = message.is_some();
++            crate::rune_ui::live_text::set_pin_hint(message);
++        }
+     }
+ 
+     /// Resets hover completely when the HUD hides so the next show starts clean.
+@@ -390,6 +410,7 @@
+             (action_btn, geom.action_btn)
+         {
+             let rect = [bx - hx, by - hy, bw, bh];
++            #[cfg(target_os = "macos")]
+             if !hud.model.is_demo()
+                 && let Some((id, pinned, refused)) = crate::flow_pin::button()
+             {
+@@ -511,25 +532,41 @@
+     Color { r, g, b, a }
+ }
+ 
++#[cfg(target_os = "macos")]
+ static PIN_ICON: Icon = Icon {
+     name: "flow-hud-pin",
+     view: 16.0,
+     body: r#"<path d="M5 2.5h6M6 2.5v4L3.5 10h9L10 6.5v-4M8 10v4" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>"#,
+ };
+ 
++#[cfg(target_os = "macos")]
++fn pin_labels(pinned: bool, refused: bool) -> (String, String, Color) {
++    if refused {
++        return (
++            "Retry pinning dictation".into(),
++            "Pin unavailable. Check the field and start a new dictation.".into(),
++            rgba(0.83, 0.22, 0.18, 1.0),
++        );
++    }
++    if pinned {
++        let destination =
++            crate::flow_pin::display_name().unwrap_or_else(|| "the saved field".into());
++        return (
++            format!("Unpin dictation from {destination}"),
++            format!("Pinned to {destination}"),
++            rgba(0.04, 0.53, 0.40, 1.0),
++        );
++    }
++    ("Pin dictation".into(), "Pin dictation to this field".into(), rgba(1.0, 1.0, 1.0, 0.12))
++}
++
++#[cfg(target_os = "macos")]
+ fn pin_button(
+     id: u64, pinned: bool, refused: bool, [x, y, w, h]: [f32; 4],
+     opacity: f32, scale: f32, clickable: bool,
+ ) -> El {
+-    let (label, tint) = if refused {
+-        ("Pin unavailable. Return to the original editable field or use Paste last.",
+-         rgba(0.83, 0.22, 0.18, 1.0))
+-    } else if pinned {
+-        ("Unpin dictation", rgba(0.04, 0.53, 0.40, 1.0))
+-    } else {
+-        ("Pin dictation to this field", rgba(1.0, 1.0, 1.0, 0.12))
+-    };
+-    let mut btn = el().key("flow-hud-pin").role("button").label(label).help(label)
++    let (label, help, tint) = pin_labels(pinned, refused);
++    let mut btn = el().key("flow-hud-pin").role("button").label(label).help(help)
+         .absolute(x, y).size(w, h).radius(h * 0.5).center().fill(tint)
+         .opacity(opacity).scale(scale).transition(Transition::none())
+         .child(rune::icon(&PIN_ICON, (h * 0.66).round())
+@@ -538,9 +575,16 @@
+         btn = btn.cursor(Cursor::Pointer)
+             .hover(rgba(1.0, 1.0, 1.0, 0.18))
+             .press(rgba(1.0, 1.0, 1.0, 0.28))
++            .on_hover_change(move |hud: &mut Hud, inside, _| {
++                let visible = inside && hud.can_hover_lock() && !hud.model.is_demo();
++                hud.hover.set_pin_hint(visible.then_some(id));
++            })
+             .on_press(move |hud: &mut Hud| {
+                 if hud.can_hover_lock() && !hud.model.is_demo() {
+                     crate::flow_pin::press(id);
++                    if hud.hover.pin_hovered {
++                        hud.hover.set_pin_hint(Some(id));
++                    }
+                     hud.animating.store(true, Ordering::Release);
+                 }
+             });
+--- a/src/rune_ui/live_text.rs
++++ b/src/rune_ui/live_text.rs
+@@ -40,6 +40,9 @@
+     /// Why the last dictation failed, shown instead of the live words while
+     /// it lasts.
+     failure: Option<String>,
++    // Hovering Pin temporarily shows its destination. Live partials keep
++    // updating behind it and a failure or cancel notice always wins.
++    pin_hint: Option<String>,
+     /// Whether live words are being published (a recording is showing text).
+     live: bool,
+     /// Whether the overlay is on screen. Every change happens in an overlay
+@@ -72,9 +75,9 @@
+         self.shown = shown;
+     }
+ 
+-    /// Nothing live or failed remains to justify the plate.
++    /// Nothing remains to justify the plate.
+     fn should_hide(&self) -> bool {
+-        !self.live && self.failure.is_none()
++        !self.live && self.failure.is_none() && self.pin_hint.is_none()
+     }
+ }
+ 
+@@ -265,6 +268,33 @@
+     });
+ }
+ 
++/// Reuse the existing click-through plate, including its screen placement
++/// and width cap, without starting a timer or replacing a failure notice.
++#[cfg(target_os = "macos")]
++pub(crate) fn set_pin_hint(message: Option<String>) {
++    let (Some(overlay), Some(place)) = (LIVE.get(), PLACE.get().copied()) else {
++        return;
++    };
++    let handle = overlay.clone();
++    overlay.update(move |plate, tx| {
++        plate.pin_hint = message;
++        tx.instant();
++        if plate.should_hide() {
++            if plate.shown {
++                // Don't reveal stale words kept for an earlier fade.
++                plate.stable.clear();
++                plate.tentative.clear();
++                handle.fade_out(FADE);
++                plate.mark_shown(false);
++            }
++        } else if !plate.shown {
++            place().apply(&handle);
++            handle.show();
++            plate.mark_shown(true);
++        }
++    });
++}
++
+ /// Shows `message` as a one-line notice beside the HUD for
+ /// [`FAILURE_VISIBLE`], replacing any live words until it leaves or a new
+ /// capture starts.
+@@ -448,6 +478,14 @@
+             .truncate()
+             .font(p.k.ty.ui)
+             .color(p.danger());
++        return root.child(plate(&p, line));
++    }
++    if let Some(message) = &plate_state.pin_hint {
++        let line = text(message.clone())
++            .key("flow-pin-hint")
++            .truncate()
++            .font(p.k.ty.ui)
++            .color(p.text());
+         return root.child(plate(&p, line));
+     }
+     if plate_state.stable.trim().is_empty() && plate_state.tentative.trim().is_empty() {
+@@ -695,6 +733,36 @@
+         assert!(rect(&rt, "failure").is_some());
+         assert!(rect(&rt, "stable").is_none());
+         assert!(rect(&rt, "tentative").is_none());
++    }
++
++    #[test]
++    fn pin_hint_fits_the_plate_and_yields_to_notices() {
++        let mut plate = Plate {
++            pin_hint: Some(format!("Pinned to ChatGPT · {LONG}")),
++            ..Plate::default()
++        };
++        assert!(!plate.should_hide());
++        plate.set_words(SHORT.into(), String::new());
++        let mut rt = runtime_plate(plate, true);
++        let [x, _, w, h] = rect(&rt, "plate").unwrap();
++        assert!(x >= 0.0 && x + w <= SIZE.0);
++        assert_eq!(h, PLATE_H);
++        assert!(rect(&rt, "flow-pin-hint").is_some());
++        assert!(rect(&rt, "stable").is_none());
++        rt.state.show_failure("Recording failed".into());
++        rt.invalidate();
++        rt.settle_all();
++        rt.frame(0.0);
++        assert!(rect(&rt, "failure").is_some());
++        assert!(rect(&rt, "flow-pin-hint").is_none());
++        assert!(rt.state.take_failure());
++        rt.state.pin_hint = None;
++        rt.invalidate();
++        rt.settle_all();
++        rt.frame(0.0);
++        assert!(rect(&rt, "stable").is_some());
++        rt.state.words_ended();
++        assert!(rt.state.should_hide());
+     }
+ 
+     #[test]

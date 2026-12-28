@@ -1,0 +1,120 @@
+--- a/src/rune_ui/capture_capsule/flow.rs
++++ b/src/rune_ui/capture_capsule/flow.rs
+@@ -3090,7 +3090,7 @@
+                     "ses_1",
+                 ),
+                 ("Fix the capture tap", "hex", "ses_2"),
+-                ("Flow Voice release notes", "docs", "ses_3"),
++                ("Hex release notes", "docs", "ses_3"),
+             ])
+         };
+         let names = |query| -> Vec<String> {
+@@ -3107,7 +3107,7 @@
+         assert_eq!(
+             search(route(), "hex"),
+             [
+-                ("Flow Voice release notes".into(), "1 h ago".into()),
++                ("Hex release notes".into(), "1 h ago".into()),
+                 ("Fix the capture tap".into(), "hex · 1 h ago".into()),
+             ],
+             "titles first, and a folder match names its folder"
+@@ -3117,7 +3117,7 @@
+             ["Fix the capture tap"],
+             "title and folder"
+         );
+-        assert_eq!(names("ses_3"), ["Flow Voice release notes"], "the id");
++        assert_eq!(names("ses_3"), ["Hex release notes"], "the id");
+         assert!(names("hex search").is_empty(), "every word, in one session");
+     }
+ 
+@@ -3568,8 +3568,19 @@
+             assert_eq!(shown.why, None, "{why}");
+             assert!(shown.paste, "{why}");
+             assert!(shown.inspect, "{why}");
++            #[cfg(not(target_os = "macos"))]
+             assert_eq!(shown.ask, None, "{why}");
+             assert_eq!(flow.keys(), None, "{why}");
++            #[cfg(target_os = "macos")]
++            {
++                assert_eq!(shown.ask.as_deref(), Some("Send to…"), "{why}");
++                assert!(flow.input(Input::OpenList, 0.2).is_empty());
++                let (_, list) = done(&flow, 0.2).open.expect("Offline Ask picker");
++                assert!(list.rows.is_empty());
++                let (path, title) = list.draft.expect("Codex draft without OpenCode");
++                assert_eq!(path, std::path::Path::new("sample.scrawl"));
++                assert!(title.contains("Codex"));
++            }
+         }
+ 
+         // A saved folder rule that tried to send while OpenCode isn't running
+--- a/src/rune_ui/screenshot_thumbnail/editor/tests.rs
++++ b/src/rune_ui/screenshot_thumbnail/editor/tests.rs
+@@ -651,7 +651,7 @@
+     };
+     let dests = vec![
+         dest("Fix the picker", "hex", "ses_a"),
+-        dest("Flow Voice editor", "rune", "ses_b"),
++        dest("Hex editor", "rune", "ses_b"),
+         dest("Seer cards", "seer", "ses_c"),
+     ];
+     let names = |query| -> Vec<String> {
+@@ -660,7 +660,7 @@
+             .map(|d| d.name.clone())
+             .collect()
+     };
+-    assert_eq!(names("hex"), ["Flow Voice editor", "Fix the picker"]);
++    assert_eq!(names("hex"), ["Hex editor", "Fix the picker"]);
+     assert_eq!(names("ses_c"), ["Seer cards"]);
+     assert_eq!(names("").len(), 3);
+ }
+@@ -818,7 +818,7 @@
+     editor.listen(Listen::Recording, &mut tx);
+     let dest = Dest {
+         session: "ses_a".into(),
+-        name: "Flow Voice editor".into(),
++        name: "Hex editor".into(),
+         folder: None,
+     };
+     editor.deliver(Out::Send(dest.clone()), &mut tx);
+@@ -847,7 +847,7 @@
+     editor.deliver(
+         Out::Send(Dest {
+             session: "ses_a".into(),
+-            name: "Flow Voice editor".into(),
++            name: "Hex editor".into(),
+             folder: None,
+         }),
+         &mut tx,
+@@ -976,7 +976,7 @@
+                     sessions: Sessions::Ready(vec![
+                         Dest {
+                             session: "ses_a".into(),
+-                            name: "Flow Voice editor".into(),
++                            name: "Hex editor".into(),
+                             folder: Some("hex".into()),
+                         },
+                         Dest {
+--- a/src/rune_ui/capture_capsule/flow/words.rs
++++ b/src/rune_ui/capture_capsule/flow/words.rs
+@@ -19,7 +19,8 @@
+ /// in words a person would say, or nothing: the technical cause goes to
+ /// the log, never beside the message.
+ pub(super) fn plain_reason(error: &str) -> Option<String> {
+-    const MAX: usize = 44;
++    // Allow the branded Screen Recording permission notice.
++    const MAX: usize = 50;
+     let line = error.lines().next().unwrap_or_default().trim();
+     let lower = line.to_lowercase();
+     if lower.contains("could not reach server")
+--- a/src/rune_ui/capture_capsule/tests.rs
++++ b/src/rune_ui/capture_capsule/tests.rs
+@@ -710,7 +710,8 @@
+ 
+     // The margin is for words: the preview nests in the corner instead
+     // (`the_preview_nests_in_the_capsules_left_corners`).
+-    for text in ["Recent", "HOME", "SEER"] {
++    let recent = if cfg!(target_os = "macos") { "OpenCode · Recent" } else { "Recent" };
++    for text in [recent, "HOME", "SEER"] {
+         assert!(
+             near(worded(text)[0] - shell[0], 16.0),
+             "{text} off the list's margin"

@@ -1,9 +1,18 @@
-//! Questions in a trusted Git worktree. Codex discovers the project's
-//! instructions and skills itself. Flow never grants persistent project trust.
+//! One-off questions use the selected CLI in a trusted Git worktree.
+//! Saved conversations stay bound to the checkout and their provider.
+mod activity;
+pub(crate) use activity::{
+    Action, Stage, capture_provider, ceiling, progress, subscribe, tool_completed, tool_started,
+};
 mod conversations;
+mod grill;
+pub(crate) use grill::Grill;
 mod history;
 
-use crate::process::{bounded_text, capture, command, run};
+#[cfg(test)]
+use crate::process::run;
+use crate::process::{bounded_text, capture, command};
+use crate::provider::Cli;
 use anyhow::{Context, Result, ensure};
 use conversations::Conversation;
 use std::{
@@ -18,11 +27,15 @@ use tempfile::tempdir;
 use tempfile::tempfile;
 
 const ASK_TIMEOUT: Duration = Duration::from_secs(180);
-const INSTRUCTIONS: &str = "Answer this question about the current Git worktree. Follow applicable project instructions, relevant local skills and conventions. Inspect current files including uncommitted changes. Cite repository-relative paths for verified facts, distinguish inferences, and disclose missing access or unavailable skills. Answer only. Do not modify files, take external actions, request additional permissions or disclose secrets.\n\nQuestion:\n";
+// Mark named Flow turns so reopening can distinguish them from unrelated Codex events.
+const REQUEST: &str = "Flow Ask request:\n";
 
 pub enum ThreadSelection<'a> {
     ByName,
-    Reviewed(Option<&'a str>),
+    Reviewed {
+        expected: Option<&'a str>,
+        annotation: Option<&'a str>,
+    },
 }
 
 #[cfg_attr(test, derive(Debug))]
@@ -78,23 +91,50 @@ impl Workspace {
         &self.root
     }
 
-    pub fn ask(
+    pub fn ask_for(
         &self,
+        cli: Cli,
         question: &str,
         name: Option<&str>,
         selection: ThreadSelection<'_>,
     ) -> Result<Answer> {
         if let Some(name) = name {
+            ensure!(
+                cli == Cli::Codex,
+                "Named conversations use Codex. Choose a one-off question for this CLI."
+            );
             return self.ask_in(name, question, selection);
         }
         ensure!(
-            !matches!(selection, ThreadSelection::Reviewed(Some(_))),
+            matches!(
+                selection,
+                ThreadSelection::ByName
+                    | ThreadSelection::Reviewed {
+                        expected: None,
+                        annotation: None
+                    }
+            ),
             "Select a conversation to resume."
         );
+        ensure!(!question.trim().is_empty(), "Enter a question");
+        if cli != Cli::Codex {
+            self.verify()?;
+            let text = crate::isolated::cli_adapter::ask(
+                cli,
+                &cli.executable()?,
+                &self.directory,
+                question,
+                ASK_TIMEOUT,
+            )?;
+            self.verify()?;
+            return Ok(Answer { text, thread: None });
+        }
         self.turn(
-            &conversations::codex_path(&std::env::var_os("PATH").unwrap_or_default())?,
+            &cli.executable()?,
+            &crate::isolated::codex_home()?,
             question,
             ASK_TIMEOUT,
+            None,
             None,
         )
     }
@@ -110,13 +150,18 @@ impl Workspace {
     fn turn(
         &self,
         provider: &Path,
+        home: &Path,
         question: &str,
         timeout: Duration,
         conversation: Option<Conversation>,
+        annotation: Option<&str>,
     ) -> Result<Answer> {
         ensure!(!question.trim().is_empty(), "Enter a question");
         let mut input = tempfile()?;
-        write!(input, "{INSTRUCTIONS}{question}")?;
+        if conversation.is_some() {
+            input.write_all(REQUEST.as_bytes())?;
+        }
+        input.write_all(question.as_bytes())?;
         input.rewind()?;
 
         // Only the final message belongs in the answer. Keep the provider's
@@ -126,52 +171,61 @@ impl Workspace {
             .tempdir()?;
         let answer = scratch.path().join("answer");
         let mut codex = command(provider, &self.directory);
+        codex.arg("exec");
+        if conversation.is_none() {
+            codex.arg("--ephemeral");
+        }
+        // Inherit the CLI profile, including its tool and permission policy.
+        // Only explicit model choices in General override that profile.
+        codex.arg("--json").env("CODEX_HOME", home);
+        let options = crate::providers::Options::load(Cli::Codex)?;
+        if !options.model.is_empty() {
+            codex.arg("--model").arg(options.model);
+        }
+        if !options.effort.is_empty() {
+            codex
+                .arg("-c")
+                .arg(format!("model_reasoning_effort={}", options.effort));
+        }
         codex
-            .args([
-                "exec",
-                if conversation.is_some() {
-                    "--json"
-                } else {
-                    "--ephemeral"
-                },
-                "--sandbox",
-                "read-only",
-                "-c",
-                "approval_policy=\"never\"",
-                "-c",
-                "web_search=\"disabled\"",
-                "--ignore-user-config",
-                "--disable",
-                "apps",
-                "--disable",
-                "plugins",
-                "--disable",
-                "hooks",
-                "--cd",
-            ])
+            .arg("--cd")
             .arg(&self.directory)
             .arg("--output-last-message")
             .arg(&answer);
         if let Some(binding) = &conversation {
             binding.configure(&mut codex)?;
         }
+        if let Some(encoded) = annotation {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            let png = STANDARD
+                .decode(encoded)
+                .ok()
+                .context("Invalid annotation")?;
+            ensure!(
+                conversation.is_some()
+                    && png.len() <= 1024 * 1024
+                    && png.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"),
+                "Expected an edited PNG up to 1 MiB"
+            );
+            // Codex interprets commas as image argument separators. No
+            // user-supplied file path or original capture ever crosses over.
+            let path = scratch.path().join("annotation.png");
+            ensure!(
+                !path.as_os_str().as_encoded_bytes().contains(&b','),
+                "Unsupported temporary folder"
+            );
+            fs::write(&path, png)?;
+            codex.arg("--image").arg(path);
+        }
         codex.arg("-").stdin(input);
         self.verify()?;
-        let pending = if let Some(conversation) = conversation {
-            Some((
-                conversation,
-                capture(codex, timeout, "Codex", 8 * 1024 * 1024)?,
-            ))
-        } else {
-            run(codex, timeout, "Codex")?;
-            None
-        };
+        let events = capture_provider(codex, timeout, "Codex", 8 * 1024 * 1024, Cli::Codex)?;
         let text = bounded_text(
             File::open(answer).context("Codex returned no answer")?,
             1024 * 1024,
         )?;
         ensure!(!text.trim().is_empty(), "Codex returned an empty answer");
-        let thread = if let Some((conversation, events)) = pending {
+        let thread = if let Some(conversation) = conversation {
             self.verify()?;
             Some(conversation.finish(self, &events)?)
         } else {

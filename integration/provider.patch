@@ -1,0 +1,11 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -22,6 +22,8 @@
+ #[cfg(hex_capture)]
+ mod agent_install;
+ mod app_paths;
++use app_paths::flow_profile;
++mod provider;
+ #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
+ mod app_settings;
+ #[cfg(target_os = "macos")]

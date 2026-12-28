@@ -1,5 +1,5 @@
 //! Providers suggest one step. Only the task engine can request approval or dispatch it.
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::atomic::AtomicBool, time::Duration};
@@ -78,13 +78,11 @@ pub fn plan(
             "Invalid window image"
         );
     }
-    let output = if provider == "codex" {
-        crate::isolated::request(INSTRUCTIONS, &data, schema(), png, cancelled)?
-    } else {
-        let endpoint = provider
-            .strip_prefix("local:")
-            .context("Choose codex or local:PORT/MODEL")?;
+    let output = if let Some(endpoint) = provider.strip_prefix("local:") {
         local::request(endpoint, data, png, cancelled)?
+    } else {
+        let cli = crate::providers::reviewed(Some(provider))?;
+        crate::isolated::request_for(cli, INSTRUCTIONS, &data, schema(), png, cancelled)?
     };
     check(cancelled)?;
     validate(&output, context)

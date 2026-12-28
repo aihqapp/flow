@@ -1,0 +1,138 @@
+--- a/src/app_settings/labs.rs
++++ b/src/app_settings/labs.rs
+@@ -484,6 +484,8 @@
+     /// (a prompt was copied), so its steps fold away.
+     #[serde(alias = "settings_rows_agents_done")]
+     pub new_settings_window_agents_done: bool,
++    /// Pair the workspace icons and move Labs and What's new to the footer.
++    pub compact_sidebar: bool,
+     /// Labs › Translate: hold `translate_hotkey` to translate a dictation
+     /// into `translate_target` (macOS, with Translate available).
+     pub translate: bool,
+@@ -838,6 +840,7 @@
+             new_settings_window: false,
+             new_settings_window_icons: SettingsRowsIcons::All,
+             new_settings_window_agents_done: false,
++            compact_sidebar: false,
+             translate: false,
+             local_ocr: false,
+             keyboard_shortcuts: false,
+--- a/src/control/settings/registry.rs
++++ b/src/control/settings/registry.rs
+@@ -408,6 +408,11 @@
+          away",
+     ),
+     key(
++        "labs.compact_sidebar",
++        Kind::Bool,
++        "Show the workspace and footer links as icons in the Flow Voice sidebar",
++    ),
++    key(
+         "labs.only_my_languages",
+         Kind::Bool,
+         "Labs: with Language on Auto, a dictation is transcribed only in the languages \
+--- a/src/desktop/i18n/settings_rows.rs
++++ b/src/desktop/i18n/settings_rows.rs
+@@ -7,2 +7,4 @@
+ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
++    ("Compact sidebar", ["Kompaktowy pasek boczny", "紧凑侧边栏", "コンパクトなサイドバー", "Kompakte Seitenleiste", "Barra lateral compacta", "Компактна бічна панель"]),
++    ("Show Ask and Computer Use as icons below Search and move Labs and What's new beside the version.", ["Pokaż ikony Ask i Computer Use pod polem wyszukiwania, a Laboratorium i Co nowego obok wersji.", "在搜索框下方显示 Ask 和 Computer Use 图标，并将实验室和新功能移到版本号旁。", "検索欄の下に Ask と Computer Use のアイコンを表示し、ラボと新機能をバージョン番号の横に移動します。", "Zeige Ask und Computer Use als Symbole unter der Suche und verschiebe Labs und Neuigkeiten neben die Versionsnummer.", "Muestra Ask y Computer Use como iconos debajo del buscador y coloca Labs y Novedades junto a la versión.", "Показувати значки Ask і Computer Use під полем пошуку, а «Лабораторія» та «Що нового» поруч із номером версії."]),
+     ("New settings window", ["Nowe okno ustawień", "新的设置窗口", "新しい設定ウィンドウ", "Neues Einstellungsfenster", "Nueva ventana de ajustes", "Нове вікно налаштувань"]),
+@@ -67,2 +69,4 @@
+ pub(super) const FRENCH: &[(&str, &str)] = &[
++    ("Compact sidebar", "Barre latérale compacte"),
++    ("Show Ask and Computer Use as icons below Search and move Labs and What's new beside the version.", "Afficher les icônes Ask et Computer Use sous le champ de recherche et placer Labs et Nouveautés à côté de la version."),
+     ("New settings window", "Nouvelle fenêtre des réglages"),
+@@ -127,2 +131,4 @@
+ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
++    ("Compact sidebar", "Barra lateral compacta"),
++    ("Show Ask and Computer Use as icons below Search and move Labs and What's new beside the version.", "Mostrar os ícones de Ask e Computer Use abaixo da busca e mover Labs e Novidades para o lado da versão."),
+     ("New settings window", "Nova janela de ajustes"),
+@@ -187,2 +193,4 @@
+ pub(super) const RUSSIAN: &[(&str, &str)] = &[
++    ("Compact sidebar", "Компактная боковая панель"),
++    ("Show Ask and Computer Use as icons below Search and move Labs and What's new beside the version.", "Показывать значки Ask и Computer Use под строкой поиска, а «Лабораторию» и «Что нового» рядом с номером версии."),
+     ("New settings window", "Новое окно настроек"),
+@@ -247,2 +255,4 @@
+ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
++    ("Compact sidebar", "Kompakt oldalsáv"),
++    ("Show Ask and Computer Use as icons below Search and move Labs and What's new beside the version.", "Az Ask és a Computer Use ikonja a keresőmező alatt, a Labor és az Újdonságok pedig a verziószám mellett jelenik meg."),
+     ("New settings window", "Új beállítási ablak"),
+@@ -307,2 +317,4 @@
+ pub(super) const TURKISH: &[(&str, &str)] = &[
++    ("Compact sidebar", "Kompakt kenar çubuğu"),
++    ("Show Ask and Computer Use as icons below Search and move Labs and What's new beside the version.", "Ask ve Computer Use simgelerini arama alanının altında göster, Labs ve Yenilikler bölümlerini sürüm numarasının yanına taşı."),
+     ("New settings window", "Yeni ayarlar penceresi"),
+--- a/src/labs/card.rs
++++ b/src/labs/card.rs
+@@ -133,6 +133,7 @@
+             Self::HistoryActions => "History actions",
+             Self::OnlyMyLanguages => "Only my languages",
+             Self::NewSettingsWindow => "New settings window",
++            Self::CompactSidebar => "Compact sidebar",
+             Self::ToggleStopImmediately => "Stop immediately in Toggle mode",
+             Self::MeetingExcludeDictation => "Leave dictation out of meetings",
+             Self::MeetingPause => "Pause meeting recordings",
+@@ -521,6 +522,9 @@
+             Self::NewSettingsWindow => {
+                 "Flat groups, plainer names and one-click controls in every settings view"
+             }
++            Self::CompactSidebar => {
++                "Show Ask and Computer Use as icons below Search and move Labs and What's new beside the version."
++            }
+             Self::ToggleStopImmediately => {
+                 "Stop listening when you press the shortcut again. Text can appear sooner, but pressing too early can cut off your last word."
+             }
+--- a/src/labs/description.rs
++++ b/src/labs/description.rs
+@@ -381,6 +381,7 @@
+             Self::OnlyMyLanguages => {
+                 "With Language on Auto, choose the languages you speak under General › Language, and dictations come out only in those. Whisper, Qwen3-ASR and Cohere Transcribe 2 guess among your languages alone and say which one they heard; a clip too short or unclear to tell keeps the language the model last heard. Parakeet v3, Nemotron 3.5, Granite and the other models that don't say which language they heard block alphabets none of your languages use instead, such as Cyrillic or Chinese characters when you speak English and Spanish; Latin letters, digits and punctuation are never blocked. The list is shared by every model, and each uses the languages it knows. Only dictation is limited: meetings, Annotate and transcribed files keep plain Auto. Also hex model use <model> --language en,es. Off, or with none of your languages on the model, Auto guesses among every language the model knows, as before"
+             }
++            Self::CompactSidebar => self.summary(),
+             Self::NewSettingsWindow => {
+                 "Draw every settings view in flat groups with headings on the rows' text edge, roomier rows and optional row icons, and shortcut keys without a tray until you point at them. General is regrouped to follow a dictation: Shortcut, Microphone, Transcription, Spelling, While dictating, History, App, then Agents. Rows get plainer names and subtitles, the update channel becomes a Get Dev builds switch, and an optional shortcut's recorder has a ⌫ key that turns it off. The sidebar gets a Search field whose results replace its items until it's cleared (Command-F or Ctrl+F focuses it, Command-K or Ctrl+K still opens the search pop-up), taller items with a glyph on a shaded tile, Labs last, and a quieter footer with a compact Restart to update button"
+             }
+--- a/src/labs/feature.rs
++++ b/src/labs/feature.rs
+@@ -313,6 +313,7 @@
+     CompositorShortcuts => labs(compositor_shortcuts), "compositor-shortcuts", Shortcuts, Everyone, LINUX, 20261210;
+     OnlyMyLanguages => labs(only_my_languages), "only-my-languages", Models, Everyone, EVERY, 20261210, extra: ["labs.auto_languages"];
+     NewSettingsWindow => labs(new_settings_window), "new-settings-window", Dictation, Everyone, EVERY, 20261214, extra: ["labs.new_settings_window_icons", "labs.new_settings_window_agents_done"];
++    CompactSidebar => labs(compact_sidebar), "compact-sidebar", Dictation, Everyone, EVERY, 20261228;
+     ToggleStopImmediately => labs(toggle_stop_immediately), "toggle-stop-immediately", Dictation, Everyone, MACOS, 20261214;
+     MeetingExcludeDictation => labs(meeting_exclude_dictation), "meeting-exclude-dictation", Meetings, Everyone, MACOS_WINDOWS, 20261214;
+     WindowsProxySignIn => labs(windows_proxy_sign_in), "windows-proxy-sign-in", Models, Everyone, WINDOWS, 20261217;
+--- a/src/labs/web.rs
++++ b/src/labs/web.rs
+@@ -13,7 +13,9 @@
+         matches!(self.audience(), Audience::Everyone)
+             && !matches!(
+                 self,
+-                Self::Screenshots
++                // This Lab belongs to Flow Voice and has no Hex website page.
++                Self::CompactSidebar
++                    | Self::Screenshots
+                     | Self::ScreenRecording
+                     | Self::AnnotateReplay
+                     | Self::AnnotatePointerScreen
+--- a/src/rune_ui/labs.rs
++++ b/src/rune_ui/labs.rs
+@@ -778,6 +778,7 @@
+     rows.push(row(Feature::OnlyMyLanguages, Some(&LANGUAGES)));
+     // Every OS's settings views can draw their rows in the new groups.
+     rows.push(row(Feature::NewSettingsWindow, Some(&PANEL)));
++    rows.push(row(Feature::CompactSidebar, Some(&PANEL)));
+     // Dev builds list every shortcut the current settings and desktop have in
+     // one read-only pane while New settings window is on.
+     rows.push(row(Feature::KeyboardShortcuts, Some(&KEYBOARD)));
+--- a/src/rune_ui/labs/keys.rs
++++ b/src/rune_ui/labs/keys.rs
+@@ -136,6 +136,7 @@
+         Feature::SoundAlikeVocabulary => "lab-sound-alike-vocabulary",
+         Feature::OnlyMyLanguages => "lab-only-my-languages",
+         Feature::NewSettingsWindow => "lab-new-settings-window",
++        Feature::CompactSidebar => "lab-compact-sidebar",
+         Feature::ToggleStopImmediately => "lab-toggle-stop-immediately",
+         Feature::MeetingExcludeDictation => "lab-meeting-exclude-dictation",
+         Feature::MeetingPause => "lab-meeting-pause",

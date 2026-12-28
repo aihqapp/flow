@@ -1,0 +1,171 @@
+import AVFoundation
+
+@MainActor
+final class FakeAskSpeechOutput: AskSpeechOutput {
+    var onEvent: ((UUID, AskSpeechEvent) -> Void)?
+    var starts = true
+    var canPause = true
+    private(set) var utterances = [AskUtterance]()
+    private(set) var stopCount = 0
+    private(set) var pauseCount = 0
+    private(set) var resumeCount = 0
+
+    func speak(_ utterance: AskUtterance) {
+        utterances.append(utterance)
+        if starts { onEvent?(utterance.token, .started) }
+    }
+    func stop() { stopCount += 1 }
+    func pause() -> Bool { pauseCount += 1; return canPause }
+    func resume() -> Bool { resumeCount += 1; return true }
+    func word(_ word: String, at index: Int? = nil) {
+        let item = utterances[index ?? (utterances.count - 1)]
+        let range = (item.speechString as NSString).range(of: word)
+        precondition(range.location != NSNotFound)
+        onEvent?(item.token, .word(range))
+    }
+    func finish(_ success: Bool, at index: Int? = nil) {
+        onEvent?(utterances[index ?? (utterances.count - 1)].token, success ? .finished : .cancelled)
+    }
+}
+
+@MainActor
+enum AskSpeakerTests {
+    static func run() {
+        let output = FakeAskSpeechOutput()
+        let speaker = AskSpeaker(output: output)
+        let id = UUID()
+        var results = [Bool]()
+        speaker.speak("First answer", id: id) { results.append($0) }
+        precondition(speaker.speakingID == id && results.isEmpty)
+        precondition(output.utterances.last?.speechString == "First answer")
+        output.finish(true)
+        precondition(speaker.speakingID == nil && results == [true])
+
+        // Read in order, preserving complete Unicode characters even inside long words.
+        let answer = String(repeating: "A sentence. ", count: 200) + String(repeating: "👩🏽‍🔬", count: 501)
+        let first = output.utterances.count
+        speaker.speak(answer, id: id) { results.append($0) }
+        var parts = [String]()
+        while speaker.speakingID != nil {
+            precondition(speaker.speakingID == id && results == [true])
+            precondition(output.utterances.count == first + parts.count + 1)
+            let part = output.utterances.last!.speechString
+            precondition(!part.isEmpty && part.utf16.count <= 1_000)
+            parts.append(part)
+            output.finish(true)
+        }
+        precondition(parts.first?.last?.isWhitespace == true && parts.joined() == answer)
+        precondition(parts.map(\.count).reduce(0, +) == answer.count && results == [true, true])
+
+        // Replay of the same answer must ignore callbacks from the interrupted run.
+        results.removeAll()
+        let previous = output.utterances.count
+        speaker.speak(answer, id: id) { results.append($0) }
+        speaker.speak(answer, id: id) { results.append($0) }
+        output.finish(false, at: previous)
+        output.finish(true, at: previous)
+        precondition(speaker.speakingID == id && output.stopCount == 1 && results == [false])
+        precondition(output.utterances.count == previous + 2)
+        output.finish(true)
+        output.finish(false, at: previous + 1)
+        precondition(speaker.speakingID == id && results == [false])
+        speaker.stop()
+        speaker.stop()
+        output.finish(true)
+        precondition(speaker.speakingID == nil && output.stopCount == 2 && results == [false, false])
+        precondition(output.utterances.count == previous + 3)
+
+        results.removeAll()
+        speaker.speak(answer, id: id) { results.append($0) }
+        output.finish(false)
+        output.finish(true)
+        precondition(speaker.speakingID == nil && results == [false])
+        let count = output.utterances.count
+        speaker.speak(" \n\t", id: id) { results.append($0) }
+        speaker.speak("a" + String(repeating: "\u{301}", count: 1_100), id: id) { results.append($0) }
+        precondition(results == [false, false, false] && speaker.speakingID == nil)
+        precondition(output.utterances.count == count)
+
+        output.starts = false
+        speaker.speak("Unavailable voice", id: id) { results.append($0) }
+        output.finish(true)
+        precondition(results.last == false && speaker.speakingID == nil)
+
+        playback()
+    }
+
+    private static func playback() {
+        let output = FakeAskSpeechOutput()
+        let speaker = AskSpeaker(output: output)
+        let id = UUID()
+        var results = [Bool]()
+        var words = [String]()
+        var positions = [Int?]()
+        speaker.onSpokenRange = { words.append($0) }
+        speaker.onPosition = { line, _ in positions.append(line) }
+        let lines = ["Heading", "Emoji 🧑‍💻 and labels. Try again.", "Finished. Thanks."]
+        speaker.speak(lines, id: id, from: 2) { results.append($0) }
+        precondition(speaker.currentLine == 2 && !speaker.isPaused)
+        precondition(output.utterances.last?.speechString == lines.dropFirst().joined(separator: "\n"))
+        output.word("🧑‍💻")
+        output.word("again")
+        precondition(speaker.pause() && speaker.isPaused && !speaker.pause())
+        precondition(output.pauseCount == 1 && output.stopCount == 0)
+        precondition(speaker.resume() && !speaker.isPaused && !speaker.resume())
+        precondition(output.resumeCount == 1 && output.utterances.count == 1)
+        precondition(speaker.repeatSentence())
+        precondition(output.utterances.last?.speechString == "Try again.\nFinished. Thanks.")
+        output.word("Thanks", at: 0)
+        output.finish(false, at: 0)
+        precondition(speaker.currentLine == 2 && words == ["🧑‍💻", "again"])
+        output.word("Finished")
+        precondition(speaker.currentLine == 3 && words.last == "Finished")
+        output.finish(true)
+        precondition(results == [true] && positions.contains(3) && speaker.currentLine == nil)
+        precondition(!speaker.repeatSentence() && !speaker.resume() && !speaker.pause())
+
+        speaker.speak(lines, id: id, from: 3, lastSentence: true) { results.append($0) }
+        precondition(output.utterances.last?.speechString == "Thanks.")
+        precondition(speaker.pause())
+        speaker.stop()
+        output.finish(true)
+        precondition(!speaker.isPaused && !speaker.resume() && results == [true, false])
+
+        // Some voices reject a pause at a chunk boundary. Retain the last spoken
+        // word so Resume does not restart the answer or open a mic.
+        output.canPause = false
+        speaker.speak([String(repeating: "Intro. ", count: 150), lines[1]], id: id) { results.append($0) }
+        output.finish(true)
+        output.word("Try")
+        precondition(speaker.currentLine == 2 && speaker.pause())
+        output.finish(true)
+        precondition(results.count == 2 && speaker.isPaused && speaker.resume())
+        precondition(output.utterances.last?.speechString == "Try again.")
+        output.finish(true)
+        precondition(results == [true, false, true])
+
+        // A finish racing the pause must not count as natural completion,
+        // which would open the microphone during a paused answer.
+        output.canPause = true
+        speaker.speak(lines, id: id) { results.append($0) }
+        output.word("labels")
+        precondition(speaker.pause())
+        output.finish(true)
+        precondition(speaker.currentLine == 2 && results.count == 3 && speaker.isPaused)
+        precondition(speaker.resume() && output.utterances.last!.speechString.hasPrefix("labels."))
+        speaker.stop()
+        precondition(results.last == false && positions.last! == nil)
+
+        // An utterance still waiting to start has no native pause position.
+        output.starts = false
+        speaker.speak(lines, id: id, from: 3) { results.append($0) }
+        let old = output.utterances.count - 1
+        precondition(speaker.pause())
+        output.starts = true
+        precondition(speaker.resume() && output.utterances.last?.speechString == lines[2])
+        output.finish(false, at: old)
+        precondition(speaker.currentLine == 3 && speaker.speakingID == id)
+        output.finish(true)
+        precondition(results.last == true && speaker.speakingID == nil)
+    }
+}

@@ -103,7 +103,7 @@ struct TaskView: View {
                         if task.options.planner == .offline {
                             Label("Offline commands · No model sharing or screenshots", systemImage: "lock")
                         } else {
-                            Label(task.options.planner == .codex ? "Codex CLI" : "Local model · " + task.options.localModel,
+                            Label(task.options.reviewLabel,
                                   systemImage: "network").fontWeight(.semibold)
                             Text("The planner can receive your goal, replies, steps and window content from each approved app. This may include private information.")
                             if task.options.allowSwitch {

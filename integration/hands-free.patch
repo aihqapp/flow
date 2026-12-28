@@ -1,0 +1,218 @@
+--- a/src/app_settings/labs.rs
++++ b/src/app_settings/labs.rs
+@@ -495,4 +495,6 @@
+     /// Offer a guided interview in Ask on this Mac.
+     pub grill_me: bool,
++    /// Offer spoken interruptions and automatic sending in Ask.
++    pub hands_free_conversation: bool,
+     /// Labs › Translate: hold `translate_hotkey` to translate a dictation
+     /// into `translate_target` (macOS, with Translate available).
+@@ -854,4 +856,5 @@
+             flow_cli_routes: false,
+             grill_me: false,
++            hands_free_conversation: false,
+             translate: false,
+             local_ocr: false,
+--- a/src/control/settings/registry.rs
++++ b/src/control/settings/registry.rs
+@@ -424,4 +424,9 @@
+     ),
+     key(
++        "labs.hands_free_conversation",
++        Kind::Bool,
++        "Offer hands-free interruptions and automatic sending in Ask on this Mac",
++    ),
++    key(
+         "labs.grill_me",
+         Kind::Bool,
+--- a/src/desktop/i18n/settings_rows.rs
++++ b/src/desktop/i18n/settings_rows.rs
+@@ -6,4 +6,6 @@
+ #[rustfmt::skip]
+ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
++    ("Hands-free conversation", ["Rozmowa bez użycia rąk", "免提对话", "ハンズフリー会話", "Freihändiges Gespräch", "Conversación manos libres", "Розмова без рук"]),
++    ("Adds a hands-free option to Voice chat in Ask. Speak to interrupt. Flow sends your words to the selected CLI automatically.", ["W Ask dodaje tryb głośnomówiący do czatu głosowego. Wystarczy mówić, aby przerwać. Flow automatycznie wysyła Twoje słowa do wybranego CLI.", "在 Ask 的语音聊天中添加免提选项。说话即可打断。Flow 会自动将你的话发送到所选的 CLI。", "Ask のボイスチャットにハンズフリー機能を追加します。話しかけると読み上げが止まり、発言が選択した CLI に自動送信されます。", "Ergänzt den Sprachchat in Ask um einen Freisprechmodus. Sprich, um die Wiedergabe zu unterbrechen. Flow sendet deine Worte automatisch an die ausgewählte CLI.", "Añade un modo manos libres al chat de voz de Ask. Habla para interrumpir. Flow envía tus palabras automáticamente a la CLI seleccionada.", "Додає режим без рук до голосового чату в Ask. Заговоріть, щоб перебити. Flow автоматично надсилає ваші слова до вибраного CLI."]),
+     ("Grill me", ["Przepytaj mnie", "深度提问", "質問で掘り下げる", "Frag mich aus", "Hazme preguntas", "Розпитай мене"]),
+     ("In Ask, explore your idea one question at a time, then turn your answers into a plan you can review.", ["W Ask omów swój pomysł po jednym pytaniu, a następnie przejrzyj plan utworzony z Twoich odpowiedzi.", "在 Ask 中逐个回答问题，梳理你的想法，再根据回答生成计划供你审阅。", "Ask で質問に一つずつ答えながらアイデアを掘り下げ、回答をもとに作成した計画を確認できます。", "Gehe deine Idee in Ask Frage für Frage durch und prüfe anschließend den Plan, der aus deinen Antworten entsteht.", "Explora tu idea en Ask pregunta a pregunta y revisa el plan que se genere a partir de tus respuestas.", "В Ask обміркуйте ідею, відповідаючи на запитання по черзі, а потім перегляньте план на основі своїх відповідей."]),
+@@ -74,4 +76,6 @@
+ #[rustfmt::skip]
+ pub(super) const FRENCH: &[(&str, &str)] = &[
++    ("Hands-free conversation", "Conversation mains libres"),
++    ("Adds a hands-free option to Voice chat in Ask. Speak to interrupt. Flow sends your words to the selected CLI automatically.", "Ajoute un mode mains libres au chat vocal dans Ask. Parlez pour interrompre la lecture. Flow envoie automatiquement vos paroles à la CLI sélectionnée."),
+     ("Grill me", "Pose-moi des questions"),
+     ("In Ask, explore your idea one question at a time, then turn your answers into a plan you can review.", "Dans Ask, explorez votre idée une question à la fois, puis examinez le plan élaboré à partir de vos réponses."),
+@@ -142,4 +146,6 @@
+ #[rustfmt::skip]
+ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
++    ("Hands-free conversation", "Conversa com as mãos livres"),
++    ("Adds a hands-free option to Voice chat in Ask. Speak to interrupt. Flow sends your words to the selected CLI automatically.", "Adiciona um modo mãos livres ao chat de voz no Ask. Fale para interromper. O Flow envia suas palavras automaticamente à CLI selecionada."),
+     ("Grill me", "Faça perguntas"),
+     ("In Ask, explore your idea one question at a time, then turn your answers into a plan you can review.", "Explore sua ideia no Ask, uma pergunta por vez, e depois revise o plano criado com base nas suas respostas."),
+@@ -210,4 +216,6 @@
+ #[rustfmt::skip]
+ pub(super) const RUSSIAN: &[(&str, &str)] = &[
++    ("Hands-free conversation", "Разговор без рук"),
++    ("Adds a hands-free option to Voice chat in Ask. Speak to interrupt. Flow sends your words to the selected CLI automatically.", "Добавляет режим без рук в голосовой чат Ask. Заговорите, чтобы прервать чтение. Flow автоматически отправит ваши слова в выбранный CLI."),
+     ("Grill me", "Расспроси меня"),
+     ("In Ask, explore your idea one question at a time, then turn your answers into a plan you can review.", "В Ask обдумайте идею, отвечая на вопросы по очереди, а затем проверьте план, составленный по вашим ответам."),
+@@ -278,4 +286,6 @@
+ #[rustfmt::skip]
+ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
++    ("Hands-free conversation", "Kihangosított beszélgetés"),
++    ("Adds a hands-free option to Voice chat in Ask. Speak to interrupt. Flow sends your words to the selected CLI automatically.", "Kihangosított módot ad az Ask hangcsevegéséhez. Szólalj meg a felolvasás megszakításához. A Flow automatikusan elküldi a szavaidat a kiválasztott CLI-nek."),
+     ("Grill me", "Kérdezz ki"),
+     ("In Ask, explore your idea one question at a time, then turn your answers into a plan you can review.", "Az Ask kérdéseire egyenként válaszolva gondolja át az ötletét, majd tekintse át a válaszaiból készült tervet."),
+@@ -346,4 +356,6 @@
+ #[rustfmt::skip]
+ pub(super) const TURKISH: &[(&str, &str)] = &[
++    ("Hands-free conversation", "Eller serbest sohbet"),
++    ("Adds a hands-free option to Voice chat in Ask. Speak to interrupt. Flow sends your words to the selected CLI automatically.", "Ask sesli sohbetine eller serbest seçeneği ekler. Araya girmek için konuşun. Flow söylediklerinizi seçili CLI'ye otomatik olarak gönderir."),
+     ("Grill me", "Bana sorular sor"),
+     ("In Ask, explore your idea one question at a time, then turn your answers into a plan you can review.", "Ask’ta soruları tek tek yanıtlayarak fikrinizi geliştirin, ardından yanıtlarınızdan oluşturulan planı gözden geçirin."),
+--- a/src/labs/card.rs
++++ b/src/labs/card.rs
+@@ -139,4 +139,5 @@
+             Self::FlowCliRoutes => "Default CLI for rewrites and meeting notes",
+             Self::GrillMe => "Grill me",
++            Self::HandsFreeConversation => "Hands-free conversation",
+             Self::ToggleStopImmediately => "Stop immediately in Toggle mode",
+             Self::MeetingExcludeDictation => "Leave dictation out of meetings",
+@@ -533,4 +534,7 @@
+                 "Show Ask and Computer Use as icons below Search and move Labs and What's new beside the version."
+             }
++            Self::HandsFreeConversation => {
++                "Adds a hands-free option to Voice chat in Ask. Speak to interrupt. Flow sends your words to the selected CLI automatically."
++            }
+             Self::GrillMe => {
+                 "In Ask, explore your idea one question at a time, then turn your answers into a plan you can review."
+--- a/src/labs/description.rs
++++ b/src/labs/description.rs
+@@ -383,5 +383,6 @@
+                 "With Language on Auto, choose the languages you speak under General › Language, and dictations come out only in those. Whisper, Qwen3-ASR and Cohere Transcribe 2 guess among your languages alone and say which one they heard; a clip too short or unclear to tell keeps the language the model last heard. Parakeet v3, Nemotron 3.5, Granite and the other models that don't say which language they heard block alphabets none of your languages use instead, such as Cyrillic or Chinese characters when you speak English and Spanish; Latin letters, digits and punctuation are never blocked. The list is shared by every model, and each uses the languages it knows. Only dictation is limited: meetings, Annotate and transcribed files keep plain Auto. Also hex model use <model> --language en,es. Off, or with none of your languages on the model, Auto guesses among every language the model knows, as before"
+             }
+-            Self::CompactSidebar | Self::VoiceAccuracy | Self::FlowCliRoutes | Self::GrillMe => self.summary(),
++            Self::CompactSidebar | Self::VoiceAccuracy | Self::FlowCliRoutes | Self::GrillMe
++            | Self::HandsFreeConversation => self.summary(),
+             Self::NewSettingsWindow => {
+                 "Draw every settings view in flat groups with headings on the rows' text edge, roomier rows and optional row icons, and shortcut keys without a tray until you point at them. General is regrouped to follow a dictation: Shortcut, Microphone, Transcription, Spelling, While dictating, History, App, then Agents. Rows get plainer names and subtitles, the update channel becomes a Get Dev builds switch, and an optional shortcut's recorder has a ⌫ key that turns it off. The sidebar gets a Search field whose results replace its items until it's cleared (Command-F or Ctrl+F focuses it, Command-K or Ctrl+K still opens the search pop-up), taller items with a glyph on a shaded tile, Labs last, and a quieter footer with a compact Restart to update button"
+--- a/src/labs/feature.rs
++++ b/src/labs/feature.rs
+@@ -317,4 +317,5 @@
+     VoiceAccuracy => labs(voice_accuracy), "voice-accuracy", Dictation, Everyone, MACOS, 20261228;
+     FlowCliRoutes => labs(flow_cli_routes), "flow-cli-routes", Output, Everyone, MACOS, 20261228;
++    HandsFreeConversation => labs(hands_free_conversation), "hands-free-conversation", Output, Everyone, MACOS, 20261228;
+     GrillMe => labs(grill_me), "grill-me", Output, Everyone, MACOS, 20261228;
+     ToggleStopImmediately => labs(toggle_stop_immediately), "toggle-stop-immediately", Dictation, Everyone, MACOS, 20261214;
+--- a/src/labs/web.rs
++++ b/src/labs/web.rs
+@@ -19,4 +19,5 @@
+                     | Self::FlowCliRoutes
+                     | Self::GrillMe
++                    | Self::HandsFreeConversation
+                     | Self::ContinuousDictation
+                     | Self::Screenshots
+--- a/src/rune_ui/labs.rs
++++ b/src/rune_ui/labs.rs
+@@ -791,4 +791,5 @@
+         rows.push(row(Feature::FlowCliRoutes, Some(&SPARKLES)));
+         rows.push(row(Feature::GrillMe, Some(&SPARKLES)));
++        rows.push(row(Feature::HandsFreeConversation, Some(&WAVE)));
+     }
+     // Dev builds list every shortcut the current settings and desktop have in
+--- a/src/rune_ui/labs/keys.rs
++++ b/src/rune_ui/labs/keys.rs
+@@ -142,4 +142,5 @@
+         Feature::FlowCliRoutes => "lab-flow-cli-routes",
+         Feature::GrillMe => "lab-grill-me",
++        Feature::HandsFreeConversation => "lab-hands-free-conversation",
+         Feature::ToggleStopImmediately => "lab-toggle-stop-immediately",
+         Feature::MeetingExcludeDictation => "lab-meeting-exclude-dictation",
+--- a/src/rune_ui/accessibility_tests.rs
++++ b/src/rune_ui/accessibility_tests.rs
+@@ -266,4 +266,23 @@
+         assert_eq!(rt.find("voice-accuracy-read").is_some(), on);
+         assert!(!rt.state.settings.labs.compact_sidebar);
++    }
++}
++
++#[test]
++fn flow_hands_free_lab_is_optional_and_independent_of_grill_me() {
++    let mut rt = runtime("mac-labs");
++    let feature = crate::labs::Feature::HandsFreeConversation;
++    rt.state.lab_store.group = Some(feature.group());
++    rt.invalidate();
++    settle(&mut rt);
++    let key = "lab-hands-free-conversation";
++    assert_eq!(name(&node(&rt, key)), "Hands-free conversation");
++    assert!(!feature.on(&rt.state.settings));
++    for on in [true, false] {
++        assert!(rt.accessibility_action(key, Action::Click, None));
++        settle(&mut rt);
++        assert_eq!(rt.state.settings.labs.hands_free_conversation, on);
++        assert_eq!(states(&node(&rt, key)).contains(&"checked"), on);
++        assert!(!rt.state.settings.labs.grill_me);
+     }
+ }
+--- a/src/voice_processing.swift
++++ b/src/voice_processing.swift
+@@ -98,5 +98,6 @@
+ private func voiceProcessingSelect(
+     _ deviceID: AudioDeviceID,
+-    on input: AVAudioInputNode
++    on input: AVAudioInputNode,
++    bus: AudioUnitElement = 0
+ ) throws {
+     guard let audioUnit = input.audioUnit else {
+@@ -108,5 +109,5 @@
+         kAudioOutputUnitProperty_CurrentDevice,
+         kAudioUnitScope_Global,
+-        0,
++        bus,
+         &device,
+         UInt32(MemoryLayout<AudioDeviceID>.size)
+@@ -128,5 +129,5 @@
+         kAudioOutputUnitProperty_CurrentDevice,
+         kAudioUnitScope_Global,
+-        0,
++        1, // VoiceProcessingIO uses bus 1 for input and bus 0 for output.
+         &device,
+         &size
+@@ -162,7 +163,9 @@
+         try voiceProcessingSelect(deviceID, on: input)
+         try input.setVoiceProcessingEnabled(true)
+-        // Enabling voice processing can reconfigure the unit, so the device
+-        // is set again on whichever unit now backs the input node.
+-        try voiceProcessingSelect(deviceID, on: input)
++        // The duplex unit has separate input and output devices. Never
++        // redirect the speaker to the microphone when their IDs differ.
++        if try voiceProcessingSelected(input) != deviceID {
++            try voiceProcessingSelect(deviceID, on: input, bus: 1)
++        }
+         // Advanced ducking lowers other audio only while the voice-processing
+         // unit hears speech; `.min` is the least ducking macOS offers.
+@@ -194,12 +197,17 @@
+             }
+         }
+-        guard
+-            let tapFormat = AVAudioFormat(
+-                commonFormat: .pcmFormatFloat32,
+-                sampleRate: inputOutput.sampleRate,
+-                channels: inputOutput.channelCount,
+-                interleaved: false
+-            )
+-        else {
++        // Preserve the duplex channel layout. Recreating it from a count
++        // alone fails on Macs that expose nine voice-processing channels.
++        let tapFormat: AVAudioFormat
++        if inputOutput.commonFormat == .pcmFormatFloat32 && !inputOutput.isInterleaved {
++            tapFormat = inputOutput
++        } else if let format = AVAudioFormat(
++            commonFormat: .pcmFormatFloat32,
++            sampleRate: inputOutput.sampleRate,
++            channels: inputOutput.channelCount,
++            interleaved: false
++        ) {
++            tapFormat = format
++        } else {
+             throw VoiceProcessingError("Hex couldn't make a tap format for the microphone.")
+         }

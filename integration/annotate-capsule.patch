@@ -1,0 +1,350 @@
+--- a/src/rune_ui/capture_capsule/flow.rs
++++ b/src/rune_ui/capture_capsule/flow.rs
+@@ -428,6 +428,8 @@
+ /// The list under the open capsule.
+ #[derive(Clone, Debug, PartialEq)]
+ pub(crate) struct List {
++    #[cfg(target_os = "macos")]
++    pub(super) draft: Option<(std::path::PathBuf, &'static str)>,
+     /// The suggestions, then the newest sessions; searching, every
+     /// session that matches.
+     pub(crate) rows: Vec<Dest>,
+@@ -884,6 +886,8 @@
+ pub(crate) struct Flow {
+     phase: Phase,
+     written: Option<(std::path::PathBuf, bool)>,
++    #[cfg(target_os = "macos")]
++    pub(super) draft_note: Option<&'static str>,
+     /// The pointer is on the capsule.
+     hovered: bool,
+     /// The pointer moved on the capsule since its suggestions last
+@@ -947,6 +951,8 @@
+         Self {
+             phase: Phase::Hidden,
+             written: None,
++            #[cfg(target_os = "macos")]
++            draft_note: None,
+             hovered: false,
+             aimed: false,
+             touched: false,
+@@ -1098,6 +1104,10 @@
+         let input = match input {
+             Input::Written { bundle, routing } => {
+                 self.written = Some((bundle, routing));
++                #[cfg(target_os = "macos")]
++                {
++                    self.draft_note = None;
++                }
+                 Input::Stage(Stage::Done)
+             }
+             Input::Stage(_) => {
+@@ -1285,11 +1295,51 @@
+             .min_by(f64::total_cmp)
+     }
+ 
++    // A separate action, never a synthetic OpenCode session. Existing
++    // rules, queued redirections and active deliveries own their captures.
++    #[cfg(target_os = "macos")]
++    pub(super) fn draft_bundle(&self) -> Option<&std::path::Path> {
++        let Phase::Routed(r) = &self.phase else {
++            return None;
++        };
++        if r.open.is_none()
++            || r.sending
++            || r.delivered
++            || r.queued
++            || r.already_with.is_some()
++            || matches!(r.route, Route::Rule { .. } | Route::ResolvingRule { .. })
++        {
++            return None;
++        }
++        self.written.as_ref().map(|(bundle, _)| bundle.as_path())
++    }
++
+     /// What the capsule draws at `now`.
+     pub(crate) fn pres(&self, now: f64) -> Pres {
+         let mut pres = self.pres_of(now);
+         if let Pres::Done(done) = &mut pres {
+             done.paste = self.paste_bundle().is_some();
++            #[cfg(target_os = "macos")]
++            if let Some((_, list)) = &mut done.open {
++                list.draft = self.draft_bundle().map(|bundle| {
++                    (
++                        bundle.to_owned(),
++                        self.draft_note.unwrap_or("Flow Ask · Codex draft…"),
++                    )
++                });
++            } else if self.written.is_some()
++                && !self.uncopied
++                && done.ask.is_none()
++                && done.split.is_none()
++                && let Phase::Routed(r) = &self.phase
++                && !r.sending
++                && !r.queued
++                && !r.delivered
++                && r.already_with.is_none()
++                && matches!(r.route, Route::Unreachable { .. } | Route::Nothing { .. })
++            {
++                done.ask = Some(tr("Send to…").into());
++            }
+         }
+         if let (Pres::Done(done), Some(pause)) = (&mut pres, self.pause)
+             && done.countdown == Some(pause.end)
+--- a/src/rune_ui/capture_capsule/flow/step.rs
++++ b/src/rune_ui/capture_capsule/flow/step.rs
+@@ -296,7 +296,8 @@
+                 })
+             }
+             (Phase::Routed(routed), Input::OpenList)
+-                if matches!(routed.route, Route::Unreachable { .. }) =>
++                if matches!(routed.route, Route::Unreachable { .. })
++                    && !(cfg!(target_os = "macos") && self.written.is_some()) =>
+             {
+                 Phase::Routed(routed)
+             }
+--- a/src/rune_ui/capture_capsule/flow/done.rs
++++ b/src/rune_ui/capture_capsule/flow/done.rs
+@@ -212,6 +212,8 @@
+         .or((open.typing || open.arrows).then_some(open.selected))
+         .filter(|row| *row < rows.len());
+     let mut list = List {
++        #[cfg(target_os = "macos")]
++        draft: None,
+         rows,
+         title: if open.typing {
+             tr("All sessions")
+--- a/src/rune_ui/capture_capsule/surface.rs
++++ b/src/rune_ui/capture_capsule/surface.rs
+@@ -1093,6 +1093,8 @@
+             open: Some((
+                 rune::TextEdit::default(),
+                 List {
++                    #[cfg(target_os = "macos")]
++                    draft: None,
+                     rows: vec![
+                         Dest::new("SEER", "same page"),
+                         Dest::new("HOME", "yesterday"),
+--- a/src/rune_ui/capture_capsule/list_view.rs
++++ b/src/rune_ui/capture_capsule/list_view.rs
+@@ -35,6 +35,26 @@
+     if !suggesting {
+         body = body.child(search_field(p, typed, caret_on).mb(FIELD_GAP));
+     }
++    #[cfg(target_os = "macos")]
++    if let Some((bundle, title)) = &list.draft {
++        let bundle = bundle.clone();
++        body = body.child(
++            row()
++                .key("flow-ask-draft")
++                .center_y()
++                .h(ROW_H)
++                .px(ROW_PX)
++                .radius(ROW_RADIUS)
++                .hover(k.c.hover)
++                .press(k.c.pressed)
++                .child(label(title, medium(), p.accent()))
++                .role("button")
++                .label(*title)
++                .help("Review the contact sheet and words in Flow Ask")
++                .hit()
++                .on_press(move |s: &mut CapsuleState, tx: &mut Tx| s.review_capture(&bundle, tx)),
++        );
++    }
+     let split = list.suggested.min(list.rows.len());
+     let sections = [
+         (tr("Suggested"), 0..split),
+@@ -44,6 +64,10 @@
+         if range.is_empty() {
+             continue;
+         }
++        #[cfg(target_os = "macos")]
++        let heading = format!("OpenCode · {title}");
++        #[cfg(not(target_os = "macos"))]
++        let heading = title;
+         body = body.child(
+             row()
+                 .key(format!("section-{title}"))
+@@ -51,7 +75,7 @@
+                 .h(HEADER_H)
+                 .px(ROW_PX)
+                 .pb(HEADER_PB)
+-                .child(label(title, k.ty.small_medium, p.faint()))
++                .child(label(heading.as_ref(), k.ty.small_medium, p.faint()))
+                 .transition(in_place),
+         );
+         for n in range {
+@@ -563,6 +587,8 @@
+         .len()
+         .max(list.min_rows)
+         .max(usize::from(unmatched(list))) as f32;
++    #[cfg(target_os = "macos")]
++    let rows = rows + if list.draft.is_some() { 1.0 } else { 0.0 };
+     let footer = footer_height();
+     LIST_PAD + field + header + rows * ROW_H + footer
+ }
+--- a/src/rune_ui/capture_capsule/mod.rs
++++ b/src/rune_ui/capture_capsule/mod.rs
+@@ -19,6 +19,8 @@
+ mod dock;
+ pub(crate) mod feed;
+ pub(crate) mod flow;
++#[cfg(target_os = "macos")]
++mod flow_review;
+ pub(crate) mod ink;
+ mod list_view;
+ pub(crate) mod picker;
+--- /dev/null
++++ b/src/rune_ui/capture_capsule/flow_review.rs
+@@ -0,0 +1,152 @@
++//! A separate review action in the capsule. A Flow draft is never an
++//! OpenCode session, so it cannot be selected by Return, a rule or a retry.
++use super::{CapsuleState, Id, Tx};
++use std::path::Path;
++use std::time::Duration;
++
++unsafe extern "C" {
++    fn flow_review_annotation(png: *const u8, size: usize, text: *const u8, len: usize) -> bool;
++}
++
++const PREPARING: &str = "Preparing Ask draft…";
++
++impl CapsuleState {
++    fn current_draft(&self, bundle: &Path) -> bool {
++        !self.still && self.inbox.is_empty() && self.flow.draft_bundle() == Some(bundle)
++    }
++
++    fn draft_status(&mut self, message: &'static str, tx: &mut Tx) {
++        self.flow.draft_note = Some(message);
++        self.present(self.now);
++        self.live.sync(&self.surface, self.now);
++        tx.wake_after(Duration::ZERO);
++    }
++
++    pub(super) fn review_capture(&mut self, bundle: &Path, tx: &mut Tx) {
++        let Some(overlay) = self.overlay.clone() else {
++            return;
++        };
++        if !self.current_draft(bundle) || self.flow.draft_note == Some(PREPARING) {
++            return;
++        }
++        self.draft_status(PREPARING, tx);
++        let bundle = bundle.to_owned();
++        let task = std::thread::Builder::new()
++            .name("flow-ask-capture".into())
++            .spawn(move || {
++                let draft = read_draft(&bundle);
++                overlay.update(move |s, tx| {
++                    if !s.current_draft(&bundle) || s.flow.draft_note != Some(PREPARING) {
++                        if s.flow.draft_bundle() == Some(bundle.as_path())
++                            && s.flow.draft_note == Some(PREPARING)
++                        {
++                            s.flow.draft_note = None;
++                        }
++                        return;
++                    }
++                    let Some((image, words)) = draft else {
++                        s.draft_status("Ask unavailable · Check capture", tx);
++                        return;
++                    };
++                    if image.len() > 1024 * 1024 || words.len() > 64 * 1024 {
++                        s.draft_status("Ask · Use a smaller capture", tx);
++                        return;
++                    }
++                    // SAFETY: Swift synchronously copies both borrowed buffers on
++                    // the main thread, with the same bounds as the editor.
++                    let accepted = objc2_foundation::MainThreadMarker::new().is_some()
++                        && unsafe {
++                            flow_review_annotation(
++                                image.as_ptr(),
++                                image.len(),
++                                words.as_ptr(),
++                                words.len(),
++                            )
++                        };
++                    if accepted {
++                        s.flow.draft_note = None;
++                        s.click(Id::Close, tx);
++                        crate::macos_rune::Workspace::Ask.open();
++                    } else {
++                        s.draft_status("Ask busy · Try again", tx);
++                    }
++                });
++            });
++        if task.is_err() {
++            self.draft_status("Ask unavailable · Retry", tx);
++        }
++    }
++}
++
++// Read the exact package shown. Never resolve "latest", look up an app,
++// follow a link, or substitute raw frames, full-size assets or the movie.
++fn read_draft(bundle: &Path) -> Option<(Vec<u8>, String)> {
++    use std::io::Read;
++    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
++    let root = crate::app_settings::capture_settings()
++        .captures_dir()
++        .canonicalize()
++        .ok()?;
++    if !bundle.is_absolute() || bundle.canonicalize().ok()?.parent()? != root {
++        return None;
++    }
++    let before = bundle.symlink_metadata().ok()?;
++    if !before.is_dir() {
++        return None;
++    }
++    let data = scrawl_capture::bundle::read_manifest_bounded(bundle, 8 << 20).ok()?;
++    let sheet = sheet_path(bundle, &data.id, &data.contact_sheet)?;
++    let file = std::fs::OpenOptions::new()
++        .read(true)
++        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
++        .open(sheet)
++        .ok()?;
++    let meta = file.metadata().ok()?;
++    if !meta.is_file() || meta.nlink() != 1 || meta.len() > 8 << 20 {
++        return None;
++    }
++    let mut bytes = Vec::new();
++    file.take((8 << 20) + 1).read_to_end(&mut bytes).ok()?;
++    let after = bundle.symlink_metadata().ok()?;
++    if bytes.len() as u64 != meta.len()
++        || !after.is_dir()
++        || before.dev() != after.dev()
++        || before.ino() != after.ino()
++    {
++        return None;
++    }
++    let image = scrawl_capture::contact_sheet::as_png(&bytes).ok()?;
++    Some((image, data.transcript.text))
++}
++
++fn sheet_path(bundle: &Path, id: &str, name: &str) -> Option<std::path::PathBuf> {
++    if bundle.file_stem()?.to_str()? != id
++        || !matches!(name, "contact-sheet.webp" | "contact-sheet.png")
++    {
++        return None;
++    }
++    Some(bundle.join(name))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{Path, sheet_path};
++
++    #[test]
++    fn accepts_only_the_shown_captures_contact_sheet() {
++        let shown = Path::new("/fixture/capture.hexannotation");
++        assert_eq!(
++            sheet_path(shown, "capture", "contact-sheet.webp"),
++            Some(shown.join("contact-sheet.webp"))
++        );
++        assert!(sheet_path(shown, "other", "contact-sheet.webp").is_none());
++        for path in [
++            "video.mp4",
++            "../contact-sheet.png",
++            "/tmp/other",
++            "frames/frame-01.png",
++        ] {
++            assert!(sheet_path(shown, "capture", path).is_none());
++        }
++    }
++}

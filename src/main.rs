@@ -2,11 +2,15 @@
 mod ask;
 mod computer;
 mod desktop;
+#[path = "hex/profile.rs"]
+mod flow_profile;
 mod hex;
 mod input;
 mod isolated;
 mod privacy;
 mod process;
+mod provider;
+mod providers;
 mod shortcut;
 mod takeover;
 
@@ -49,12 +53,12 @@ enum Action {
         #[arg(long, value_name = "ABSOLUTE_PATH")]
         controller: Option<PathBuf>,
     },
-    /// Ask Codex in a trusted Git worktree. Use --conversation for follow-ups.
+    /// Ask the selected CLI in a trusted Git worktree. Named conversations use Codex.
     Ask {
         /// Select a checkout or any directory inside it.
         #[arg(long, value_name = "PATH")]
         repo: PathBuf,
-        /// Allow Codex to read this repo and use its project instructions.
+        /// Allow the selected CLI to read this repo and use its project instructions.
         #[arg(long)]
         trust_repo: bool,
         /// Persist a named Codex thread or resume it in the same directory.
@@ -130,10 +134,15 @@ fn main() -> Result<()> {
         } => {
             ensure!(
                 trust_repo,
-                "Ask can send project context to Codex. Select a trusted checkout and pass --trust-repo."
+                "Ask can share project context with the selected CLI. Select a trusted checkout and pass --trust-repo."
             );
             let workspace = ask::Workspace::open(&repo)?;
-            eprintln!("Ask · Codex · {:?}", workspace.root());
+            let cli = provider::selected()?;
+            ensure!(
+                conversation.is_none() || cli == provider::Cli::Codex,
+                "Named conversations require Codex. Choose Codex in AI provider or ask a one-off question."
+            );
+            eprintln!("Ask · {} · {:?}", cli.label(), workspace.root());
             if workspace.directory() != workspace.root() {
                 eprintln!("Project directory · {:?}", workspace.directory());
             }
@@ -143,11 +152,14 @@ fn main() -> Result<()> {
             let Some(question) = input.read()? else {
                 return Ok(());
             };
-            if input.requires_review() && !confirm("Send this question to Codex", "send")? {
+            if input.requires_review()
+                && !confirm(&format!("Send this question to {}", cli.label()), "send")?
+            {
                 eprintln!("Cancelled. Nothing sent.");
                 return Ok(());
             }
-            let answer = workspace.ask(
+            let answer = workspace.ask_for(
+                cli,
                 &question,
                 conversation.as_deref(),
                 ask::ThreadSelection::ByName,

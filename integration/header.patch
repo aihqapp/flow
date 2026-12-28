@@ -1,0 +1,190 @@
+--- a/src/rune_ui.rs
++++ b/src/rune_ui.rs
+@@ -115,6 +115,7 @@
+ mod flow_accuracy;
+ mod flow_home;
+ pub(crate) mod flow_panes;
++mod flow_header;
+ mod flow_writing;
+ mod flow_prompts;
+ mod sidebar_update;
+@@ -535,6 +536,7 @@
+     /// Whether the window is actually visible on screen (not hidden, minimized,
+     /// or fully occluded by another window), updated via `App::on_visibility`.
+     on_screen: bool,
++    flow_header: flow_header::Header,
+     transform: flow_panes::Transform,
+     scratchpad: flow_writing::Scratchpad,
+     /// The poll clock when the next timed check is due.
+@@ -788,6 +790,7 @@
+             restart_hold: None,
+             window: None,
+             on_screen: true,
++            flow_header: Default::default(),
+             transform: Default::default(),
+             scratchpad: Default::default(),
+             tick_at: 0.0,
+@@ -1536,6 +1539,7 @@
+     {
+         changed |= scrawl::routing_rules::poll(ui, clock, on_screen);
+     }
++    changed |= flow_header::poll(ui, tx);
+     window_lifecycle::sync_window_scale(ui, tx);
+     changed | settings::advance_capture(ui, clock, tx)
+ }
+@@ -1613,7 +1617,16 @@
+         .fill(tune!(p, panel_fill, surface, p.k.c.bg_base))
+         .clip_soft(0.0);
+     panel = controls::panel_surface(p, panel);
+-    if !setup {
++    let toolbar = flow_header::actions(ui, p);
++    if setup {
++        panel = panel.child(sidebar::title_bar(row())
++            .key("flow-setup-header")
++            .px(controls::page_edge(p))
++            .h(48.0)
++            .center_y()
++            .child(rune::el().grow(1.0))
++            .child(toolbar));
++    } else {
+         panel = panel
+             .child(pane_header(
+                 p,
+@@ -1636,6 +1649,7 @@
+                     }
+                 },
+                 actions,
++                toolbar,
+             ))
+             .children((!p.rows_v2).then(|| pane_header_rule(p)));
+     }
+--- a/src/rune_ui/sidebar.rs
++++ b/src/rune_ui/sidebar.rs
+@@ -276,7 +276,7 @@
+ /// The title bar of the content panel: the title, a view switch that stays
+ /// beside it, and the pane's actions on the right, between the edges the
+ /// cards and fields under it share. The title is the pane's level 1 heading.
+-pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Vec<El>) -> El {
++pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Vec<El>, toolbar: El) -> El {
+     // Labs › New settings window: the title and its controls stay where they
+     // are, and the 8 pt under them goes, so the first group starts closer.
+     let (h, top) = if p.rows_v2 {
+@@ -306,33 +306,32 @@
+     } else {
+         f32::INFINITY
+     };
+-    if panel_w < 540.0 && switch.is_some() && !actions.is_empty() {
+-        let header_gap: f32 = tune!(p, header_gap, 16.0);
+-        let leading = row()
++    // Move crowded pane controls onto a second line. The account and
++    // appearance actions always stay on the title line, at the right edge.
++    if (panel_w < 660.0 && switch.is_some() && !actions.is_empty())
++        || (panel_w < 540.0 && (switch.is_some() || !actions.is_empty()))
++    {
++        let heading = row()
+             .key("header-leading")
+-            .gap(header_gap.min(12.0))
++            .gap(8.0)
+             .center_y()
+-            .shrink()
+-            .min_w(0.0)
+             .child(title_el)
+-            .children(switch);
+-        let trailing = row()
++            .child(el().key("header-spacer").grow(1.0))
++            .child(toolbar);
++        let controls = row()
+             .key("header-actions")
+             .gap(8.0)
+             .center_y()
+             .flex_wrap()
++            .children(switch)
+             .children(actions);
+-        return title_bar(row())
++        return title_bar(col())
+             .key("pane-header")
+-            .min_h(tune!(p, header_h, h))
+-            .py(10.0)
++            .py(8.0)
+             .px(controls::page_edge(p))
+-            .gap(8.0)
+-            .flex_wrap()
+-            .justify_between()
+-            .center_y()
+-            .child(leading)
+-            .child(trailing);
++            .gap(6.0)
++            .child(heading)
++            .child(controls);
+     }
+     title_bar(row())
+         .key("pane-header")
+@@ -345,6 +344,7 @@
+         .children(switch.map(|switch| switch.ml(tune!(p, header_gap, 16.0) - 8.0)))
+         .child(el().key("header-spacer").grow(1.0))
+         .children(actions)
++        .child(toolbar)
+ }
+ 
+ /// The hairline under the pane header, full bleed across the panel, so
+--- a/src/rune_ui/find_popover/catalog.rs
++++ b/src/rune_ui/find_popover/catalog.rs
+@@ -113,7 +113,7 @@
+             let Link::Setting(Pane::General, key) = entry.link else {
+                 continue;
+             };
+-            if entry.off.is_some() {
++            if entry.off.is_some() || key == "flow-ai-provider" {
+                 continue;
+             }
+             if let Some((key, title, about)) = general::search_copy(ui, key, entry.title) {
+@@ -172,6 +172,8 @@
+ fn general(ui: &Ui, c: &mut Catalog) {
+     let caps = ui.platform.caps;
+     let g = Pane::General;
++    c.add(g, "flow-ai-provider", None, shown("AI provider"))
++        .keywords("cli default model reasoning effort codex claude opencode kiro kimi antigravity");
+     if let Some(warnings) = platform_settings::permission_rows(ui) {
+         for (key, name) in warnings {
+             c.add(g, key, Some(tr("Permissions needed")), shown(name))
+@@ -430,6 +432,10 @@
+ 
+ fn output(ui: &Ui, c: &mut Catalog) {
+     let o = Pane::Output;
++    if !ui.settings.dictation_processing.modes.is_empty() {
++        c.add(o, "preview-mode-row", Some("Preview output"), shown("Rules"))
++            .keywords("preview formatting app website rules");
++    }
+     c.add(
+         o,
+         "clean-up-what-i-say",
+@@ -481,7 +487,16 @@
+         return;
+     }
+     let m = Pane::Modes;
+-    c.add(m, "global", None, tr_both("Global"))
++    if super::super::flow_panes::available(Feature::DictationStyle) {
++        c.add(m, "enable-style", None, shown("Default style"))
++            .keywords("global dictation formatting");
++    }
++    if !ui.settings.labs.modes_editor {
++        c.add(m, "enable-modes", None, shown("App and website rules"))
++            .keywords("modes editor");
++        return;
++    }
++    c.add(m, "mode-global", None, shown("Default"))
+         .about(tr("Used unless a more specific mode matches."))
+         .keywords("modes global default fallback app application");
+     c.add(
+--- a/src/rune_ui/find_popover.rs
++++ b/src/rune_ui/find_popover.rs
+@@ -293,6 +293,9 @@
+             match pane {
+                 // Clear both the local filter and its field before scrolling.
+                 Pane::Shortcuts => ui.shortcuts = Default::default(),
++                Pane::Modes if ui.settings.labs.modes_editor && matches!(key, "enable-style" | "mode-global") => {
++                    super::modes::select_mode(ui, super::modes::Selection::Default);
++                }
+                 Pane::Meetings => meetings::select_view(ui, meetings::View::Settings, tx),
+                 #[cfg(hex_capture)]
+                 Pane::Annotate => scrawl::select_view(ui, scrawl::View::Settings, tx),

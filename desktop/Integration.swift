@@ -1,12 +1,33 @@
+import Combine
 import SwiftUI
 
 // Rune owns the NSWindow and provides a borrowed native container for the
 // selected pane. AppKit retains only our view, never a second window.
 @_cdecl("flow_show_workspace")
-@MainActor public func flowShowWorkspace(_ mode: UInt8, _ container: UnsafeMutableRawPointer) {
+@MainActor public func flowShowWorkspace(_ mode: UInt8, _ container: UnsafeMutableRawPointer,
+                                         _ grillMe: Bool, _ handsFree: Bool,
+                                         _ microphone: UnsafePointer<UInt8>?, _ length: Int,
+                                         _ avoidBluetooth: Bool) {
     guard mode <= 1 else { return }
     let slot = Unmanaged<NSView>.fromOpaque(container).takeUnretainedValue()
-    FlowWorkspace.shared.show(mode == 0 ? .ask : .computer, in: slot)
+    FlowWorkspace.shared.show(mode == 0 ? .ask : .computer, in: slot) { model in
+        model.handsFreeMicrophone = length == 0 ? nil :
+            String(decoding: UnsafeBufferPointer(start: microphone, count: length), as: UTF8.self)
+        model.avoidBluetooth = avoidBluetooth
+        model.setGrillLab(grillMe)
+        model.setHandsFreeLab(handsFree)
+    }
+}
+
+// The editor hands off only the rendered still and optional narration.
+// No file path, OpenCode session ID or automatic submission crosses this bridge.
+@_cdecl("flow_review_annotation")
+@MainActor public func flowReviewAnnotation(_ bytes: UnsafePointer<UInt8>, _ count: Int,
+                                           _ text: UnsafePointer<UInt8>, _ length: Int) -> Bool {
+    guard (1...1_048_576).contains(count), (0...65_536).contains(length),
+          let words = String(bytes: UnsafeBufferPointer(start: text, count: length), encoding: .utf8)
+    else { return false }
+    return FlowWorkspace.shared.reviewAnnotation(Data(bytes: bytes, count: count), words: words)
 }
 
 @_cdecl("flow_leave_workspace")
@@ -27,21 +48,44 @@ final class FlowWorkspace {
     private var current: VoiceModel?
     private var view: NSHostingView<WorkspaceView>?
 
-    func show(_ mode: Mode, in slot: NSView) {
-        if current?.mode == mode, view?.superview === slot { return }
+    fileprivate func reviewAnnotation(_ image: Data, words: String) -> Bool {
+        // Switching panes would otherwise stop an active task or listener.
+        guard current?.idle != false, !listener.active, !listener.holding else { return false }
+        return askModel().reviewAnnotation(image, words: words)
+    }
+
+    private func askModel() -> VoiceModel {
+        if let model = models[.ask] { return model }
+        let model = VoiceModel()
+        models[.ask] = model
+        model.launch()
+        return model
+    }
+
+    func show(_ mode: Mode, in slot: NSView, configureAsk: (VoiceModel) -> Void) {
+        if let current, current.mode == mode, view?.superview === slot {
+            if mode == .ask { configureAsk(current) }
+            return
+        }
         leave()
         let model: VoiceModel
         if let existing = models[mode] {
             model = existing
             model.checkHex()
             if mode == .computer { model.targets.refresh() }
+        } else if mode == .ask {
+            model = askModel()
         } else {
             model = VoiceModel()
             models[mode] = model
             model.selectMode(mode)
-            if mode == .ask { model.launch() } else { model.checkHex() }
+            model.checkHex()
         }
         current = model
+        if mode == .ask {
+            configureAsk(model)
+            model.showAsk()
+        }
         let content = WorkspaceView(model: model, listener: listener)
         if let view {
             view.rootView = content
@@ -62,6 +106,7 @@ final class FlowWorkspace {
         listener.stop()
         listener.reply = ""
         if let current {
+            if current.mode == .ask { current.leaveAsk() }
             if ![.asking, .restoring].contains(current.phase) { current.cancel() }
             current.showingTools = false
             current.showTaskHistory = false
@@ -82,9 +127,26 @@ final class FlowWorkspace {
     }
 }
 
-// Rune's main menu has no Edit menu. Send these keys only to an editor
-// inside the native pane. Window shortcuts remain Rune's responsibility.
-private final class WorkspaceHost: NSHostingView<WorkspaceView> {
+final class WorkspaceHost: NSHostingView<WorkspaceView> {
+    private var windowFocus: AnyCancellable?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        windowFocus = nil
+        guard let window else { return }
+        // A sheet can take Esc away from the preview while Flow remains active.
+        // Observe only the workspace window, never a popover losing its own key status.
+        let center = NotificationCenter.default
+        windowFocus = center.publisher(for: NSWindow.willBeginSheetNotification, object: window)
+            .merge(with: center.publisher(for: NSWindow.didResignKeyNotification, object: window))
+            .sink { [weak self] _ in
+                guard let model = self?.rootView.model, model.handsFree else { return }
+                model.endVoiceChat()
+            }
+    }
+
+    // Rune's main menu has no Edit menu. Send these keys only to an editor
+    // inside the native pane. Window shortcuts remain Rune's responsibility.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
               let editor = window?.firstResponder as? NSText, editor.isDescendant(of: self),

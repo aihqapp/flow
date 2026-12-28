@@ -1,0 +1,141 @@
+--- a/src/app_settings/labs.rs
++++ b/src/app_settings/labs.rs
+@@ -138,4 +138,6 @@
+     /// little more GPU work (Parakeet buffered streaming).
+     pub faster_live_text: bool,
++    /// Insert each completed phrase during double-tap dictation on macOS.
++    pub continuous_dictation: bool,
+     /// Provisional words in the focused text field as a Wayland input-method
+     /// preedit, with the final text committed there (Linux Wayland).
+@@ -757,4 +759,5 @@
+             live_text: false,
+             faster_live_text: false,
++            continuous_dictation: false,
+             live_typing: false,
+             compositor_shortcuts: false,
+--- a/src/control/settings/registry.rs
++++ b/src/control/settings/registry.rs
+@@ -344,4 +344,9 @@
+     ),
+     key(
++        "labs.continuous_dictation",
++        Kind::Bool,
++        "Insert each completed phrase on a pause during double-tap dictation (macOS)",
++    ),
++    key(
+         "labs.faster_live_text",
+         Kind::Bool,
+--- a/src/desktop/i18n/shortcuts.rs
++++ b/src/desktop/i18n/shortcuts.rs
+@@ -22,4 +22,6 @@
+     ("Dictate", ["Dyktuj", "听写", "音声入力", "Diktieren", "Dictar", "Диктувати"]),
+     ("Dictate hands-free", ["Dyktuj bez trzymania", "免按键听写", "ハンズフリーで音声入力", "Freihändig diktieren", "Dictar manos libres", "Диктувати без рук"]),
++    ("Continuous dictation", ["Dyktowanie ciągłe", "连续听写", "連続音声入力", "Fortlaufendes Diktat", "Dictado continuo", "Безперервне диктування"]),
++    ("Double-tap your shortcut to insert text at each pause. Cancel leaves inserted text in place.", ["Naciśnij skrót dwa razy, aby wstawiać tekst przy każdej pauzie. Anulowanie nie usuwa już wstawionego tekstu.", "连按两次快捷键，每次停顿时都会插入文字。取消听写会保留已插入的文字。", "ショートカットを2回押すと、話を区切るたびにテキストが挿入されます。キャンセルしても挿入済みのテキストは残ります。", "Drücke das Tastenkürzel zweimal, um bei jeder Pause Text einzufügen. Beim Abbrechen bleibt der eingefügte Text erhalten.", "Pulsa dos veces el atajo para insertar texto en cada pausa. Al cancelar, se conserva el texto ya insertado.", "Натисніть сполучення клавіш двічі, щоб вставляти текст під час кожної паузи. Скасування не видаляє вже вставлений текст."]),
+     ("Start or stop dictation", ["Rozpocznij lub zatrzymaj dyktowanie", "开始或停止听写", "音声入力の開始または停止", "Diktat starten oder beenden", "Iniciar o detener el dictado", "Почати або зупинити диктування"]),
+     ("Cancel dictation", ["Anuluj dyktowanie", "取消听写", "音声入力をキャンセル", "Diktat abbrechen", "Cancelar dictado", "Скасувати диктування"]),
+@@ -109,4 +111,6 @@
+     ("Dictate", "Dicter"),
+     ("Dictate hands-free", "Dicter mains libres"),
++    ("Continuous dictation", "Dictée continue"),
++    ("Double-tap your shortcut to insert text at each pause. Cancel leaves inserted text in place.", "Appuyez deux fois sur le raccourci pour insérer du texte à chaque pause. L’annulation conserve le texte déjà inséré."),
+     ("Start or stop dictation", "Démarrer ou arrêter la dictée"),
+     ("Cancel dictation", "Annuler la dictée"),
+@@ -196,4 +200,6 @@
+     ("Dictate", "Ditar"),
+     ("Dictate hands-free", "Ditar sem as mãos"),
++    ("Continuous dictation", "Ditado contínuo"),
++    ("Double-tap your shortcut to insert text at each pause. Cancel leaves inserted text in place.", "Pressione o atalho duas vezes para inserir texto a cada pausa. Ao cancelar, o texto já inserido é mantido."),
+     ("Start or stop dictation", "Iniciar ou parar o ditado"),
+     ("Cancel dictation", "Cancelar ditado"),
+@@ -283,4 +289,6 @@
+     ("Dictate", "Диктовать"),
+     ("Dictate hands-free", "Диктовать без рук"),
++    ("Continuous dictation", "Непрерывная диктовка"),
++    ("Double-tap your shortcut to insert text at each pause. Cancel leaves inserted text in place.", "Дважды нажмите сочетание клавиш, чтобы вставлять текст при каждой паузе. При отмене уже вставленный текст сохраняется."),
+     ("Start or stop dictation", "Начать или остановить диктовку"),
+     ("Cancel dictation", "Отменить диктовку"),
+@@ -370,4 +378,6 @@
+     ("Dictate", "Diktálás"),
+     ("Dictate hands-free", "Diktálás kéz nélkül"),
++    ("Continuous dictation", "Folyamatos diktálás"),
++    ("Double-tap your shortcut to insert text at each pause. Cancel leaves inserted text in place.", "Nyomd meg kétszer a gyorsbillentyűt, hogy minden szünetben bekerüljön a szöveg. Megszakításkor a már beillesztett szöveg megmarad."),
+     ("Start or stop dictation", "Diktálás indítása vagy leállítása"),
+     ("Cancel dictation", "Diktálás megszakítása"),
+@@ -457,4 +467,6 @@
+     ("Dictate", "Dikte et"),
+     ("Dictate hands-free", "Eller serbest dikte et"),
++    ("Continuous dictation", "Sürekli dikte"),
++    ("Double-tap your shortcut to insert text at each pause. Cancel leaves inserted text in place.", "Her duraklamada metin eklemek için kısayola iki kez basın. İptal ettiğinizde eklenen metin yerinde kalır."),
+     ("Start or stop dictation", "Dikteyi başlat veya durdur"),
+     ("Cancel dictation", "Dikteyi iptal et"),
+--- a/src/labs/card.rs
++++ b/src/labs/card.rs
+@@ -12,4 +12,5 @@
+             Self::LiveText => "Live text",
+             Self::FasterLiveText => "Faster live text",
++            Self::ContinuousDictation => "Continuous dictation",
+             Self::LiveTyping => "Live typing",
+             Self::CompositorShortcuts => "Compositor shortcuts",
+@@ -155,4 +156,7 @@
+                 "Show your words next to the small recording indicator (Dictation HUD) as you speak, before the text is pasted"
+             }
++            Self::ContinuousDictation => {
++                "Double-tap your shortcut to insert text at each pause. Cancel leaves inserted text in place."
++            }
+             Self::FasterLiveText => {
+                 "Show live words sooner, and paste text from the same shorter lookahead, at a little more GPU work"
+--- a/src/labs/description.rs
++++ b/src/labs/description.rs
+@@ -15,4 +15,5 @@
+                 "Show your words next to the small recording indicator (Dictation HUD) as you dictate, before the text is pasted"
+             }
++            Self::ContinuousDictation => self.summary(),
+             Self::FasterLiveText => {
+                 "Show live words sooner, and paste the text from the same shorter lookahead, at a little more GPU work"
+--- a/src/labs/feature.rs
++++ b/src/labs/feature.rs
+@@ -325,4 +325,5 @@
+     MeetingImportCli => labs(meeting_import_cli), "meeting-import-cli", Meetings, Everyone, MACOS, 20261218;
+     KeyboardShortcuts => labs(keyboard_shortcuts), "keyboard-shortcuts", Shortcuts, Dev, EVERY, 20261218;
++    ContinuousDictation => labs(continuous_dictation), "continuous-dictation", Dictation, Everyone, MACOS, 20261228;
+ }
+ 
+--- a/src/labs/gates.rs
++++ b/src/labs/gates.rs
+@@ -14,4 +14,10 @@
+ pub fn faster_live_text() -> bool {
+     feature_on(Feature::FasterLiveText)
++}
++
++/// Insert completed phrases while a double-tap dictation keeps listening.
++#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
++pub fn continuous_dictation() -> bool {
++    feature_on(Feature::ContinuousDictation)
+ }
+ 
+--- a/src/labs/web.rs
++++ b/src/labs/web.rs
+@@ -18,4 +18,5 @@
+                     | Self::VoiceAccuracy
+                     | Self::FlowCliRoutes
++                    | Self::ContinuousDictation
+                     | Self::Screenshots
+                     | Self::ScreenRecording
+--- a/src/rune_ui/labs.rs
++++ b/src/rune_ui/labs.rs
+@@ -854,4 +854,6 @@
+             // and its audio owner skips the release tail for it.
+             rows.push(row(Feature::ToggleStopImmediately, Some(&KEYBOARD)));
++            // Only the macOS hotkey capture can insert completed phrases.
++            rows.push(row(Feature::ContinuousDictation, Some(&WAVE)));
+             // macOS's menu-bar menu lists them.
+             rows.push(row(Feature::RecentDictations, None));
+--- a/src/rune_ui/labs/keys.rs
++++ b/src/rune_ui/labs/keys.rs
+@@ -15,4 +15,5 @@
+         Feature::LiveText => "lab-live-text",
+         Feature::FasterLiveText => "lab-faster-live-text",
++        Feature::ContinuousDictation => "lab-continuous-dictation",
+         Feature::LiveTyping => "lab-live-typing",
+         Feature::CompositorShortcuts => "lab-compositor-shortcuts",

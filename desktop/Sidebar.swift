@@ -4,40 +4,17 @@ struct Sidebar: View {
     @ObservedObject var model: VoiceModel
 
     @Binding var showing: Bool
+    private final class ChatList: ObservableObject {
+        @Published var search = ""
+        @Published var pendingDelete: VoiceModel.ChatDeletion?
+    }
+    @StateObject private var chats = ChatList()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Group {
                 if model.mode == .ask {
-                    HStack {
-                        Text("CONVERSATIONS").font(.system(size: 10.5, weight: .semibold)).tracking(0.8)
-                        Spacer()
-                        if let project = model.project {
-                            Button { model.selectProject(project) } label: {
-                                Image(systemName: "arrow.clockwise").font(.system(size: 13))
-                            }.buttonStyle(.plain).help("Refresh conversations").accessibilityLabel("Refresh conversations")
-                        }
-                        Button { showing = false; model.openChat(nil) } label: {
-                            Image(systemName: "square.and.pencil").font(.system(size: 15))
-                        }.buttonStyle(.plain).help("New conversation").accessibilityLabel("New conversation")
-                        .keyboardShortcut("n").disabled(model.project == nil)
-                    }.foregroundStyle(Color.muted).padding(.horizontal, 10).padding(.bottom, 13)
-                    if model.names.isEmpty {
-                        Text(model.project == nil ? "Select a project to see its conversations." : "Your first conversation will appear here.")
-                            .font(.system(size: 13)).lineSpacing(3).foregroundStyle(Color.muted)
-                            .padding(.horizontal, 10).fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        ScrollView {
-                            LazyVStack(spacing: 3) {
-                                ForEach(model.names, id: \.self) { name in
-                                    row(model.title(name), icon: "bubble.left",
-                                        selected: name == model.conversation, compact: true) {
-                                        showing = false; model.openChat(name)
-                                    }.help(name)
-                                }
-                            }
-                        }
-                    }
+                    conversations
                 } else {
                     row("Task history", icon: "clock.arrow.circlepath", selected: false) {
                         showing = false; model.showTaskHistory = true
@@ -89,6 +66,121 @@ struct Sidebar: View {
                     .help("Check voice again").accessibilityLabel("Check voice again")
             }.padding(.horizontal, 10).padding(.bottom, 23)
         }.padding(.top, 20).padding(.horizontal, 14).frame(maxHeight: .infinity).background(Color.rail)
+    }
+
+    private var matchingNames: [String] {
+        let query = chats.search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return model.names }
+        return model.names.filter { name in
+            model.title(name).localizedStandardContains(query)
+                || model.providerLabel(for: name).localizedStandardContains(query)
+                || model.chatDate(name).localizedStandardContains(query)
+                || name.localizedStandardContains(query)
+        }
+    }
+
+    private var conversations: some View {
+        let names = matchingNames
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Text("Conversations").font(.system(size: 17, weight: .semibold))
+                Spacer()
+                if let project = model.project {
+                    Button { model.selectProject(project) } label: {
+                        Label("Refresh conversations", systemImage: "arrow.clockwise")
+                            .labelStyle(.iconOnly).frame(width: 24, height: 24)
+                    }.buttonStyle(.plain).foregroundStyle(Color.muted).help("Refresh conversations")
+                }
+                Button { showing = false; model.openChat(nil) } label: {
+                    Label("New", systemImage: "square.and.pencil")
+                        .font(.system(size: 13, weight: .medium))
+                }.keyboardShortcut("n").disabled(model.project == nil)
+                    .help("New conversation").accessibilityLabel("New conversation")
+            }.padding(.horizontal, 6)
+            if model.names.isEmpty {
+                Text(model.project == nil ? "Choose a project to see its conversations." : "Saved conversations for this project will appear here.")
+                    .font(.system(size: 13)).lineSpacing(3).foregroundStyle(Color.muted)
+                    .padding(.horizontal, 6).fixedSize(horizontal: false, vertical: true)
+            } else {
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(Color.muted).accessibilityHidden(true)
+                    TextField("Search conversations", text: $chats.search).textFieldStyle(.plain)
+                    if !chats.search.isEmpty {
+                        Button { chats.search = "" } label: {
+                            Label("Clear search", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
+                        }.buttonStyle(.plain).foregroundStyle(Color.muted)
+                    }
+                }.font(.system(size: 13)).padding(.horizontal, 10).frame(height: 32)
+                    .background(Color.paper, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.hairline))
+                if names.isEmpty {
+                    Text("No matching conversations").foregroundStyle(Color.muted).padding(.horizontal, 6)
+                } else {
+                    ScrollViewReader { scroll in
+                        ScrollView {
+                            LazyVStack(spacing: 3) {
+                                ForEach(names, id: \.self) { name in
+                                    conversationRow(name)
+                                }
+                            }
+                        }.onAppear {
+                            if let selected = model.conversation { scroll.scrollTo(selected) }
+                        }
+                    }
+                }
+            }
+        }.lineLimit(nil)
+            .alert("Delete conversation from Flow?", isPresented: Binding(
+                get: { chats.pendingDelete != nil },
+                set: { if !$0 { chats.pendingDelete = nil } }
+            ), presenting: chats.pendingDelete) { selection in
+                Button("Cancel", role: .cancel) {}
+                Button("Delete from Flow", role: .destructive) {
+                    showing = false
+                    model.deleteChat(selection)
+                }
+            } message: { selection in
+                if selection.local {
+                    Text("This deletes “\(selection.label)” and any unsent draft from this Mac. Your provider may keep its own history.")
+                } else {
+                    Text("This removes “\(selection.label)” and any unsent draft from Flow on this Mac. Codex keeps the original session.")
+                }
+            }
+    }
+
+    private func conversationRow(_ name: String) -> some View {
+        let selected = model.conversation == name
+        let title = model.title(name)
+        let date = model.chatDate(name)
+        return HStack(spacing: 6) {
+            Button { showing = false; model.openChat(name) } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "bubble.left")
+                        .font(.system(size: 14)).frame(width: 17).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: title).font(.system(size: 13, weight: selected ? .semibold : .medium))
+                            .lineLimit(1).truncationMode(.tail)
+                        HStack(spacing: 5) {
+                            Text(model.providerLabel(for: name))
+                            if !date.isEmpty && date != title {
+                                Text("·")
+                                Text(date)
+                            }
+                        }.font(.system(size: 11.5)).foregroundStyle(Color.muted).lineLimit(1)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(height: 52).contentShape(Rectangle())
+                    .foregroundStyle(selected ? Color.violet : Color.ink)
+            }.buttonStyle(.plain).help(title).accessibilityAddTraits(selected ? .isSelected : [])
+            Button { chats.pendingDelete = model.deletion(for: name) } label: {
+                Image(systemName: "trash").font(.system(size: 12)).frame(width: 26, height: 30)
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(Color.muted)
+                .disabled(model.voiceChat && model.speakingID != nil)
+                .help(model.voiceChat && model.speakingID != nil ? "End voice chat before deleting" : "Delete from Flow…")
+                .accessibilityLabel("Delete \(title) from Flow")
+                .accessibilityHint(date == title ? "" : date)
+        }.padding(.leading, 10).padding(.trailing, 6)
+            .background(selected ? Color.wash : .clear, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var steps: [String] {

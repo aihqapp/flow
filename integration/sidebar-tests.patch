@@ -1,0 +1,380 @@
+--- a/src/rune_ui/accessibility_tests.rs
++++ b/src/rune_ui/accessibility_tests.rs
+@@ -162,6 +162,14 @@
+     assert_eq!(name(&check), "Check for updates");
++    #[cfg(target_os = "macos")]
++    {
++        let [_, y, _, height] = rt.presented("update-check").unwrap().0;
++        let version = rt.presented("version").unwrap().0;
++        assert!(y + height <= version[1]);
++        assert!(rt.find("update-status").is_none());
++    }
+ }
+ 
++#[cfg(not(target_os = "macos"))]
+ #[test]
+ fn the_local_build_footer_keeps_its_commit_in_the_description() {
+     let rt = runtime("mac-local-build");
+@@ -180,9 +188,274 @@
+         let [sx, _, sw, _] = rt.presented("sidebar").unwrap().0;
+         assert_eq!(y, qy, "the English version and Quit fit on one line");
+         assert!(sx <= x && x + w <= qx && qx + qw <= sx + sw);
++    }
++}
++
++fn flow_sidebar(rows: bool, compact: bool) -> Runtime<Ui> {
++    let mut rt = runtime("mac-local-build");
++    rt.state.settings.labs.new_settings_window = rows;
++    rt.state.settings.labs.compact_sidebar = compact;
++    rt.invalidate();
++    rt.settle_all();
++    rt.frame(0.0);
++    rt
++}
++
++#[cfg(target_os = "macos")]
++#[test]
++fn flow_sidebar_shows_the_app_version_without_an_engine_credit() {
++    for rows in [false, true] {
++        for compact in [false, true] {
++            let rt = flow_sidebar(rows, compact);
++            if !compact {
++                let top = |key: &str| rt.presented(key).unwrap().0[1];
++                assert!(top("nav-home") < top("nav-flow-ask"));
++                assert!(top("nav-flow-ask") < top("nav-flow-computer-use"));
++                assert_eq!(top("nav-whats-new") < top("nav-labs"), rows);
++            }
++            assert_eq!(
++                name(&node(&rt, "version")),
++                concat!("Flow Voice v", env!("FLOW_VERSION"))
++            );
++            for key in [
++                "built-with-opencode",
++                "update-status",
++                "update-check",
++                "build-badge",
++            ] {
++                assert!(rt.find(key).is_none(), "unexpected {key}");
++            }
++        }
++    }
++}
++
++#[test]
++fn flow_sidebar_lab_switches_the_layout_on_and_off() {
++    let mut rt = runtime("mac-labs");
++    rt.state.lab_store.group = Some(crate::labs::Feature::CompactSidebar.group());
++    rt.invalidate();
++    settle(&mut rt);
++    let key = "lab-compact-sidebar";
++    assert_eq!(name(&node(&rt, key)), "Compact sidebar");
++    assert!(!rt.state.settings.labs.compact_sidebar);
++    for on in [true, false] {
++        assert!(rt.accessibility_action(key, Action::Click, None));
++        settle(&mut rt);
++        assert_eq!(rt.state.settings.labs.compact_sidebar, on);
++        assert_eq!(states(&node(&rt, key)).contains(&"checked"), on);
++        assert_eq!(rt.find("flow-workspaces").is_some(), on);
++        assert!(states(&node(&rt, "nav-labs")).contains(&"selected"));
++    }
++}
++
++#[test]
++fn return_to_app_lab_switches_on_and_off() {
++    let mut rt = runtime("mac-labs");
++    let feature = crate::labs::Feature::ReturnToApp;
++    rt.state.lab_store.group = Some(feature.group());
++    rt.invalidate();
++    settle(&mut rt);
++    let key = "lab-return-to-app";
++    assert_eq!(node(&rt, key)["role"], "switch");
++    assert!(!feature.on(&rt.state.settings));
++    for on in [true, false] {
++        assert!(rt.accessibility_action(key, Action::Click, None));
++        settle(&mut rt);
++        assert_eq!(feature.on(&rt.state.settings), on);
++        assert_eq!(states(&node(&rt, key)).contains(&"checked"), on);
++    }
++}
++
++#[test]
++fn flow_sidebar_pairs_icons_above_the_panes_and_at_the_footer() {
++    for rows in [false, true] {
++        let mut rt = flow_sidebar(rows, true);
++        for size in [WINDOW_SIZE, MIN_WINDOW_SIZE] {
++            rt.set_viewport(size, 2.0);
++            rt.settle_all();
++            rt.frame(0.0);
++            let rect = |key: &str| {
++                rt.presented(key)
++                    .unwrap_or_else(|| panic!("missing {key}"))
++                    .0
++            };
++            let [sx, _, sw, _] = rect("sidebar");
++            let [_, y, _, h] = rect(if rows {
++                "sidebar-search"
++            } else {
++                "find-settings"
++            });
++            let [vx, vy, vw, vh] = rect("version");
++            let pair = |left, right| {
++                let [x, top, w, height] = rect(left);
++                let [u, v, width, _] = rect(right);
++                assert_eq!(top, v, "{left} and {right} share a row");
++                assert!(sx <= x && x + w <= u && u + width <= sx + sw);
++                [x, top, height]
++            };
++            let [_, top, height] = pair("nav-flow-ask", "nav-flow-computer-use");
++            assert!(top >= y + h && top + height <= rect("nav-home")[1]);
++            let [x, top, height] = pair("nav-labs", "nav-whats-new");
++            assert!(vx + vw <= x && top < vy + vh && vy < top + height);
++            assert!(top + height <= size.1 && size.1 - top - height < 32.0);
++        }
+     }
+ }
+ 
++#[test]
++fn flow_sidebar_icons_keep_their_names_and_select_their_destinations() {
++    for rows in [false, true] {
++        for compact in [false, true] {
++            for (key, title) in [
++                ("nav-flow-ask", "Ask"),
++                ("nav-flow-computer-use", "Computer Use"),
++                ("nav-labs", "Labs"),
++                ("nav-whats-new", "What's new"),
++            ] {
++                let mut rt = flow_sidebar(rows, compact);
++                let elements = rt.elements();
++                let has = |path: &str| elements.iter().any(|e| e.path.ends_with(path));
++                assert!(has(&format!("/{key}/icon")), "missing icon for {key}");
++                assert_eq!(has(&format!("/{key}/label")), !compact, "{key}");
++                let item = node(&rt, key);
++                assert_eq!(item["role"], "list-item");
++                assert_eq!(name(&item), title);
++                assert!(rt.accessibility_action(key, Action::Click, None));
++                rt.settle_all();
++                rt.frame(0.0);
++                assert_eq!(name(&node(&rt, "pane-title")), title);
++                assert!(states(&node(&rt, key)).contains(&"selected"));
++            }
++        }
++    }
++}
++
++#[cfg(target_os = "macos")]
++#[test]
++fn flow_sidebar_uses_distinct_colors_before_hover_in_both_themes() {
++    for dark in [false, true] {
++        let mut rt = runtime("mac-update-ready");
++        rt.set_system_dark(dark);
++        rt.state.settings.labs.compact_sidebar = true;
++        let theme = rune_theme_opencode::theme(dark);
++        for rows in [false, true] {
++            rt.state.settings.labs.new_settings_window = rows;
++            rt.invalidate();
++            rt.settle_all();
++            rt.frame(0.0);
++            let elements = rt.elements();
++            let ink = |path: &str| {
++                elements
++                    .iter()
++                    .find(|e| e.path.ends_with(path))
++                    .and_then(|e| e.text_color)
++                    .unwrap_or_else(|| panic!("missing color for {path}"))
++            };
++            let accent = Paint::window(dark, 2.0).accent();
++            assert_eq!(ink("/version"), accent);
++            let update = if rows { "/sidebar-update/label" } else { "/sidebar-update-control/label" };
++            assert_eq!(ink(update), accent);
++            if !rows {
++                for (item, light, night) in [
++                    ("nav-flow-ask", "v2-purple-600", "v2-purple-400"),
++                    ("nav-flow-computer-use", "v2-cyan-800", "v2-cyan-500"),
++                    ("nav-labs", "v2-green-900", "v2-green-500"),
++                    ("nav-whats-new", "v2-orange-900", "v2-orange-500"),
++                ] {
++                    assert_eq!(
++                        ink(&format!("/{item}/icon")),
++                        theme.color(if dark { night } else { light }),
++                        "{item} dark={dark}"
++                    );
++                }
++            }
++        }
++    }
++}
++
++#[cfg(target_os = "macos")]
++#[test]
++fn flow_sidebar_compact_controls_explain_themselves_on_hover() {
++    let version = concat!("Installed version\nFlow Voice v", env!("FLOW_VERSION"));
++    for rows in [false, true] {
++        let mut rt = runtime("mac-update-ready");
++        rt.state.settings.labs.new_settings_window = rows;
++        rt.state.settings.labs.compact_sidebar = true;
++        rt.invalidate();
++        rt.settle_all();
++        rt.frame(0.0);
++        for (key, expected) in [
++            ("nav-flow-ask", "Ask ⌘1\nAsk a question about your project."),
++            (
++                "nav-flow-computer-use",
++                "Computer Use ⌘2\nAutomate a task in an app or browser.",
++            ),
++            ("nav-labs", "Labs\nTry experimental features."),
++            (
++                "nav-whats-new",
++                "What's new\nSee release highlights.",
++            ),
++            ("version", version),
++            ("sidebar-update", "Restart to update"),
++        ] {
++            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
++            rt.pointer_move(x, y);
++            rt.frame(0.0);
++            rt.frame(1.0);
++            let (words, [_, top, _, height]) = rt
++                .help_tooltip()
++                .unwrap_or_else(|| panic!("no tooltip over {key}, rows_v2={rows}"));
++            assert_eq!(words, expected, "{key}, rows_v2={rows}");
++            if matches!(key, "nav-labs" | "nav-whats-new" | "version") {
++                assert!(top + height <= y, "footer tooltip should open above {key}");
++            }
++        }
++        rt.pointer_leave();
++        rt.frame(0.0);
++        assert!(rt.help_tooltip().is_none());
++    }
++}
++
++#[test]
++fn flow_sidebar_arrows_and_shortcuts_reach_the_workspace_icons() {
++    use rune::{Key, KeyEvent, Mods};
++    for rows in [false, true] {
++        for compact in [false, true] {
++            for (digit, pane) in [
++                ('1', Pane::Ask),
++                ('2', Pane::ComputerUse),
++                ('3', Pane::General),
++            ] {
++                let mut rt = flow_sidebar(rows, compact);
++                rt.key(KeyEvent {
++                    key: Key::Command(digit),
++                    mods: Mods {
++                        cmd: true,
++                        ..Mods::default()
++                    },
++                });
++                rt.frame(0.0);
++                assert_eq!(rt.state.pane, pane);
++                assert!(states(&node(&rt, pane.key())).contains(&"selected"));
++            }
++            let mut rt = flow_sidebar(rows, compact);
++            let mut press = |key, pane| {
++                rt.key(KeyEvent {
++                    key,
++                    mods: Mods::default(),
++                });
++                rt.frame(0.0);
++                assert_eq!(rt.state.pane, pane);
++            };
++            press(Key::Tab, Pane::General);
++            if compact {
++                press(Key::Up, Pane::Home);
++            }
++            press(Key::Up, Pane::ComputerUse);
++        }
++    }
++}
++
+ /// The stats dialog's daily chart is one image, and its name carries today's
+ /// count and the busiest day's.
+ #[test]
+--- a/src/rune_ui/find_popover/tests.rs
++++ b/src/rune_ui/find_popover/tests.rs
+@@ -440,6 +440,27 @@
+ }
+ 
+ #[test]
++fn flow_sidebar_search_keeps_the_compact_footer_in_place() {
++    let mut rt = sidebar_runtime();
++    rt.state.settings.labs.compact_sidebar = true;
++    rt.invalidate();
++    rt.settle_all();
++    rt.frame(0.0);
++    let footer = |rt: &Runtime<Ui>| {
++        ["version", "nav-labs", "nav-whats-new"].map(|key| rt.presented(key).unwrap().0)
++    };
++    let before = footer(&rt);
++    send(&mut rt, Key::Command('f'));
++    send(&mut rt, Key::Text("mic".into()));
++    assert!(rt.find("sidebar-results").is_some());
++    assert!(rt.find("nav-flow-ask").is_none());
++    assert_eq!(footer(&rt), before);
++    send(&mut rt, Key::Escape);
++    assert!(rt.find("nav-flow-ask").is_some());
++    assert_eq!(footer(&rt), before);
++}
++
++#[test]
+ fn command_k_keeps_the_popover_beside_the_sidebar_field() {
+     let mut rt = sidebar_runtime();
+     send(&mut rt, Key::Command('k'));
+--- a/src/rune_ui/sidebar_update.rs
++++ b/src/rune_ui/sidebar_update.rs
+@@ -326,12 +326,18 @@
+ 
+     #[test]
+     fn meeting_hold_preview_yields_to_navigation_and_returns_on_resize() {
+-        for scene in ["mac-update-recording", "mac-update-finishing"] {
++        for (scene, compact) in [
++            ("mac-update-recording", false),
++            ("mac-update-recording", true),
++            ("mac-update-finishing", false),
++            ("mac-update-finishing", true),
++        ] {
+             let mut rt = runtime(scene);
+-            assert_eq!(
+-                labs::main_panes(&rt.state).len() + 2,
+-                if cfg!(hex_capture) { 9 } else { 8 }
+-            );
++            rt.state.settings.labs.compact_sidebar = compact;
++            refresh(&mut rt);
++            for key in ["nav-general", "nav-labs", "nav-whats-new"] {
++                assert!(rt.find(key).is_some(), "missing {key}");
++            }
+             for language in crate::desktop::i18n::LANGUAGE_CHOICES
+                 .iter()
+                 .filter_map(|(code, _)| *code)
+@@ -347,22 +353,21 @@
+                         .unwrap()
+                         .rect
+                 };
+-                let nav = rect(if general::rows_v2(&rt.state) {
+-                    "nav-labs-slot"
+-                } else {
+-                    "nav-whats-new-slot"
+-                });
++                let nav = rect("nav-scroll");
+                 let footer = rect("sidebar-update-held");
+-                let credit = rect("built-with-opencode");
++                let version = rect("version");
+                 let reason = rect("sidebar-update-reason");
+                 assert!(
+                     nav[1] + nav[3] <= footer[1],
+                     "{scene} {language}: {nav:?} {footer:?}"
+                 );
+-                assert!(reason[1] + reason[3] <= credit[1] - FOOTER_LINE);
++                assert!(reason[1] + reason[3] <= version[1]);
+                 assert!(
+-                    credit[1] + credit[3] <= MIN_WINDOW_SIZE.1 - SIDEBAR_PAD,
+-                    "{scene} {language}: {credit:?}"
++                    version[1] + version[3] <= MIN_WINDOW_SIZE.1,
++                    "{scene} {language}: {version:?}"
+                 );
+-                rt.set_viewport(WINDOW_SIZE, 2.0);
++                // Flow adds four rows in the full layout. The compact
++                // layout fits the complete preview at the original height.
++                let extra = if compact { 0.0 } else { 4.0 * sidebar_v2::ITEM_H };
++                rt.set_viewport((WINDOW_SIZE.0, WINDOW_SIZE.1 + extra), 2.0);
+                 refresh(&mut rt);

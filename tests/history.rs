@@ -56,6 +56,17 @@ set -eu
 cat > "$HOME/input"
 while [ "$1" != --output-last-message ]; do shift; done
 printf 'Answer' > "$2"
+shift 2
+if [ "$1" = resume ]; then
+    test "$2" = "{ID}"
+    shift 2
+fi
+if [ "$1" = --image ]; then
+    test "$3" = -
+    test -s "$2"
+    cp "$2" "$HOME/image"
+    printf '%s' "$2" > "$HOME/path"
+fi
 echo '{{"type":"thread.started","thread_id":"{ID}"}}'
 echo '{{"type":"turn.completed"}}'
 "#
@@ -105,6 +116,87 @@ fn turn(cwd: &Value, id: usize, user: &str, answer: &str) -> String {
 }
 
 #[test]
+fn previous_and_current_ask_turns_reopen_together_without_prompt_instructions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (history, path, current) = setup(root);
+    let repo = &history["repo"];
+    let old = "Answer this question about the current Git worktree. Follow applicable project instructions, relevant local skills and conventions. Inspect current files including uncommitted changes. Cite repository-relative paths for verified facts, distinguish inferences, and disclose missing access or unavailable skills. Answer only. Do not modify files, take external actions, request additional permissions or disclose secrets.\n\nQuestion:\nFirst question";
+    assert_eq!(current, "Flow Ask request:\nQuestion\nQuestion:\nTwo");
+    let transcript = session(repo)
+        + &turn(repo, 1, old, "First answer")
+        + &turn(repo, 2, &current, "Second answer");
+    fs::write(path, transcript).unwrap();
+    assert_eq!(
+        run(root, &history)["turns"],
+        json!([
+            {"question":"First question","answer":"First answer"},
+            {"question":"Question\nQuestion:\nTwo","answer":"Second answer"}
+        ])
+    );
+}
+
+#[test]
+fn codex_grill_reopens_clean_questions_with_their_interview_actions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (mut history, path, ordinary) = setup(root);
+    let repo = history["repo"].clone();
+    history["conversation"] = json!("interview");
+    let mut ask = history.clone();
+    ask.as_object_mut().unwrap().remove("expected");
+    ask["op"] = json!("ask");
+    ask["trust"] = json!(true);
+    let mut transcript = session(&repo);
+    let mut turns = vec![];
+    let topic = "Earlier access?\nQuestion:\nA \"quoted\" idea";
+    let card = json!({"question":"Who first?", "choices":["Team","Everyone"],
+                      "recommendation":"Team", "why":"Check README.md"})
+    .to_string();
+    for (action, text) in [
+        (json!({"action":"start"}), topic),
+        (
+            json!({"action":"clarify","question":"Who first?"}),
+            "Explain line one.",
+        ),
+        (json!({"action":"reply","question":"Who first?"}), "Team"),
+        (
+            json!({"action":"revise","question":"Who first?","index":0}),
+            "Everyone",
+        ),
+        (json!({"action":"wrap"}), "Wrap up"),
+    ] {
+        ask["text"] = json!(text);
+        ask["grill"] = action.clone();
+        assert_eq!(run(root, &ask)["thread"], ID);
+        ask["expected"] = json!(ID);
+        let input = fs::read_to_string(root.join("input")).unwrap();
+        assert!(input.starts_with(ordinary.split_once("Question\nQuestion:").unwrap().0));
+        assert!(input.contains("Grill me") && !input.contains("Do not modify files"));
+        assert!(!input.contains("Stay read-only"));
+        if action["action"] == "clarify" {
+            assert!(input.contains("same question") && input.contains("no decision"));
+        }
+        let answer = if text == "Wrap up" {
+            assert!(input.contains("Markdown"));
+            "# Plan\nOpen to everyone"
+        } else {
+            assert!(input.contains("recommendation") && input.contains("choices"));
+            &card
+        };
+        transcript += &turn(&repo, turns.len() + 1, &input, answer);
+        turns.push(json!({"question":text, "answer":answer, "grill":action}));
+    }
+    fs::write(path, transcript).unwrap();
+    assert_eq!(run(root, &history)["turns"], json!(turns));
+    let list = run(root, &json!({"op":"list","repo":repo,"previews":true}));
+    assert_eq!(
+        list["summaries"]["interview"]["title"],
+        "Earlier access? Question: A \"quoted\" idea"
+    );
+}
+
+#[test]
 fn reads_only_ask_turns_in_order_without_starting_codex_or_copying_content() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -132,9 +224,161 @@ fn reads_only_ask_turns_in_order_without_starting_codex_or_copying_content() {
         run(root, &request),
         json!({"event":"history","thread":ID,"turns":[{"question":"Question\nQuestion:\nTwo","answer":"First\nanswer"},{"question":"Follow-up","answer":"Second"}]})
     );
+    let list = run(root, &json!({"op":"list","repo":cwd,"previews":true}));
+    assert_eq!(list["threads"]["review"], ID);
+    assert_eq!(
+        list["summaries"],
+        json!({"review":{"provider":"codex","title":"Question Question: Two"}})
+    );
+    let mut delete = request.clone();
+    delete["op"] = json!("delete");
+    delete["expected"] = json!("local-00000000000000000000000000000000");
+    assert_eq!(run(root, &delete)["event"], "error");
     assert!(!root.join("input").exists());
     assert_eq!(fs::read(root.join("links/review.json")).unwrap(), original);
     assert_eq!(fs::read_dir(root.join("links")).unwrap().count(), 1);
+}
+
+#[test]
+fn deleting_a_reviewed_codex_link_keeps_the_session_even_without_codex_installed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (mut delete, path, question) = setup(root);
+    let repo = delete["repo"].clone();
+    let transcript = session(&repo) + &turn(&repo, 1, &question, "SECRET_SENTINEL");
+    fs::write(&path, &transcript).unwrap();
+    fs::remove_file(root.join("codex")).unwrap();
+    delete["op"] = json!("delete");
+    assert_eq!(run(root, &delete), json!({"event":"deleted","thread":ID}));
+    assert_eq!(
+        run(root, &json!({"op":"list","repo":repo,"previews":true}))["threads"],
+        json!({})
+    );
+    assert_eq!(run(root, &delete)["event"], "error");
+    assert!(!root.join("links/review.json").exists());
+    assert_eq!(fs::read_to_string(path).unwrap(), transcript);
+    assert!(!root.join("input").exists());
+}
+
+#[test]
+fn stale_or_unsafe_codex_deletions_leave_the_link_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (mut delete, _, _) = setup(root);
+    delete["op"] = json!("delete");
+    let link = root.join("links/review.json");
+    let original = fs::read(&link).unwrap();
+    let reject = |request: &Value| assert_eq!(run(root, request)["event"], "error");
+
+    for field in ["expected", "key", "conversation"] {
+        let mut stale = delete.clone();
+        stale[field] = json!("wrong");
+        reject(&stale);
+    }
+    let other = root.join("project/subdir");
+    fs::create_dir(&other).unwrap();
+    let mut wrong = delete.clone();
+    wrong["repo"] = json!(other);
+    wrong["key"] = run(root, &json!({"op":"list","repo":other}))["key"].clone();
+    reject(&wrong);
+
+    let lock = fs::File::open(root.join("links")).unwrap();
+    lock.lock().unwrap();
+    reject(&delete);
+    lock.unlock().unwrap();
+
+    let target = root.join("target");
+    fs::rename(&link, &target).unwrap();
+    symlink(&target, &link).unwrap();
+    reject(&delete);
+    assert!(link.is_symlink());
+    assert_eq!(fs::read(&target).unwrap(), original);
+    fs::remove_file(&link).unwrap();
+    fs::rename(&target, &link).unwrap();
+
+    // A replacement while Git rechecks the project must survive the old confirmation.
+    let mut replacement: Value = serde_json::from_slice(&original).unwrap();
+    replacement["thread"] = json!("11234567-0123-0123-0123-0123456789ab");
+    fs::write(root.join("replacement"), replacement.to_string()).unwrap();
+    let git = root.join("git");
+    fs::write(
+        &git,
+        r#"#!/bin/sh
+set -eu
+if test -e "$HOME/probed"; then
+    cat "$HOME/replacement" > "$HOME/links/review.json"
+else
+    touch "$HOME/probed"
+fi
+exec /usr/bin/git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
+    reject(&delete);
+    fs::remove_file(git).unwrap();
+    reject(&delete);
+    assert_eq!(fs::read_to_string(&link).unwrap(), replacement.to_string());
+    assert!(!root.join("input").exists());
+}
+
+#[test]
+fn preview_batch_verifies_the_checkout_once_and_isolates_ambiguous_sessions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (request, path, question) = setup(root);
+    let cwd = &request["repo"];
+    let text = session(cwd) + &turn(cwd, 1, &question, "SECRET_SENTINEL");
+    fs::write(&path, &text).unwrap();
+    let binding = root.join("links/review.json");
+    let mut link: Value = serde_json::from_slice(&fs::read(&binding).unwrap()).unwrap();
+    for i in 1..=4 {
+        let id = format!("01234567-0123-0123-0123-{i:012}");
+        let name = format!("chat-{i}");
+        let target = root.join(format!("links/{name}.json"));
+        link["name"] = json!(name);
+        link["thread"] = json!(id);
+        fs::copy(&binding, &target).unwrap();
+        fs::write(target, link.to_string()).unwrap();
+        let day = root.join(format!("home/sessions/2025/01/{i:02}"));
+        fs::create_dir_all(&day).unwrap();
+        let rollout = day.join(format!("rollout-saved-{id}.jsonl"));
+        fs::write(&rollout, text.replace(ID, &id).replace("Two", &name)).unwrap();
+        if i == 3 {
+            for n in [1, 2] {
+                fs::copy(
+                    &rollout,
+                    path.with_file_name(format!("rollout-{n}-{id}.jsonl")),
+                )
+                .unwrap();
+            }
+        } else if i == 4 {
+            fs::set_permissions(&rollout, fs::Permissions::from_mode(0o666)).unwrap();
+        }
+    }
+    let git = root.join("git");
+    fs::write(
+        &git,
+        "#!/bin/sh\nprintf . >> \"$HOME/probes\"\nexec /usr/bin/git \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(git, fs::Permissions::from_mode(0o700)).unwrap();
+    let list = run(root, &json!({"op":"list","repo":cwd,"previews":true}));
+    assert_eq!(list["threads"].as_object().unwrap().len(), 5);
+    assert_eq!(
+        list["summaries"],
+        json!({
+            "review":{"provider":"codex","title":"Question Question: Two"},
+            "chat-1":{"provider":"codex","title":"Question Question: chat-1"},
+            "chat-2":{"provider":"codex","title":"Question Question: chat-2"}
+        })
+    );
+    let probes = fs::read(root.join("probes")).unwrap().len();
+    assert!(
+        (2..=4).contains(&probes),
+        "{probes} Git probes for one list"
+    );
+    assert!(!root.join("input").exists());
 }
 
 #[test]
@@ -144,7 +388,12 @@ fn rejects_wrong_or_unsafe_session_and_stale_selection() {
     let (request, path, q) = setup(root);
     let cwd = &request["repo"];
     let text = session(cwd) + &turn(cwd, 1, &q, "SECRET_SENTINEL");
-    let reject = || assert_eq!(run(root, &request)["event"], "error");
+    let reject = || {
+        assert_eq!(run(root, &request)["event"], "error");
+        let list = run(root, &json!({"op":"list","repo":cwd,"previews":true}));
+        assert_eq!(list["threads"]["review"], ID);
+        assert_eq!(list["summaries"], json!({}));
+    };
     reject();
     for invalid in [
         text.replacen(ID, "other", 1),
@@ -213,4 +462,57 @@ fn large_histories_continue_on_turn_boundaries() {
             .unwrap()
             .starts_with("12")
     );
+}
+
+#[test]
+fn reviewed_still_goes_only_to_selected_codex_chat_and_history_stays_text_only() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (history, path, question) = setup(root);
+    let mut request = history.clone();
+    request["op"] = json!("ask");
+    request["trust"] = json!(true);
+    request["text"] = json!("Review this still.");
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    for invalid in [
+        "broken".to_owned(),
+        STANDARD.encode("SECRET_SENTINEL"),
+        STANDARD.encode(vec![0u8; 1_048_577]),
+    ] {
+        request["annotation"] = json!(invalid);
+        assert_eq!(run(root, &request)["event"], "error");
+        assert!(!root.join("input").exists());
+    }
+    request["annotation"] = json!(png);
+    request["expected"] = json!("changed");
+    assert_eq!(run(root, &request)["event"], "error");
+    assert!(!root.join("input").exists());
+    request["expected"] = json!(ID);
+    assert_eq!(run(root, &request)["thread"], ID);
+    assert_eq!(
+        fs::read(root.join("image")).unwrap(),
+        STANDARD.decode(png).unwrap()
+    );
+    let private_path = fs::read_to_string(root.join("path")).unwrap();
+    assert!(!Path::new(&private_path).exists());
+    assert!(
+        !fs::read_to_string(root.join("input"))
+            .unwrap()
+            .contains(png)
+    );
+
+    let cwd = &history["repo"];
+    for image in [
+        json!({"type":"local_image","path":"SECRET_SENTINEL"}),
+        json!({"type":"image","image_url":"SECRET_SENTINEL"}),
+    ] {
+        let text = turn(cwd, 1, &question, "Answer").replace(
+            r#""content":[{"text""#,
+            &format!(r#""content":[{image},{{"text""#),
+        );
+        assert!(text.contains(&image.to_string()));
+        fs::write(&path, session(cwd) + &text).unwrap();
+        assert_eq!(run(root, &history)["turns"][0]["answer"], "Answer");
+    }
 }

@@ -25,9 +25,17 @@ for speech.
   one-time rewrites. Jira drafts are for review. The current line-based
   format stays local. Jira also serves as an editable prompt example.
   No external Jira connection is planned in this step.
-- Ask should use the selected checkout's instructions, relevant skills,
-  tools and conventions. Keep questions separate from implementation
-  requests and permission to operate a desktop.
+- Ask uses the selected checkout's instructions, relevant skills, tools
+  and conventions. All Ask conversations follow the selected CLI's own
+  permissions, including requests to implement changes. Computer Use
+  keeps its separate desktop controls.
+- Keep Home's recent text local. Retain cumulative usage beyond History
+  expiration and sync numeric totals and the latest saved accuracy result
+  with the linked Google account. Enable the reading test per Mac in Labs.
+- Offer **Compact sidebar** in Labs. Pair Ask and Computer Use below
+  Search and place Labs and What's new beside the Flow Voice version at
+  the bottom. Preserve accessible names, keyboard shortcuts and the
+  option to use full rows.
 - Lightweight Annotate should offer a marked region with optional speech
   for Ask, Notes or Copy. A narrated clip is a separate, explicit action.
 - Computer Use should keep target verification, approval, interruption,
@@ -40,22 +48,52 @@ The main window hosts Ask and Computer Use in Rune’s native view slot.
 The shared sidebar stays visible across these panes, settings, Labs and
 Meetings. The former second workspace window is superseded. Flow Practice
 is a separate, opt-in test target. Helpers provide the Rust task engine
-and native controller. Voice input always produces a draft
-for review. A transcript alone cannot send a question or press a button.
+and native controller. By default, voice input produces a draft for
+review. Only an explicitly started hands-free session in Ask can send
+speech automatically. Computer Use retains its separate approvals.
 
-- Ask supports one-off and named Codex conversations. Each turn requires
+- Every pane has an appearance switch, a bell for current issues and
+  access to the existing Google sync sheet. The switch uses Labs → Appearance.
+  Show the linked account's Google photo in both the header and account
+  sheet when available. Keep the thumbnail local and clear it at sign-out.
+- **General → AI provider** shows the per-Mac CLI selection for new Ask
+  questions, Transforms and the CLI planner. Use the CLI's own model until
+  the user chooses an override. Keep model and reasoning effort preferences
+  local to each CLI and Mac. Keep offline planning and local formatting available.
+- The optional **Default CLI for rewrites and meeting notes** Lab switches
+  provider-backed rewrites and summaries to this CLI. The choice stays
+  local. Direct session integrations keep their original protocols.
+- Ask supports one-off questions and named Codex conversations. Each turn requires
   explicit trust in the selected project. Flow checks the directory,
   checkout, Git metadata, Codex home and resolved executable path before
   resuming a saved thread. It cannot detect account changes inside the
   same home. Reopening a linked conversation loads the completed questions
-  and answers from Codex's local exec session. No new transcript store.
+  and answers from Codex's local exec session. For other CLIs, desktop
+  Ask offers opt-in local chats and sends recent completed exchanges to
+  the original CLI with each question. Chats stay on this Mac. Deleting
+  a conversation removes its draft and either the local transcript or
+  the link to the original Codex session.
+- Ask formats Markdown from all supported CLIs. Read aloud plays one
+  answer with pause, resume and replay. Voice chat keeps listening through
+  noise checks. Review each draft before Send. Leaving the chat or pane
+  ends the loop.
+- **Hands-free conversation** is an optional Mac Lab. Starting it in Ask
+  lets speech interrupt playback and sends spoken questions automatically
+  after a brief preview. Further speech extends the question. Cancel keeps
+  the draft. Leaving Flow disarms the session. Standard Voice chat,
+  annotations and typed drafts still require Send.
+- **Grill me** is an optional Mac Lab in Ask. The selected CLI checks
+  project facts and recommends an answer to one question at a time.
+  Each chat keeps its own decision history. Revisit replaces one decision
+  and reopens later choices on Send. Wrap up requests a plan for review.
+  Typed and spoken messages can also ask for other work at any time.
 - Computer Use defaults to simulation in the CLI. Desktop Buttons uses
   a pinned app and window, one approval per step and no automatic retry.
   Flow Practice reports count and order. Pause and replan affect pending
   steps only.
 - Desktop Flow Tasks uses Rust for local commands, planning, control,
   verification, clarification, approvals and recovery. Choose offline,
-  Codex or an OpenAI-compatible loopback model. Native actions start with a selected window. Browser sessions use a fresh Chromium profile. A switch requires opt-in and step approval.
+  the default CLI or an OpenAI-compatible loopback model. Native actions start with a selected window. Browser sessions use a fresh Chromium profile. A switch requires opt-in and step approval.
   Numbered controls and local background watches are available. No
   Python manager, original Flow profile or external controller is used.
   [Runtime coverage](computer-use.md) records boundaries and test evidence.
@@ -71,9 +109,13 @@ for review. A transcript alone cannot send a question or press a button.
 
 | User experience | Reused or added | Remaining limits |
 |---|---|---|
-| Dictation destination | Flow’s Liquid Glass recording bar and menu bar Pin remember a particular macOS Accessibility editor and window. When unpinned, the original Hex paste policy applies. | Supported text fields only. No generic window activation, terminal fallback, automatic Send or restoration of a pin after quit. Pin is independent of a Computer Use target. |
-| Writing styles | Hex Dictation style supplies Polished, Casual, Notes and Verbatim. Flow adds a style override to the existing Hex app and website mode. Unset modes inherit Global. | No import of original Flow style profiles or custom style library. Provider-backed rewrites can require setup. |
-| Transforms | Flow supplies selection capture, preview, Copy, guarded replacement and the History handoff. Lowercase and No final period reuse Hex built-ins. Bullets and line-based Jira run locally. Named prompts and an editable Jira preset use an explicit isolated Codex preview. | Selection uses accessible editable fields and up to 48 KiB of UTF-8. No Jira submission or global prompt shortcut palette. |
+| Home | The first pane shows a greeting, shortcut, local History previews and lifetime and daily usage. Google sync combines each Mac’s counters. Time saved uses the Dictation stats typing speed. | First use counts available History and the enabled Labs ledger. An explicit lifetime import can preserve old Flow counters. History off pauses new counts. |
+| Voice accuracy | The optional Lab hosts a five-sentence reading test and displays the previous saved result. Save the score to include it in Google sync. | English prompts. The score describes the latest completed test. Test text and audio stay out of History. |
+| Continuous dictation | A local, default-off macOS Lab inserts final phrases on pauses after a double-tap. Live text previews are temporary. Stop finishes the remaining words and uses one History entry when enabled. | Requires a verifiable editor. Cancel leaves inserted words in place. A draft or caret change suspends insertion. Whole-thought processing, website rules awaiting context and a busy output queue can defer delivery until Stop. |
+| Annotate | The floating session list and the editor offer [review in Flow Ask](annotate-routing.md). The draft carries a still or sampled contact sheet and optional words. Project, conversation and Send remain explicit. | Ask supports its own Codex conversations. OpenCode sessions are direct sends through the existing router. Paste still targets the current field. Computer Use planner selection does not redirect messages. |
+| Dictation destination | Flow’s Liquid Glass recording bar and menu bar Pin remember a particular macOS Accessibility editor and window. Hover shows the original destination. Failed pinned inserts keep Paste last and respect History and audio preferences. Labs → Return to app brings back the starting app for unpinned dictation. | Pin takes priority and leaves focus alone. Supported text fields only. No terminal fallback, automatic Send or restoration of a pin after quit. Pin is independent of a Computer Use target. |
+| Writing styles | Hex Dictation style supplies Polished, Casual, Notes and Verbatim. Flow shows sample cards and edits existing app and website modes. Unset rules inherit Default. Output previews the selected local rules and identifies skipped steps. | No import of original Flow style profiles or custom style library. Provider-backed rewrites can require setup. |
+| Transforms | Flow supplies selection capture, preview, Copy, guarded replacement and the History handoff. Lowercase and No final period reuse Hex built-ins. Lists and Jira start locally. Editable rewrite cards and named prompts use an explicit preview with the selected CLI. | Selection uses accessible editable fields and up to 48 KiB of UTF-8. No Jira submission or global prompt shortcut palette. |
 | Dictation history | Hex supplies retained text, Play, Transcribe again and optional History actions. Flow enables recording and actions for new profiles, with Playback setup and Open in Transforms. | Text retention and audio retention are distinct. Playback needs a saved recording. Ask conversations and task history remain separate. |
 | Scratchpad | Up to five local draft tabs with autosave, Copy and Open in Transforms. | Plain text. Compact view, rich formatting and an archive remain open. |
 | Settings transfer | The [Google sync sheet](settings-sync.md) links an account. Eligible Labs, writing styles, prompts and supported preferences merge at sign-in and in the background. | Requires a configured Google desktop client. The Finish setting up this Mac checklist detects missing local prerequisites and opens the related settings. Three profiles on one Mac verified app style and prompt changes and deletions through live Drive. Testing with two physical Macs remains open. |
@@ -88,11 +130,11 @@ for review. A transcript alone cannot send a question or press a button.
 | Repo-aware Ask | Verify account changes and recovery after CLI upgrades. Surface unavailable skills explicitly. Test longer conversations and project changes. |
 | Computer Use | Broaden coverage beyond a single standard window and verify takeover across more applications. Measure continuous speech separately. |
 | Writing | Check per-app style, selection, preview, undo and exactly one landing. Preserve the input on error. |
-| Annotate | Verify the reviewed crop reaches only the intended conversation. Measure idle overhead and cancellation before adding clips. |
+| Annotate | Verify live delivery to a dedicated project and chat before expanding provider support. Measure idle overhead and cancellation before adding clips. |
 
 Scratchpad follows the tabbed, autosaving workflow in [Wispr’s guide](https://docs.wisprflow.ai/articles/9618237082-Using-the-Scratchpad-to-save-and-edit-notes).
 The prompt workflow was informed by [Wispr Transforms](https://docs.wisprflow.ai/articles/8068950331-how-to-use-transforms-beta).
-Global activity history and spoken replies remain future work. Google sync supersedes the earlier manual-only backup decision. Keep the sync schema explicit when adopting new Hex settings.
+Global activity history remains future work. Google sync supersedes the earlier manual-only backup decision. Keep the sync schema explicit when adopting new Hex settings.
 For Annotate, prioritize a still image with optional markup, voice and a reviewed
 handoff to an agent or documentation. Keep video a separate explicit action.
 Local rebuilds reuse a [per-user development certificate](compatibility.md#local-updates-and-macos-permissions).

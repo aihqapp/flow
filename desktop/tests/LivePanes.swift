@@ -13,6 +13,7 @@ struct LivePanes {
 
     static func find(_ item: AXUIElement, role: String, containing label: String, depth: Int = 0) -> AXUIElement? {
         if (read(item, "AXRole") as? String) == role {
+            if label.isEmpty { return item }
             for key in ["AXTitle", "AXDescription", "AXValue", "AXIdentifier"] {
                 if let text = read(item, key) as? String, text.contains(label) { return item }
             }
@@ -57,6 +58,9 @@ struct LivePanes {
         func pane(_ label: String, _ role: String, _ control: String) {
             press("AXGroup", label)
             _ = wait(label + " → " + control) { find(window, role: role, containing: control) }
+            for id in ["flow-appearance", "flow-notifications", "flow-settings-backup"] {
+                _ = wait(label + " → " + id) { find(window, role: "AXButton", containing: id) }
+            }
             let visible = windows()
             if visible.count != 1 || !CFEqual(window, visible[0]) { exit(4) }
             print("One window · " + label)
@@ -64,9 +68,46 @@ struct LivePanes {
         if CommandLine.arguments.contains("--setup") {
             // Opt-in check on an already linked installation. Never grant
             // permissions, start authentication or change a Lab.
-            press("AXButton", "Settings sync with Google")
+            if CommandLine.arguments.contains("--verify-sync") {
+                pane("General", "AXHeading", "General")
+            }
+            press("AXButton", "flow-settings-backup")
             func sheet(_ role: String, _ text: String) -> AXUIElement {
                 wait(text) { find(app, role: role, containing: text) }
+            }
+            if CommandLine.arguments.contains("--verify-sync") {
+                // No account name, settings, prompt text or dictations in the result.
+                let done = sheet("AXButton", "Done")
+                _ = sheet("AXStaticText", "Last synced")
+                if let imported = ProcessInfo.processInfo.environment["FLOW_VERIFY_IMPORTED_WORDS"] {
+                    _ = sheet("AXStaticText", imported + " words from old Flow")
+                    if CommandLine.arguments.contains("--repeat") {
+                        // Require a new successful exchange, even if the prior
+                        // receipt is still visible while a request is in flight.
+                        func timestamp(_ item: AXUIElement) -> String? {
+                            ["AXValue", "AXDescription", "AXTitle"].compactMap {
+                                read(item, $0) as? String
+                            }.first { $0.contains("Last synced") }
+                        }
+                        guard let before = timestamp(sheet("AXStaticText", "Last synced")) else { exit(10) }
+                        RunLoop.current.run(until: Date().addingTimeInterval(1.1))
+                        let action = sheet("AXButton", "Sync now")
+                        guard AXUIElementPerformAction(action, "AXPress" as CFString) == .success else { exit(10) }
+                        _ = wait("New Google Sync receipt") {
+                            guard let label = find(app, role: "AXStaticText", containing: "Last synced"),
+                                  let current = timestamp(label), current != before else { return nil }
+                            return find(app, role: "AXStaticText", containing: imported + " words from old Flow")
+                        }
+                        print("A second Google Sync completed with the same imported count.")
+                    }
+                }
+                guard AXUIElementPerformAction(done, "AXPress" as CFString) == .success else { exit(10) }
+                pane("Home", "AXButton", "View History")
+                if let expected = ProcessInfo.processInfo.environment["FLOW_VERIFY_HOME_WORDS"] {
+                    _ = wait("Lifetime words") { find(window, role: "AXStaticText", containing: expected) }
+                }
+                print("Google Drive sync completed since launch.")
+                return
             }
             _ = sheet("AXButton", "Done")
             _ = sheet("AXStaticText", "Finish setting up this Mac")
@@ -105,19 +146,75 @@ struct LivePanes {
             print("Linked Google setup sheet, refresh and Done passed")
             return
         }
+        pane("Home", "AXButton", "View History")
+        let dark = find(window, role: "AXButton", containing: "Switch to light mode") != nil
+        press("AXButton", "flow-appearance")
+        let switched = dark ? "Switch to dark mode" : "Switch to light mode"
+        _ = wait(switched) { find(window, role: "AXButton", containing: switched) }
+        if CommandLine.arguments.contains("--accuracy") {
+            let env = ProcessInfo.processInfo.environment
+            guard let fixture = env["HEX_AUDIO_FIXTURE"], let profile = env["FLOW_ENGINE_DIR"],
+                  let target = NSRunningApplication(processIdentifier: pid),
+                  let executable = target.executableURL,
+                  executable.deletingLastPathComponent().path.hasSuffix("/Flow Voice.app/Contents/MacOS"),
+                  fixture == URL(fileURLWithPath: profile).deletingLastPathComponent()
+                    .appendingPathComponent("voice.wav").path,
+                  FileManager.default.fileExists(atPath: fixture) else { exit(14) }
+            target.activate(options: [.activateAllWindows])
+            RunLoop.current.run(until: Date().addingTimeInterval(0.45))
+            guard find(window, role: "AXButton", containing: "Measure") == nil else { exit(15) }
+            pane("Labs", "AXButton", "Start reading test")
+            press("AXButton", "Start reading test")
+            _ = wait("Voice accuracy sheet") { find(app, role: "AXStaticText", containing: "Sentence 1 of 5") }
+            func choose(_ title: String) {
+                let button = wait(title) { find(app, role: "AXButton", containing: title) }
+                guard AXUIElementPerformAction(button, "AXPress" as CFString) == .success else { exit(15) }
+            }
+            for n in 1...5 {
+                choose("Record")
+                _ = wait("Listening") { find(app, role: "AXButton", containing: "Stop") }
+                RunLoop.current.run(until: Date().addingTimeInterval(2.4))
+                choose("Stop")
+                choose(n == 5 ? "Save score" : "Next sentence")
+            }
+            choose("Done")
+            press("AXButton", "Start reading test")
+            _ = wait("Saved score") { find(app, role: "AXStaticText", containing: "Previous reading") }
+            choose("Cancel")
+            print("The Labs reading test completed five synthetic readings and restored its score.")
+        }
         pane("Ask", "AXButton", "Conversations")
+        let chats = wait("Conversation list") { find(window, role: "AXButton", containing: "Conversations") }
+        let label = (read(chats, "AXDescription") as? String) ?? (read(chats, "AXTitle") as? String)
+        guard label == "Conversations" else { fatalError("Conversations should be announced once") }
+        _ = wait("Ask voice chat") { find(window, role: "AXButton", containing: "Voice chat") }
+        _ = wait("Ask microphone") { find(window, role: "AXButton", containing: "Dictate a question") }
+        _ = wait("Appearance follows the pane") { find(window, role: "AXButton", containing: switched) }
+        press("AXButton", "flow-appearance")
+        _ = wait("Restored theme") {
+            find(window, role: "AXButton", containing: dark ? "Switch to light mode" : "Switch to dark mode")
+        }
         pane("Computer Use", "AXButton", "Task tools")
         press("AXRadioButton", "Browser")
         pane("Writing styles", "AXHeading", "Writing styles")
-        pane("Transforms", "AXButton", "Jira draft")
+        press("AXRadioButton", "Notes")
+        pane("Output", "AXHeading", "Output")
+        press("AXButton", "Advanced")
+        _ = wait("Optional setup") { find(window, role: "AXButton", containing: "Copy setup instructions") }
+        pane("Transforms", "AXRadioButton", "Jira draft")
         let source = wait("Transform input") { find(window, role: "AXTextArea", containing: "Enter text") }
         let sample = "Fix voice input\nReproduce on Mac\nAdd a regression test"
         guard AXUIElementSetAttributeValue(source, "AXValue" as CFString, sample as CFString) == .success else { exit(5) }
-        press("AXButton", "Jira draft")
+        press("AXRadioButton", "Jira draft")
         _ = wait("Jira draft preview") {
             find(window, role: "AXStaticText", containing: "Summary: Fix voice input\n\nDescription:\nReproduce on Mac\n• Add a regression test")
         }
-        press("AXButton", "Custom prompt")
+        press("AXRadioButton", "Draft with Codex")
+        press("AXButton", "Preview with Codex")
+        _ = wait("Jira prompt preview") {
+            find(window, role: "AXStaticText", containing: "Reviewed ticket draft")
+        }
+        press("AXRadioButton", "Custom prompt")
         func setText(_ label: String, _ text: String) {
             let field = wait(label) { find(window, role: "AXTextArea", containing: label) }
             guard AXUIElementSetAttributeValue(field, "AXValue" as CFString, text as CFString) == .success else { exit(6) }
@@ -146,10 +243,43 @@ struct LivePanes {
         _ = wait("Release credit") { find(window, role: "AXStaticText", containing: "highlights come from Hex") }
         pane("Ask", "AXButton", "Conversations")
         pane("General", "AXHeading", "General")
-        press("AXButton", "Settings sync with Google")
-        let signIn = wait("Google sign-in sheet") { find(app, role: "AXButton", containing: "Sign in with Google") }
+        // Sheets need an active AppKit parent, even for an AX press.
+        NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateAllWindows])
+        RunLoop.current.run(until: Date().addingTimeInterval(0.45))
+        _ = wait("General shows the current CLI") { find(window, role: "AXButton", containing: "Codex · CLI default") }
+        press("AXButton", "AI provider")
+        for id in ["codex", "claude", "opencode", "kiro-cli", "kimi", "agy"] {
+            _ = wait("AI provider " + id) { find(app, role: "AXButton", containing: "provider-" + id) }
+        }
+        let refresh = wait("Kiro model discovery") { find(app, role: "AXButton", containing: "refresh-kiro-cli") }
+        guard AXUIElementPerformAction(refresh, "AXPress" as CFString) == .success else { exit(16) }
+        _ = wait("Refresh feedback") { find(app, role: "AXStaticText", containing: "1 model listed") }
+        let kiro = wait("Kiro fixture installed") { find(app, role: "AXButton", containing: "provider-kiro-cli") }
+        guard AXUIElementPerformAction(kiro, "AXPress" as CFString) == .success else { exit(16) }
+        _ = wait("Selection feedback") { find(app, role: "AXStaticText", containing: "Kiro CLI is now your default") }
+        let dismissPicker = wait("Save and dismiss AI provider") {
+            guard let done = find(app, role: "AXButton", containing: "Done"),
+                  read(done, "AXEnabled") as? Bool == true else { return nil }
+            return done
+        }
+        guard AXUIElementPerformAction(dismissPicker, "AXPress" as CFString) == .success else { exit(16) }
+        _ = wait("AI provider dismissed") {
+            find(app, role: "AXStaticText", containing: "Default AI provider") == nil ? window : nil
+        }
+        _ = wait("General shows the new CLI") { find(window, role: "AXButton", containing: "Kiro CLI · CLI default") }
+        pane("Transforms", "AXRadioButton", "Jira draft")
+        setText("Enter text", sample)
+        press("AXRadioButton", "Jira draft")
+        press("AXRadioButton", "Draft with Kiro CLI")
+        press("AXButton", "Preview with Kiro CLI")
+        _ = wait("Kiro fixture response") { find(window, role: "AXStaticText", containing: "Kiro fixture draft") }
+        press("AXButton", "Clear")
+        print("Switching the default changed the Jira preview label and executable.")
+        press("AXButton", "flow-settings-backup")
+        let sheet = wait("Google sheet over Transforms") { find(app, role: "AXSheet", containing: "") }
+        let signIn = wait("Google sign-in sheet") { find(sheet, role: "AXButton", containing: "Sign in with Google") }
         guard read(signIn, "AXEnabled") as? Bool == false else { exit(7) }
-        let done = wait("Dismiss without signing in") { find(app, role: "AXButton", containing: "Done") }
+        let done = wait("Dismiss without signing in") { find(sheet, role: "AXButton", containing: "Done") }
         if AXUIElementPerformAction(done, "AXPress" as CFString) != .success { exit(8) }
         print("Google sync sheet stayed offline without a client")
     }

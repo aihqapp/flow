@@ -1,0 +1,132 @@
+--- a/src/dictation/modes/output.rs
++++ b/src/dictation/modes/output.rs
+@@ -286,6 +286,11 @@
+     /// Executes [`InsertPlan::CopyOnly`] or [`InsertPlan::Paste`].
+     fn insert(&mut self, text: &str, plan: InsertPlan) -> Result<InsertResult, String>;
+ 
++    /// Only Flow's explicit pin can keep a failed paste in retained History.
++    fn pinned(&self) -> bool {
++        false
++    }
++
+     /// Updates Paste Last after insertion succeeds or fails. `recorded_in_history`
+     /// is true only when History persisted an entry for this dictation.
+     fn remember_last(&mut self, last: LastDictation, recorded_in_history: bool);
+@@ -405,9 +410,13 @@
+         Some(plan) => match adapter.insert(&input.text, plan) {
+             Ok(result) => result,
+             Err(error) => {
+-                // A failed paste still keeps the text for Paste Last so the
+-                // dictation isn't lost; History keeps only pasted output.
+-                adapter.remember_last(LastDictation::new(input.text, signed), false);
++                // A pin may disappear while dictating in another app. Preserve
++                // the transcript without retrying, sending Return, or marking
++                // it sent. The regular store enforces History and audio policy.
++                let recorded = history
++                    .filter(|_| adapter.pinned() && matches!(plan, InsertPlan::Paste { .. }))
++                    .and_then(|history| record_history(history, input.target, false, &mut input));
++                adapter.remember_last(LastDictation::new(input.text, signed), recorded.is_some());
+                 return Err(error);
+             }
+         },
+@@ -432,8 +441,8 @@
+     })
+ }
+ 
+-/// Records one successfully delivered dictation in History. History failures
+-/// are logged and never fail the delivery that already happened.
++/// Records a delivered dictation or recovers a failed pinned paste. History
++/// failures never change the delivery outcome.
+ pub(crate) fn record_history(
+     history: &History,
+     target: OutputTarget,
+@@ -483,12 +492,17 @@
+         calls: Vec<(String, InsertPlan)>,
+         remembered: Vec<(LastDictation, bool)>,
+         fail_with: Option<&'static str>,
++        pinned: bool,
+         result: InsertResult,
+         clipboard: Option<&'static str>,
+         clipboard_reads: usize,
+     }
+ 
+     impl OutputAdapter for MockAdapter {
++        fn pinned(&self) -> bool {
++            self.pinned
++        }
++
+         fn cancel_pending(&mut self) {
+             self.cancelled = true;
+         }
+@@ -970,6 +984,58 @@
+     }
+ 
+     #[test]
++    fn failed_pin_keeps_paste_last_and_respects_history_and_recording_choices() {
++        use crate::history::HistoryRetention;
++        for (tag, retention, audio, copy_only) in [
++            ("pin-audio", HistoryRetention::Week, true, false),
++            ("pin-text", HistoryRetention::Week, false, false),
++            ("pin-off", HistoryRetention::Off, true, false),
++            ("pin-copy", HistoryRetention::Week, false, true),
++        ] {
++            let (history, dir) = temp_history(tag);
++            history.set_retention(retention).unwrap();
++            let mut adapter = MockAdapter {
++                pinned: true,
++                fail_with: Some("pin unavailable"),
++                ..Default::default()
++            };
++            let mut draft = input(OutputTarget::Paste, "edited");
++            draft.raw_text = "spoken".into();
++            draft.recording = audio.then(|| Recording::from_samples(vec![0.0; 320]));
++            let error = deliver_with_flags(
++                draft,
++                Some(&history),
++                &mut adapter,
++                None,
++                "",
++                false,
++                false,
++                copy_only,
++                |_, _| !copy_only,
++            )
++            .unwrap_err();
++            assert_eq!(error, "pin unavailable");
++            assert_eq!(adapter.calls.len(), 1);
++            let retained = !retention.is_off() && !copy_only;
++            assert_eq!(
++                adapter.remembered,
++                vec![(LastDictation::new("edited".into(), false), retained)]
++            );
++            history.flush();
++            let entries = history.recent(2);
++            assert_eq!(entries.len(), usize::from(retained));
++            if let Some(entry) = entries.first() {
++                assert_eq!(entry.kind, HistoryKind::Dictation);
++                assert_eq!(entry.raw_text, "spoken");
++                assert_eq!(entry.final_text, "edited");
++                assert_eq!(history.recording_path(entry.id).is_some(), audio);
++            }
++            drop(history);
++            std::fs::remove_dir_all(dir).unwrap();
++        }
++    }
++
++    #[test]
+     fn printed_and_sent_dictations_record_expected_history_kinds() {
+         let (history, dir) = temp_history("history-kinds");
+ 
+--- a/src/parakeet/output_history.rs
++++ b/src/parakeet/output_history.rs
+@@ -93,6 +93,10 @@
+ impl<F: FnMut(&str, PasteMode, Option<&[f32]>) -> Result<String>> OutputAdapter
+     for MacOutputAdapter<'_, F>
+ {
++    fn pinned(&self) -> bool {
++        matches!(self.return_to, Some(crate::flow_pin::Destination::Field(_)))
++    }
++
+     fn clipboard_text(&mut self) -> Option<String> {
+         crate::dictation::clipboard_phrase::system_text()
+     }

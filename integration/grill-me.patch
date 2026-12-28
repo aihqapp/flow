@@ -1,0 +1,163 @@
+--- a/src/app_settings/labs.rs
++++ b/src/app_settings/labs.rs
+@@ -493,4 +493,6 @@
+     /// Send enabled AI rewrites and meeting summaries to Flow's selected CLI.
+     pub flow_cli_routes: bool,
++    /// Offer a guided interview in Ask on this Mac.
++    pub grill_me: bool,
+     /// Labs › Translate: hold `translate_hotkey` to translate a dictation
+     /// into `translate_target` (macOS, with Translate available).
+@@ -851,4 +853,5 @@
+             voice_accuracy: false,
+             flow_cli_routes: false,
++            grill_me: false,
+             translate: false,
+             local_ocr: false,
+--- a/src/control/settings/registry.rs
++++ b/src/control/settings/registry.rs
+@@ -424,4 +424,9 @@
+     ),
+     key(
++        "labs.grill_me",
++        Kind::Bool,
++        "Offer Grill me interviews in Ask on this Mac",
++    ),
++    key(
+         "labs.flow_cli_routes",
+         Kind::Bool,
+--- a/src/desktop/i18n/settings_rows.rs
++++ b/src/desktop/i18n/settings_rows.rs
+@@ -6,4 +6,6 @@
+ #[rustfmt::skip]
+ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
++    ("Grill me", ["Przepytaj mnie", "深度提问", "質問で掘り下げる", "Frag mich aus", "Hazme preguntas", "Розпитай мене"]),
++    ("In Ask, explore your idea one question at a time, then turn your answers into a plan you can review.", ["W Ask omów swój pomysł po jednym pytaniu, a następnie przejrzyj plan utworzony z Twoich odpowiedzi.", "在 Ask 中逐个回答问题，梳理你的想法，再根据回答生成计划供你审阅。", "Ask で質問に一つずつ答えながらアイデアを掘り下げ、回答をもとに作成した計画を確認できます。", "Gehe deine Idee in Ask Frage für Frage durch und prüfe anschließend den Plan, der aus deinen Antworten entsteht.", "Explora tu idea en Ask pregunta a pregunta y revisa el plan que se genere a partir de tus respuestas.", "В Ask обміркуйте ідею, відповідаючи на запитання по черзі, а потім перегляньте план на основі своїх відповідей."]),
+     ("Default CLI for rewrites and meeting notes", ["Domyślne CLI dla zmian tekstu i notatek ze spotkań", "用默认 CLI 改写和生成会议笔记", "書き換えと会議メモに既定の CLI を使用", "Standard-CLI für Überarbeitungen und Besprechungsnotizen", "CLI predeterminada para reescrituras y notas de reuniones", "Типовий CLI для редагування й нотаток зустрічей"]),
+     ("Send enabled rewrites and meeting transcripts to your selected CLI instead of OpenCode. Local settings stay local. Turn off to use OpenCode again.", ["Wyślij tekst i transkrypcje spotkań do wybranego CLI zamiast do OpenCode, jeśli te funkcje są włączone. Funkcje lokalne pozostaną lokalne. Wyłącz, aby wrócić do OpenCode.", "将已启用的改写和会议转录发送给所选 CLI 而非 OpenCode。本地功能不受影响。关闭后恢复使用 OpenCode。", "有効な書き換えと会議の文字起こしを OpenCode の代わりに選択した CLI に送信します。ローカル設定はそのままです。オフにすると OpenCode に戻ります。", "Sende aktivierte Überarbeitungen und Besprechungstranskripte an die gewählte CLI statt an OpenCode. Lokale Funktionen bleiben lokal. Deaktiviere dies für OpenCode.", "Envía las reescrituras activadas y transcripciones de reuniones a la CLI elegida en lugar de OpenCode. Las funciones locales siguen siendo locales. Desactiva para volver a OpenCode.", "Надсилати ввімкнені запити на редагування і транскрипції зустрічей у вибраний CLI замість OpenCode. Локальні функції залишаться локальними. Вимкніть для повернення до OpenCode."]),
+@@ -72,4 +74,6 @@
+ #[rustfmt::skip]
+ pub(super) const FRENCH: &[(&str, &str)] = &[
++    ("Grill me", "Pose-moi des questions"),
++    ("In Ask, explore your idea one question at a time, then turn your answers into a plan you can review.", "Dans Ask, explorez votre idée une question à la fois, puis examinez le plan élaboré à partir de vos réponses."),
+     ("Default CLI for rewrites and meeting notes", "CLI par défaut pour les réécritures et les notes de réunion"),
+     ("Send enabled rewrites and meeting transcripts to your selected CLI instead of OpenCode. Local settings stay local. Turn off to use OpenCode again.", "Envoyez les réécritures activées et les transcriptions de réunion à la CLI choisie au lieu d’OpenCode. Les fonctions locales restent locales. Désactivez pour revenir à OpenCode."),
+@@ -138,4 +142,6 @@
+ #[rustfmt::skip]
+ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
++    ("Grill me", "Faça perguntas"),
++    ("In Ask, explore your idea one question at a time, then turn your answers into a plan you can review.", "Explore sua ideia no Ask, uma pergunta por vez, e depois revise o plano criado com base nas suas respostas."),
+     ("Default CLI for rewrites and meeting notes", "CLI padrão para reescritas e notas de reuniões"),
+     ("Send enabled rewrites and meeting transcripts to your selected CLI instead of OpenCode. Local settings stay local. Turn off to use OpenCode again.", "Envie reescritas ativadas e transcrições de reuniões à CLI escolhida em vez do OpenCode. Os recursos locais permanecem locais. Desative para voltar ao OpenCode."),
+@@ -204,4 +210,6 @@
+ #[rustfmt::skip]
+ pub(super) const RUSSIAN: &[(&str, &str)] = &[
++    ("Grill me", "Расспроси меня"),
++    ("In Ask, explore your idea one question at a time, then turn your answers into a plan you can review.", "В Ask обдумайте идею, отвечая на вопросы по очереди, а затем проверьте план, составленный по вашим ответам."),
+     ("Default CLI for rewrites and meeting notes", "CLI по умолчанию для правок и заметок встреч"),
+     ("Send enabled rewrites and meeting transcripts to your selected CLI instead of OpenCode. Local settings stay local. Turn off to use OpenCode again.", "Отправлять включённые запросы на правки и расшифровки встреч в выбранный CLI вместо OpenCode. Локальные функции останутся локальными. Отключите для возврата к OpenCode."),
+@@ -270,4 +278,6 @@
+ #[rustfmt::skip]
+ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
++    ("Grill me", "Kérdezz ki"),
++    ("In Ask, explore your idea one question at a time, then turn your answers into a plan you can review.", "Az Ask kérdéseire egyenként válaszolva gondolja át az ötletét, majd tekintse át a válaszaiból készült tervet."),
+     ("Default CLI for rewrites and meeting notes", "Alapértelmezett CLI átfogalmazáshoz és értekezletjegyzetekhez"),
+     ("Send enabled rewrites and meeting transcripts to your selected CLI instead of OpenCode. Local settings stay local. Turn off to use OpenCode again.", "A bekapcsolt átfogalmazásokat és értekezletátiratokat az OpenCode helyett a kiválasztott CLI kapja. A helyi funkciók helyiek maradnak. Kikapcsolva újra az OpenCode lesz aktív."),
+@@ -336,4 +346,6 @@
+ #[rustfmt::skip]
+ pub(super) const TURKISH: &[(&str, &str)] = &[
++    ("Grill me", "Bana sorular sor"),
++    ("In Ask, explore your idea one question at a time, then turn your answers into a plan you can review.", "Ask’ta soruları tek tek yanıtlayarak fikrinizi geliştirin, ardından yanıtlarınızdan oluşturulan planı gözden geçirin."),
+     ("Default CLI for rewrites and meeting notes", "Yeniden yazma ve toplantı notları için varsayılan CLI"),
+     ("Send enabled rewrites and meeting transcripts to your selected CLI instead of OpenCode. Local settings stay local. Turn off to use OpenCode again.", "Etkin yeniden yazmaları ve toplantı dökümlerini OpenCode yerine seçilen CLI’ya gönder. Yerel işlevler yerel kalır. OpenCode’a dönmek için kapatın."),
+--- a/src/labs/card.rs
++++ b/src/labs/card.rs
+@@ -138,4 +138,5 @@
+             Self::VoiceAccuracy => "Voice accuracy",
+             Self::FlowCliRoutes => "Default CLI for rewrites and meeting notes",
++            Self::GrillMe => "Grill me",
+             Self::ToggleStopImmediately => "Stop immediately in Toggle mode",
+             Self::MeetingExcludeDictation => "Leave dictation out of meetings",
+@@ -532,4 +533,7 @@
+                 "Show Ask and Computer Use as icons below Search and move Labs and What's new beside the version."
+             }
++            Self::GrillMe => {
++                "In Ask, explore your idea one question at a time, then turn your answers into a plan you can review."
++            }
+             Self::FlowCliRoutes => {
+                 "Send enabled rewrites and meeting transcripts to your selected CLI instead of OpenCode. Local settings stay local. Turn off to use OpenCode again."
+--- a/src/labs/description.rs
++++ b/src/labs/description.rs
+@@ -383,5 +383,5 @@
+                 "With Language on Auto, choose the languages you speak under General › Language, and dictations come out only in those. Whisper, Qwen3-ASR and Cohere Transcribe 2 guess among your languages alone and say which one they heard; a clip too short or unclear to tell keeps the language the model last heard. Parakeet v3, Nemotron 3.5, Granite and the other models that don't say which language they heard block alphabets none of your languages use instead, such as Cyrillic or Chinese characters when you speak English and Spanish; Latin letters, digits and punctuation are never blocked. The list is shared by every model, and each uses the languages it knows. Only dictation is limited: meetings, Annotate and transcribed files keep plain Auto. Also hex model use <model> --language en,es. Off, or with none of your languages on the model, Auto guesses among every language the model knows, as before"
+             }
+-            Self::CompactSidebar | Self::VoiceAccuracy | Self::FlowCliRoutes => self.summary(),
++            Self::CompactSidebar | Self::VoiceAccuracy | Self::FlowCliRoutes | Self::GrillMe => self.summary(),
+             Self::NewSettingsWindow => {
+                 "Draw every settings view in flat groups with headings on the rows' text edge, roomier rows and optional row icons, and shortcut keys without a tray until you point at them. General is regrouped to follow a dictation: Shortcut, Microphone, Transcription, Spelling, While dictating, History, App, then Agents. Rows get plainer names and subtitles, the update channel becomes a Get Dev builds switch, and an optional shortcut's recorder has a ⌫ key that turns it off. The sidebar gets a Search field whose results replace its items until it's cleared (Command-F or Ctrl+F focuses it, Command-K or Ctrl+K still opens the search pop-up), taller items with a glyph on a shaded tile, Labs last, and a quieter footer with a compact Restart to update button"
+--- a/src/labs/feature.rs
++++ b/src/labs/feature.rs
+@@ -317,4 +317,5 @@
+     VoiceAccuracy => labs(voice_accuracy), "voice-accuracy", Dictation, Everyone, MACOS, 20261228;
+     FlowCliRoutes => labs(flow_cli_routes), "flow-cli-routes", Output, Everyone, MACOS, 20261228;
++    GrillMe => labs(grill_me), "grill-me", Output, Everyone, MACOS, 20261228;
+     ToggleStopImmediately => labs(toggle_stop_immediately), "toggle-stop-immediately", Dictation, Everyone, MACOS, 20261214;
+     MeetingExcludeDictation => labs(meeting_exclude_dictation), "meeting-exclude-dictation", Meetings, Everyone, MACOS_WINDOWS, 20261214;
+--- a/src/labs/web.rs
++++ b/src/labs/web.rs
+@@ -18,4 +18,5 @@
+                     | Self::VoiceAccuracy
+                     | Self::FlowCliRoutes
++                    | Self::GrillMe
+                     | Self::ContinuousDictation
+                     | Self::Screenshots
+--- a/src/rune_ui.rs
++++ b/src/rune_ui.rs
+@@ -1578,5 +1578,5 @@
+         Pane::Shortcuts => shortcuts::pane(ui, p),
+         Pane::Output => (Vec::new(), output::pane(ui, p, &mut layer)),
+-        Pane::Ask | Pane::ComputerUse => (vec![], flow_panes::workspace(ui.pane)),
++        Pane::Ask | Pane::ComputerUse => (vec![], flow_panes::workspace(ui)),
+         Pane::Transforms => flow_panes::transforms(ui, p),
+         Pane::Scratchpad => flow_writing::scratchpad(ui,p),
+--- a/src/rune_ui/labs.rs
++++ b/src/rune_ui/labs.rs
+@@ -790,4 +790,5 @@
+         rows.push(row(Feature::VoiceAccuracy, Some(&WAVE)));
+         rows.push(row(Feature::FlowCliRoutes, Some(&SPARKLES)));
++        rows.push(row(Feature::GrillMe, Some(&SPARKLES)));
+     }
+     // Dev builds list every shortcut the current settings and desktop have in
+--- a/src/rune_ui/labs/keys.rs
++++ b/src/rune_ui/labs/keys.rs
+@@ -141,4 +141,5 @@
+         Feature::VoiceAccuracy => "lab-voice-accuracy",
+         Feature::FlowCliRoutes => "lab-flow-cli-routes",
++        Feature::GrillMe => "lab-grill-me",
+         Feature::ToggleStopImmediately => "lab-toggle-stop-immediately",
+         Feature::MeetingExcludeDictation => "lab-meeting-exclude-dictation",
+--- a/src/rune_ui/accessibility_tests.rs
++++ b/src/rune_ui/accessibility_tests.rs
+@@ -266,4 +266,23 @@
+         assert_eq!(rt.find("voice-accuracy-read").is_some(), on);
+         assert!(!rt.state.settings.labs.compact_sidebar);
++    }
++}
++
++#[test]
++fn flow_grill_me_lab_is_optional_and_independent_of_cli_routing() {
++    let mut rt = runtime("mac-labs");
++    let feature = crate::labs::Feature::GrillMe;
++    rt.state.lab_store.group = Some(feature.group());
++    rt.invalidate();
++    settle(&mut rt);
++    let key = "lab-grill-me";
++    assert_eq!(name(&node(&rt, key)), "Grill me");
++    assert!(!feature.on(&rt.state.settings));
++    for on in [true, false] {
++        assert!(rt.accessibility_action(key, Action::Click, None));
++        settle(&mut rt);
++        assert_eq!(rt.state.settings.labs.grill_me, on);
++        assert_eq!(states(&node(&rt, key)).contains(&"checked"), on);
++        assert!(!rt.state.settings.labs.flow_cli_routes);
+     }
+ }

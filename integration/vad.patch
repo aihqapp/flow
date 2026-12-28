@@ -1,0 +1,10 @@
+--- a/src/transcription/speech_detector.rs
++++ b/src/transcription/speech_detector.rs
+@@ -17,4 +17,7 @@
+ use crate::transcription::models as transcription_models;
+
++#[cfg(target_os = "macos")]
++mod flow_vad;
++
+ /// Speech shorter than this is ignored. Silero's default of 250 ms drops a
+ /// short "Ok" or "Ciao"; 160 ms keeps those and still rejects clicks, keys

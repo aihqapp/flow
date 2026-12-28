@@ -32,11 +32,35 @@ pub struct Hex {
     pid: u32,
 }
 
+// Response fields expected by the bundled meeting generator.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum MeetingOutput {
+    Notes,
+    Title,
+    Chapter,
+    Lines,
+}
+
+impl MeetingOutput {
+    pub(crate) fn properties(self) -> serde_json::Value {
+        use serde_json::json;
+        let text = json!({"type":"string"});
+        match self {
+            Self::Title => json!({"title":text}),
+            Self::Notes => json!({"title":text,"summary":text}),
+            Self::Chapter => json!({"title":text,"summary":text,"same_topic":{"type":"boolean"}}),
+            Self::Lines => json!({"lines":{"type":"array","items":{"type":"integer"}}}),
+        }
+    }
+}
+
 pub struct Status {
     pub version: String,
     pub api_version: String,
     pub service_capture: bool,
     pub dictation_partials: bool,
+    streams: bool,
 }
 
 #[derive(Deserialize)]
@@ -167,6 +191,8 @@ impl Hex {
             service_capture: bool,
             #[serde(default)]
             dictation_partials: bool,
+            #[serde(default)]
+            streams: bool,
         }
         let health: Health = self.get("/health")?;
         ensure!(health.api_version == API, "Flow requires speech API v2");
@@ -185,22 +211,91 @@ impl Hex {
             api_version: health.api_version,
             service_capture: caps.service_capture,
             dictation_partials: caps.dictation_partials,
+            streams: caps.streams,
         })
     }
 
+    // The speaker-interruption detector already has the audio. A local stream
+    // reuses the loaded dictation model and language without taking a mic lease,
+    // saving an audio file or requesting Global postprocessing.
+    pub(crate) fn transcribe_interruption(&self, pcm: &[u8]) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Final {
+            text: String,
+        }
+        ensure!(
+            self.status()?.streams,
+            "This engine cannot transcribe interruptions"
+        );
+        ensure!(!crate::interrupted(), "Cancelled");
+        self.engine.verify(self.pid)?;
+        let start = self
+            .agent
+            .post(format!("{}/streams", self.base))
+            .header("Content-Type", "application/json")
+            .header("Authorization", &self.bearer)
+            .send_json(serde_json::json!({"sampleRate":16000,"sampleFormat":"s16le"}));
+        let stream: Capture = decode(check(start, 201)?)?;
+        ensure!(
+            valid_token(&stream.owner_token),
+            "Invalid Flow stream credentials"
+        );
+        let session = Arc::new(Session {
+            hex: self.clone(),
+            capture: stream,
+        });
+        let result = (|| {
+            for part in pcm.chunks(256 * 1024) {
+                ensure!(!crate::interrupted(), "Cancelled");
+                session.stream("audio", part, 204)?;
+            }
+            let pending = Arc::clone(&session);
+            let result: Final = await_speech(
+                move || decode(pending.stream("finish", &[], 200)?),
+                || {
+                    ensure!(!crate::interrupted(), "Cancelled");
+                    Ok(())
+                },
+            )?;
+            Ok(result.text)
+        })();
+        if result.is_err() {
+            let _ = session.stream("cancel", &[], 204);
+        }
+        result
+    }
+
     pub fn start(&self) -> Result<Recording> {
+        self.start_if(false, || Ok(true))?.context("Cancelled")
+    }
+
+    pub(crate) fn start_if(
+        &self,
+        after_playback: bool,
+        listening: impl FnOnce() -> Result<bool>,
+    ) -> Result<Option<Recording>> {
         ensure!(
             self.status()?.service_capture,
             "This Flow engine does not offer desktop microphone capture"
         );
         ensure!(!crate::interrupted(), "Cancelled");
         self.engine.verify(self.pid)?;
+        // The service checks can block while the user stops Voice chat.
+        if !listening()? {
+            return Ok(None);
+        }
+        // Keep the playback boundary across all attempts at the same reply.
+        let source = if after_playback {
+            "Flow Voice follow-up"
+        } else {
+            "Flow"
+        };
         let response = self
             .agent
             .post(format!("{}/dictations", self.base))
             .header("Authorization", &self.bearer)
             .header("Content-Type", "application/json")
-            .send(r#"{"source":"Flow"}"#);
+            .send_json(serde_json::json!({"source":source}));
         if response.as_ref().is_ok_and(|r| r.status().as_u16() == 409) {
             bail!(
                 "Flow declined capture. Check for another recording or an unavailable microphone."
@@ -211,17 +306,60 @@ impl Hex {
             valid_token(&capture.owner_token),
             "Invalid Flow capture credentials"
         );
-        Ok(Recording {
+        Ok(Some(Recording {
             session: Arc::new(Session {
                 hex: self.clone(),
                 capture,
             }),
             active: true,
-        })
+        }))
+    }
+}
+
+// Only the caller may publish a transcript. An interrupted network
+// request can outlive this operation, but has no output or cleanup actions.
+fn await_speech<T: Send + 'static>(
+    request: impl FnOnce() -> Result<T> + Send + 'static,
+    mut poll: impl FnMut() -> Result<()>,
+) -> Result<T> {
+    let worker = thread::Builder::new().spawn(request)?;
+    loop {
+        poll()?;
+        if worker.is_finished() {
+            return worker
+                .join()
+                .map_err(|_| anyhow!("Flow speech worker failed"))?;
+        }
+        thread::sleep(Duration::from_millis(40));
     }
 }
 
 impl Session {
+    fn stream(&self, action: &str, audio: &[u8], expected: u16) -> Result<Body> {
+        self.hex.engine.verify(self.hex.pid)?;
+        let request = self
+            .hex
+            .agent
+            .post(format!(
+                "{}/streams/{}/{action}",
+                self.hex.base, self.capture.id
+            ))
+            .header("Authorization", &self.hex.bearer)
+            .header("X-Hex-Stream-Token", &self.capture.owner_token);
+        let response = match action {
+            "audio" => request
+                .header("Content-Type", "application/octet-stream")
+                .send(audio),
+            "finish" => request
+                .config()
+                .timeout_global(Some(Duration::from_secs(15)))
+                .build()
+                .send_empty(),
+            _ => request.send_empty(),
+        };
+        check(response, expected)
+    }
+
     fn command(&self, action: &str, timeout: Duration, expected: u16) -> Result<Body> {
         self.hex.engine.verify(self.hex.pid)?;
         let response = self
@@ -240,12 +378,13 @@ impl Session {
         check(response, expected)
     }
 
-    fn finish(&self) -> Result<String> {
+    fn transcript(&self, pause: bool) -> Result<String> {
         #[derive(Deserialize)]
         struct Finished {
             transcript: String,
         }
-        let result: Finished = decode(self.command("finish", FINISH, 200)?)?;
+        let path = if pause { "voice-pause" } else { "finish" };
+        let result: Finished = decode(self.command(path, FINISH, 200)?)?;
         Ok(result.transcript)
     }
 }
@@ -260,29 +399,40 @@ impl Recording {
         self.finish_until(crate::interrupted)
     }
 
-    pub(crate) fn finish_until(mut self, mut stopped: impl FnMut() -> bool) -> Result<String> {
+    pub(crate) fn finish_until(mut self, stopped: impl FnMut() -> bool) -> Result<String> {
+        self.transcribe_until(false, stopped)
+    }
+
+    pub(crate) fn voice_pause_until(&mut self, stopped: impl FnMut() -> bool) -> Result<String> {
+        self.transcribe_until(true, stopped)
+    }
+
+    fn transcribe_until(
+        &mut self,
+        pause: bool,
+        mut stopped: impl FnMut() -> bool,
+    ) -> Result<String> {
         ensure!(!stopped(), "Cancelled");
-        // The blocking request may outlive cancellation. Only this caller can
-        // publish a transcript. The worker has no output or cleanup actions.
         let session = Arc::clone(&self.session);
-        let worker = thread::Builder::new().spawn(move || session.finish())?;
-        loop {
-            if stopped() {
-                self.active = false;
-                let _ = self
-                    .session
-                    .command("cancel", Duration::from_millis(750), 204);
-                bail!("Cancelled");
-            }
-            if worker.is_finished() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(40));
-        }
-        let transcript = worker
-            .join()
-            .map_err(|_| anyhow!("Flow finish worker failed"))??;
-        self.active = false;
+        let mut renewed = std::time::Instant::now();
+        let transcript = await_speech(
+            move || session.transcript(pause),
+            || {
+                if stopped() {
+                    self.active = false;
+                    let _ = self
+                        .session
+                        .command("cancel", Duration::from_millis(750), 204);
+                    bail!("Cancelled");
+                }
+                if pause && renewed.elapsed() >= Duration::from_secs(3) {
+                    self.heartbeat()?;
+                    renewed = std::time::Instant::now();
+                }
+                Ok(())
+            },
+        )?;
+        self.active = pause;
         ensure!(!stopped(), "Cancelled");
         Ok(transcript)
     }

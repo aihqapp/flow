@@ -56,29 +56,7 @@ fn poll(rx: &Receiver<Command>) -> Option<Command> {
     }
 }
 
-// Hex emits levels at most once every 30 ms. Require several loud
-// observations to reject taps, then wait for a natural break. A missing
-// stream is an error, never interpreted as quiet speech.
-#[derive(Default)]
-struct Detector {
-    loud: u8,
-    last_voice: Option<Duration>,
-}
-
-impl Detector {
-    fn observe(&mut self, now: Duration, db: f32) -> bool {
-        if db >= -42.0 {
-            self.loud = self.loud.saturating_add(1);
-            if self.loud >= 3 || self.last_voice.is_some() {
-                self.last_voice = Some(now);
-            }
-        } else {
-            self.loud = self.loud.saturating_sub(1);
-        }
-        self.last_voice
-            .is_some_and(|last| now - last >= Duration::from_millis(850))
-    }
-}
+use crate::input::Detector;
 
 fn record(recording: &Recording, rx: &Receiver<Command>) -> Result<Command> {
     // The start request can block while a pause or stop arrives.

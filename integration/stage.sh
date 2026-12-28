@@ -29,8 +29,17 @@ if ! xcrun --find actool >/dev/null 2>&1; then
 fi
 # Scope display copy to the desktop UI and its translation tables. Keep
 # protocol names, config keys, file extensions and the engine version intact.
-find src/rune_ui src/desktop/i18n src/macos_rune -name '*.rs' -print0 |
+# Lab cards use their English summaries as translation keys. Keep their
+# test-only catalogue in sync with the same display copy in staging.
+find src/rune_ui src/desktop/i18n src/macos_rune src/labs/card.rs site/src/labs.json \
+    \( -name '*.rs' -o -name 'labs.json' \) -print0 |
     xargs -0 perl -pi -e 'if (/"/ && !m{^\s*//|https?://|/Applications/}) { s/\bHex Microphone\b/Flow Microphone/g; s/\bHex\b/Flow Voice/g; }'
+# Match the two built-in command summaries already changed by workspace.patch.
+perl -pi -e '
+    s/hex dictation start --mic <name> records/The built-in dictation start --mic <name> command records/g;
+    s/Adds hex meetings import,/Adds the built-in meetings import command,/g;
+    s/\bhex (dictation start --mic|meetings import)\b/FlowVoice $1/g;
+' src/desktop/i18n/{dictation_mic,meeting_import_cli}.rs site/src/labs.json
 # Flow owns these native destinations. Add them after brand substitution
 # to preserve visible upstream attribution.
 cp "$root/integration/flow_panes.rs" src/rune_ui/flow_panes.rs
@@ -39,3 +48,45 @@ cp "$root/integration/flow_pin.rs" src/flow_pin.rs
 # Keep the upstream HUD and speech pipeline. The patch targets the staged
 # Flow copy after the existing app identity and workspace changes.
 git apply --whitespace=error "$root/integration/recording.patch" "$root/integration/sync.patch" "$root/integration/shortcuts.patch"
+cp "$root/integration/flow_home.rs" src/rune_ui/flow_home.rs
+git apply --whitespace=error "$root/integration/home.patch"
+git apply --whitespace=error "$root/integration/pin-history.patch"
+git apply --whitespace=error "$root/integration/pin-hover.patch"
+git apply --whitespace=error "$root/integration/return-to-app.patch"
+cp "$root/integration/flow_annotate.rs" src/rune_ui/screenshot_thumbnail/editor/flow_annotate.rs
+git apply --whitespace=error "$root/integration/annotate.patch"
+git apply --whitespace=error "$root/integration/annotate-capsule.patch"
+# Keep the upstream search examples searchable by "hex". Match the
+# Flow-branded permission copy, names of new exports and provider picker.
+git apply --whitespace=error "$root/integration/annotate-compat.patch"
+sed -i '' 's/Hex Screenshot/Flow Voice Screenshot/g' src/screenshots/save.rs
+cp "$root"/integration/golden/capture-capsule-*.png tests/golden/
+# Compact Flow navigation sits on top of the final pane list.
+git apply --whitespace=error "$root/integration/sidebar-lab.patch" "$root/integration/sidebar.patch"
+git apply --whitespace=error "$root/integration/sidebar-tests.patch"
+# Home shares the existing History worker and the signed desktop sync bridge.
+cp "$root/integration/flow_metrics.rs" src/
+cp "$root/integration/flow_accuracy.rs" src/rune_ui/
+git apply --whitespace=error "$root/integration/metrics.patch" "$root/integration/accuracy-lab.patch"
+cp "$root/integration/flow_writing_styles.rs" src/rune_ui/
+git apply --whitespace=error "$root/integration/writing-cards.patch"
+git apply --whitespace=error "$root/integration/output-preview.patch"
+# The host and bundled helper share the approved CLI definitions and local preference.
+cp "$root/src/provider.rs" src/
+git apply --whitespace=error "$root/integration/provider.patch"
+cp "$root/integration/flow_cli_routes.rs" src/
+git apply --whitespace=error "$root/integration/cli-routes.patch"
+# Shared panel controls and the General provider row reuse native settings.
+cp "$root/integration/flow_header.rs" src/rune_ui/
+git apply --whitespace=error "$root/integration/header.patch"
+# Continuous dictation shares the local engine, Live text and the Pin bridge.
+git apply --whitespace=error "$root/integration/continuous-lab.patch" "$root/integration/continuous.patch"
+cp "$root/integration/flow_continuous.rs" src/dictation/continuous.rs
+# The installed helper marks only automatic microphone turns following playback.
+git apply --whitespace=error "$root/integration/voice-chat.patch"
+cp "$root/integration/flow_voice_chat.rs" src/dictation/voice_chat.rs
+git apply --whitespace=error "$root/integration/grill-me.patch"
+git apply --whitespace=error "$root/integration/hands-free.patch"
+git apply --whitespace=error "$root/integration/vad.patch"
+mkdir -p src/transcription/speech_detector
+cp "$root/integration/flow_vad.rs" src/transcription/speech_detector/

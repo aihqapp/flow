@@ -1,0 +1,169 @@
+--- a/src/rune_ui.rs
++++ b/src/rune_ui.rs
+@@ -112,6 +112,7 @@
+ mod shortcut_rule;
+ mod shortcuts;
+ mod sidebar;
++mod flow_home;
+ pub(crate) mod flow_panes;
+ mod flow_writing;
+ mod flow_prompts;
+@@ -351,6 +352,8 @@
+ /// Where the menu bar, a meeting, or a `hex window show` sends the window.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub(crate) enum Destination {
++    #[cfg(target_os = "macos")]
++    Home,
+     Settings,
+     /// Settings with the transcription picker open.
+     Models,
+@@ -380,6 +383,8 @@
+ /// Shows `destination` in the window (the caller opens it).
+ pub(crate) fn show(ui: &mut Ui, destination: Destination, tx: &mut Tx) {
+     let pane = match &destination {
++        #[cfg(target_os = "macos")]
++        Destination::Home => Pane::Home,
+         Destination::Settings | Destination::Models => Pane::General,
+         Destination::Meetings(_) => Pane::Meetings,
+         Destination::Modes => {
+@@ -691,6 +696,7 @@
+             });
+         }
+         ui.history = history::HistoryPane::shared(store);
++        ui.pane = Pane::Home;
+         ui.output = output::OutputPane::shuffled();
+         ui.modes.load_personal_commands();
+         ui.platform.developer =
+@@ -1566,6 +1572,7 @@
+             vec![labs::search_field(ui, p)],
+             labs::page(ui, p, cx, &mut layer),
+         ),
++        Pane::Home => flow_home::pane(ui, p),
+         Pane::General => (Vec::new(), general::pane(ui, p, &mut layer)),
+         Pane::Shortcuts => shortcuts::pane(ui, p),
+         Pane::Output => (
+--- a/src/macos_rune.rs
++++ b/src/macos_rune.rs
+@@ -1460,7 +1460,11 @@
+ 
+         #[unsafe(method(handleReopen:withReplyEvent:))]
+         fn handle_reopen(&self, _event: Option<&AnyObject>, _reply: Option<&AnyObject>) {
+-            with_window(|window| show(window, Destination::Settings));
++            if window_visible() {
++                with_window(bring_forward);
++            } else {
++                with_window(|window| show(window, Destination::Home));
++            }
+         }
+ 
+         /// A manual launch opens the window unless the window is set to stay
+--- a/src/rune_ui/sidebar.rs
++++ b/src/rune_ui/sidebar.rs
+@@ -83,6 +83,7 @@
+     HudLab,
+     /// Legacy event-log inspector scene (scene only).
+     Activity,
++    Home,
+     Ask,
+     ComputerUse,
+     Transforms,
+@@ -93,6 +94,7 @@
+ impl Pane {
+     #[cfg(all(test, target_os = "linux"))]
+     pub(super) const ALL: &[Pane] = &[
++        Pane::Home,
+         Pane::General,
+         Pane::Shortcuts,
+         Pane::Output,
+@@ -161,7 +163,9 @@
+             Pane::VoiceFilter => tr("Voice Filter"),
+             Pane::HudLab => "HUD Lab",
+             Pane::Activity => tr("Activity"),
+-            Pane::Ask | Pane::ComputerUse | Pane::Transforms | Pane::Scratchpad => self.english(),
++            Pane::Home | Pane::Ask | Pane::ComputerUse | Pane::Transforms | Pane::Scratchpad => {
++                self.english()
++            }
+             Pane::WhatsNew => tr("What's new"),
+         }
+     }
+@@ -183,6 +187,7 @@
+             Pane::VoiceFilter => "Voice Filter",
+             Pane::HudLab => "HUD Lab",
+             Pane::Activity => "Activity",
++            Pane::Home => "Home",
+             Pane::Ask => "Ask",
+             Pane::ComputerUse => "Computer Use",
+             Pane::Transforms => "Transforms",
+@@ -206,6 +211,7 @@
+             Pane::VoiceFilter => "nav-voice-filter",
+             Pane::HudLab => "nav-hud-lab",
+             Pane::Activity => "nav-activity",
++            Pane::Home => "nav-home",
+             Pane::Ask => "nav-flow-ask",
+             Pane::ComputerUse => "nav-flow-computer-use",
+             Pane::Transforms => "nav-flow-transforms",
+@@ -229,6 +235,7 @@
+             Pane::VoiceFilter => &VOICE_FILTER_ICON,
+             Pane::HudLab => &HUD_LAB_ICON,
+             Pane::Activity => &ACTIVITY_ICON,
++            Pane::Home => &super::flow_home::ICON,
+             Pane::Ask => &icons::SPARKLES,
+             Pane::ComputerUse => &icons::MOUSE,
+             Pane::Transforms => &icons::PEN,
+--- a/src/rune_ui/labs.rs
++++ b/src/rune_ui/labs.rs
+@@ -47,7 +47,7 @@
+ 
+ /// Screenshots shares Annotate's slot in the combined Capture pane.
+ pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
+-    let mut panes = vec![Pane::Ask, Pane::ComputerUse, Pane::General];
++    let mut panes = vec![Pane::Home, Pane::Ask, Pane::ComputerUse, Pane::General];
+     if super::shortcuts::available(ui) {
+         panes.push(Pane::Shortcuts);
+     }
+@@ -68,9 +68,9 @@
+     panes
+ }
+ 
+-/// Every pane the sidebar can open, in its order, for Command-1 through 9.
++/// Keep Command-1 through 9 on their existing destinations when adding Home.
+ pub(super) fn order(ui: &Ui) -> Vec<Pane> {
+-    main_panes(ui)
++    main_panes(ui).into_iter().filter(|pane| *pane != Pane::Home).collect()
+ }
+ 
+ /// One lab: a Labs feature, or Annotate in capture builds.
+--- a/src/rune_ui/find_popover/catalog.rs
++++ b/src/rune_ui/find_popover/catalog.rs
+@@ -95,6 +95,7 @@
+                 Pane::History => "dictations transcripts past previous",
+                 Pane::Meetings => "calls recordings transcripts notes",
+                 Pane::Modes => "apps prompts modes writing styles",
++                Pane::Home => "dictation words totals time saved",
+                 Pane::Ask => "project conversation questions",
+                 Pane::ComputerUse => "browser automation tasks",
+                 Pane::Transforms => "rewrite text format jira prompts",
+--- a/src/rune_ui/history.rs
++++ b/src/rune_ui/history.rs
+@@ -41,6 +41,7 @@
+     #[cfg(all(target_os = "macos", hex_capture))]
+     pub(super) unified: unified::Pane,
+     store: Option<History>,
++    pub(super) home: super::flow_home::Home,
+     pub(super) entries: Vec<HistoryEntry>,
+     pub(super) search: TextEdit,
+     /// The query the entries were loaded for.
+@@ -780,6 +781,13 @@
+         stats_on,
+         ui.settings.typing_wpm,
+     );
++    if ui.pane == Pane::Home && !ui.labs_open && ui.tour.is_none() && ui.is_on_screen() {
++        changed |= ui.history.home.poll(
++            ui.history.store.as_ref(),
++            ui.settings.history_retention,
++            ui.settings.typing_wpm,
++        );
++    }
+     if ui.is_modal(Modal::HistoryStats) && (!visible || !stats_on || !ui.history.has_stats()) {
+         ui.close_modal_if(Modal::HistoryStats);
+         changed = true;

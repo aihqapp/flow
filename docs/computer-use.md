@@ -11,7 +11,7 @@ single-press workflow remain available.
 
 | Capability | Behavior | Boundary |
 |---|---|---|
-| Planning | Offline command sequences, Codex CLI or loopback chat completions with JSON schema. Each model call receives a fresh observation. | Codex and local inference are optional dependencies. No configured external cloud keys are migrated. |
+| Planning | Offline command sequences, the selected CLI or loopback chat completions with JSON schema. Each model call receives a fresh observation. | CLI and local inference are optional. Only Codex and compatible local models accept screenshots. No configured external cloud keys are migrated. |
 | Review | One expiring token per action or question. Pause discards that prompt. Skipping an app change stops its dependent plan. Replan replaces pending offline commands or adds a user instruction to the model's history. | No automatic approval. The task stops on an uncertain dispatch. |
 | Targeting | Pin PID, window ID and app identity. Resolve an enabled control by name or reference, then recheck before dispatch. Show controls briefly numbers accessible targets. | One visible standard window per app. Dialogs and ambiguous windows can block the task. |
 | Native actions | AX press, replace a field, type, shortcuts, scroll, move, click, double-click, right-click, drag and app focus. Offline Open supports installed apps, known folders and web URLs. | Plain Undo and Redo send the app's shortcuts. See **Mac window actions** below. There is no system-wide rollback. Opening a URL or folder ends targeting of that destination until it is explicitly selected. |

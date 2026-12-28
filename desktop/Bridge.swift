@@ -5,7 +5,9 @@ import Foundation
 func desktopEnvironment() -> [String: String] {
     var environment = ProcessInfo.processInfo.environment
     let absolute = (environment["PATH"] ?? "").split(separator: ":").filter { $0.hasPrefix("/") }
-    let fallback = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    let fallback = environment["FLOW_ENGINE_DIR"] == nil
+        ? ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        : ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
     environment["PATH"] = (absolute.map(String.init) + fallback).joined(separator: ":")
     return environment
 }
@@ -25,29 +27,105 @@ struct ProposedAction: Decodable {
     let details: String
 }
 
+struct ChatSummary: Decodable {
+    let title: String
+    let provider: String
+}
+
 struct StoredTurn: Decodable {
     let question: String
     let answer: String
+    var grill: GrillStep?
+}
+
+// The reviewed request, not the provider's answer, identifies an interview turn.
+struct GrillStep: Decodable, Equatable {
+    enum Action: String, Decodable { case start, reply, clarify, revise, wrap }
+    let action: Action
+    var question: String?
+    var index: Int?
+
+    var request: [String: Any] {
+        var fields: [String: Any] = ["action": action.rawValue]
+        fields["question"] = question
+        fields["index"] = index
+        return fields
+    }
+}
+
+struct AskActivity: Decodable, Equatable {
+    enum Kind: String, Decodable, CaseIterable {
+        case command, read, search, agent, tool
+    }
+
+    let command, read, search, agent, tool: UInt32
+    let last: Kind
+
+    var counts: [Kind: UInt32] {
+        [.command: command, .read: read, .search: search, .agent: agent, .tool: tool]
+    }
+    var total: Int { counts.values.reduce(0) { $0 + Int($1) } }
+}
+
+struct AIProvider: Decodable, Identifiable, Equatable {
+    let id: String
+    let label: String
+    let installed: Bool
+    let path: String?
+    let ask: Bool
+    let rewrite: Bool
+    let planner: Bool
+    let models: [String]?
+    let modelLabels: [String: String]?
+    let defaultModel: String?
+    let defaultEffort: String?
+    let efforts: [String]?
+    let customModel: Bool?
+    let optionsInvalid: Bool?
+    let model: String?
+    let effort: String?
+
+    var supportsThreads: Bool { id == "codex" }
+    var selectable: Bool { installed && (ask || rewrite || planner) }
 }
 
 struct DesktopEvent: Decodable {
+    // Activity is optional. Ignore malformed counts without losing the answer.
+    struct Activity: Decodable {
+        let completed: AskActivity?
+
+        init(from decoder: Decoder) {
+            guard let snapshot = try? AskActivity(from: decoder), snapshot.counts[snapshot.last] != 0 else {
+                completed = nil
+                return
+            }
+            completed = snapshot
+        }
+    }
+
     enum Kind: String, Decodable {
         case recording, transcribing, preview, paused, progress, question, approval
-        case controls, status, list, history, answer, transcript, ready, result, cancelled, error
+        case controls, status, list, history, deleted, answer, transcript, ready, result, cancelled, error, providers
 
         var terminal: Bool {
             switch self {
             case .recording, .transcribing, .preview, .paused, .progress, .question, .approval: return false
-            case .controls, .status, .list, .history, .answer, .transcript, .ready, .result, .cancelled, .error: return true
+            case .controls, .status, .list, .history, .deleted, .answer, .transcript, .ready, .result, .cancelled, .error, .providers: return true
             }
         }
     }
 
     let event: Kind
+    var stage: String?
+    var activity: Activity?
+    var selected: String?
+    var providers: [AIProvider]?
+    var effortReset: Bool?
     var text: String?
     var capture: Bool?
     var version: String?
     var key: String?
+    var summaries: [String: ChatSummary]?
     var threads: [String: String]?
     var thread: String?
     var identity: String?

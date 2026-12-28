@@ -44,6 +44,13 @@ enum BridgeTests {
             exit(1)
         case "fast":
             emit(#"{"event":"answer"}"#)
+        case "activity":
+            emit(#"{"event":"progress","stage":"planning"}"#)
+            emit(#"{"event":"progress","stage":"working","activity":{"command":-1,"read":1,"search":0,"agent":0,"tool":0,"last":"read"}}"#)
+            emit(#"{"event":"progress","stage":"working","activity":{"command":1,"read":0,"search":0,"agent":0,"tool":0,"last":"private"}}"#)
+            emit(#"{"event":"progress","stage":"working","activity":{"command":1,"read":0,"search":0,"agent":0,"tool":0,"last":"read"}}"#)
+            emit(#"{"event":"progress","stage":"finishing","activity":{"command":2,"read":1,"search":1,"agent":1,"tool":1,"last":"tool"}}"#)
+            emit(#"{"event":"answer"}"#)
         default: fatalError()
         }
     }
@@ -86,6 +93,15 @@ enum BridgeTests {
         }
         try await waitFor { events.count == 4 }
         precondition(events == ["recording", "transcribing", "preview", "cancelled"])
+
+        // Invalid optional progress cannot suppress a usable answer.
+        var progress = [DesktopEvent]()
+        bridge.start(["mode": "activity"]) { progress.append($0) }
+        try await waitFor { progress.last?.event.terminal == true }
+        precondition(progress.count == 6 && progress.last?.event == .answer)
+        precondition(progress.prefix(4).allSatisfy { $0.event == .progress && $0.activity?.completed == nil })
+        precondition(progress[4].activity?.completed?.total == 6)
+        precondition(progress[4].activity?.completed?.last == .tool)
 
         for mode in ["bad", "partial", "exit", "broken", "oversize", "missing"] {
             let client = mode == "missing" ? Bridge(executable: executable.appendingPathComponent("missing")) : bridge

@@ -1,0 +1,471 @@
+--- a/src/rune_ui/sidebar.rs
++++ b/src/rune_ui/sidebar.rs
+@@ -378,31 +378,6 @@
+ }
+ 
+ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
+-    let labs_slot = nav_slot(
+-        p,
+-        "nav-labs",
+-        &labs::LABS_ICON,
+-        tr("Labs"),
+-        ui.labs_open,
+-        |ui, tx| {
+-            if !ui.labs_open {
+-                labs::open(ui, tx);
+-            }
+-        },
+-    );
+-    let whats_new = pane_slot(ui, p, Pane::WhatsNew);
+-    // Labs › New settings window: Labs goes last, as in the design.
+-    let mut tail = [labs_slot, whats_new];
+-    if p.rows_v2 {
+-        tail.reverse();
+-    }
+-    let nav = lists::source_list(col().key("nav"))
+-        .children(
+-            labs::main_panes(ui)
+-                .into_iter()
+-                .map(|pane| pane_slot(ui, p, pane)),
+-        )
+-        .children(tail);
+     let width = sidebar_width(p);
+     let edge = if p.rows_v2 {
+         sidebar_v2::EDGE
+@@ -427,22 +402,106 @@
+                 tune!(p, search_gap, SIDEBAR_PAD)
+             }),
+         )
+-        .child(if find_popover::sidebar::active(ui) {
+-            find_popover::sidebar::results(ui, p)
++        .child(flow_navigation(ui, p, edge, cx))
++}
++
++// The footer stays in place when search replaces the scrollable panes.
++// Group actions separately so moving through panes can never trigger them.
++fn flow_navigation(ui: &Ui, p: Paint, edge: f32, cx: &Cx<Ui>) -> El {
++    let compact = ui.settings.labs.compact_sidebar;
++    let searching = find_popover::sidebar::active(ui);
++    let labs_slot = nav_slot(
++        ui,
++        p,
++        "nav-labs",
++        &labs::LABS_ICON,
++        tr("Labs"),
++        ui.labs_open,
++        |ui, tx| {
++            if !ui.labs_open {
++                labs::open(ui, tx);
++            }
++        },
++    );
++    let whats_new = pane_slot(ui, p, Pane::WhatsNew);
++    let mut tail = [labs_slot, whats_new];
++    if !compact && p.rows_v2 {
++        tail.reverse();
++    }
++    let (rows, tools) = if compact {
++        (None, Some(tail))
++    } else {
++        (Some(tail), None)
++    };
++
++    let body = col().grow(1.0).shrink().min_h(0.0);
++    let nav = if searching {
++        body.key("flow-search")
++            .child(find_popover::sidebar::results(ui, p))
++    } else {
++        let workspaces = compact.then(|| {
++            row().key("flow-workspaces").gap(6.0).mb(6.0).children(
++                [Pane::Ask, Pane::ComputerUse].map(|pane| pane_slot(ui, p, pane).grow(1.0)),
++            )
++        });
++        let panes = labs::main_panes(ui)
++            .into_iter()
++            .filter(|pane| !compact || !matches!(pane, Pane::Ask | Pane::ComputerUse))
++            .map(|pane| pane_slot(ui, p, pane));
++        lists::source_list(body.key("nav"))
++            .children(workspaces)
++            .child(
++                col()
++                    .key("nav-scroll")
++                    .grow(1.0)
++                    .shrink()
++                    .min_h(0.0)
++                    .clip_soft(0.0)
++                    .scroll(ScrollSpec::default())
++                    .child(
++                        col()
++                            .key("flow-panes")
++                            .children(panes)
++                            .children(rows.into_iter().flatten()),
++                    ),
++            )
++    };
++    let version = flow_footer(p, compact).children(tools.into_iter().flatten());
++    nav.children(
++        super::flow_panes::unpin(p)
++            .map(|button| col().key("pin-actions").focus_group().child(button)),
++    )
++    .children((!p.rows_v2).then(|| rule(p, "footer-rule").mx(-edge).my(SIDEBAR_PAD)))
++    .child(footer(ui, p, cx).focus_group())
++    .children((cfg!(target_os = "macos") || compact).then(|| {
++        if searching && compact {
++            lists::source_list(version)
+         } else {
+-            col()
+-                .key("nav-scroll")
++            version
++        }
++    }))
++}
++
++fn flow_footer(p: Paint, compact: bool) -> El {
++    let version = concat!("Flow Voice v", env!("FLOW_VERSION"));
++    row()
++        .key("flow-footer")
++        .center_y()
++        .pl(sidebar_v2::footer_pad(p))
++        .child(
++            text(version)
++                .key("version")
++                .label(version)
++                .font(p.k.ty.small)
++                .color(if compact { p.accent() } else { p.muted() })
+                 .grow(1.0)
+                 .shrink()
+-                .min_h(0.0)
+-                .clip_soft(0.0)
+-                .scroll(ScrollSpec::default())
+-                .child(nav)
+-        })
+-        .children(super::flow_panes::unpin(p))
+-        // Labs › New settings window: no rule over the footer.
+-        .children((!p.rows_v2).then(|| rule(p, "footer-rule").mx(-edge).my(SIDEBAR_PAD)))
+-        .child(footer(ui, p, cx))
++                .min_w(0.0)
++                .truncate()
++                .help("Installed version")
++                .help_row(version)
++                .help_above(),
++        )
+ }
+ 
+ fn pane_slot(ui: &Ui, p: Paint, pane: Pane) -> El {
+@@ -450,6 +509,7 @@
+     if pane == Pane::Annotate && Pane::Screenshots.shown(ui) {
+         let selected = matches!(ui.pane, Pane::Annotate | Pane::Screenshots) && !ui.labs_open;
+         return nav_slot(
++            ui,
+             p,
+             "nav-capture",
+             &icons::CAMERA,
+@@ -463,6 +523,7 @@
+         );
+     }
+     nav_slot(
++        ui,
+         p,
+         pane.key(),
+         pane.icon(),
+@@ -481,23 +542,19 @@
+     let line = |key: &str, words: &str, color| {
+         sidebar_update::styled_line(p, key, words, p.k.ty.small, color)
+     };
+-    // Labs › New settings window: every update status reads fainter than
+-    // the version, in medium weight.
++    let status = ui.view.as_ref().map(|view| &view.update_status);
+     let status_line = |words: &str, color| {
+-        if v2 {
+-            sidebar_update::styled_line(
+-                p,
+-                "update-status",
+-                words,
+-                p.k.ty.small_medium,
+-                c.text_faint,
+-            )
+-        } else {
+-            line("update-status", words, color)
+-        }
++        let font = if v2 { p.k.ty.small_medium } else { p.k.ty.small };
++        let muted = if v2 { c.text_faint } else { color };
++        let ink = match status.filter(|_| ui.settings.labs.compact_sidebar) {
++            Some(DesktopUpdateStatus::Checking | DesktopUpdateStatus::Downloading) => p.accent(),
++            Some(DesktopUpdateStatus::Current) => p.success(),
++            Some(DesktopUpdateStatus::Failed) => p.danger(),
++            _ => muted,
++        };
++        sidebar_update::styled_line(p, "update-status", words, font, ink)
+     };
+     let build = ui.build_preview.unwrap_or_else(build_kind);
+-    let status = ui.view.as_ref().map(|view| &view.update_status);
+     // The refresh button stands in for "Check for updates" while nothing
+     // else is happening; a check already running can't be asked for again.
+     let check = match status {
+@@ -556,6 +613,16 @@
+                 .py(2.0),
+         ),
+     };
++    let controls = col()
++        .key("footer")
++        .children(status)
++        .children(sidebar_update::control(ui, p))
++        .children(sidebar_update::notes(ui, p, cx))
++        .children(sidebar_update::blocked(ui, p));
++    // The Mac app presents its own version in the fixed navigation row.
++    if cfg!(target_os = "macos") || ui.settings.labs.compact_sidebar {
++        return controls.children(check);
++    }
+     let version = match build {
+         BuildKind::Local { version, commit } => {
+             let words = tr_fill("{} · Local build", &version_badge(version));
+@@ -624,14 +691,7 @@
+     } else {
+         version
+     };
+-    col()
+-        .key("footer")
+-        .children(status)
+-        .children(sidebar_update::control(ui, p))
+-        .children(sidebar_update::notes(ui, p, cx))
+-        .children(sidebar_update::blocked(ui, p))
+-        .child(version)
+-        .children(built_with_opencode(p))
++    controls.child(version).children(built_with_opencode(p))
+ }
+ 
+ /// The manual update check: a faint refresh glyph as tall as the footer's
+@@ -842,11 +902,53 @@
+     tr_fill("v{}", version)
+ }
+ 
++// A compact destination keeps its hue in both settings layouts. The
++// selection background still tells the user which pane is open.
++struct CompactItem {
++    ink: rune::Color,
++    tile: (&'static str, &'static str),
++    shortcut: Option<&'static str>,
++    detail: &'static str,
++}
++
++fn compact_item(p: Paint, key: &str) -> Option<CompactItem> {
++    let theme = rune_theme_opencode::theme(p.k.dark);
++    let tint = |light, dark| theme.color(if p.k.dark { dark } else { light });
++    Some(match key {
++        "nav-flow-ask" => CompactItem {
++            ink: tint("v2-purple-600", "v2-purple-400"),
++            tile: ("v2-purple-600", "v2-purple-800"),
++            shortcut: Some("⌘1"),
++            detail: "Ask a question about your project.",
++        },
++        "nav-flow-computer-use" => CompactItem {
++            ink: tint("v2-cyan-800", "v2-cyan-500"),
++            tile: ("v2-cyan-700", "v2-cyan-900"),
++            shortcut: Some("⌘2"),
++            detail: "Automate a task in an app or browser.",
++        },
++        "nav-labs" => CompactItem {
++            ink: tint("v2-green-900", "v2-green-500"),
++            tile: ("v2-green-800", "v2-green-1000"),
++            shortcut: None,
++            detail: "Try experimental features.",
++        },
++        "nav-whats-new" => CompactItem {
++            ink: tint("v2-orange-900", "v2-orange-500"),
++            tile: ("v2-orange-800", "v2-orange-1000"),
++            shortcut: None,
++            detail: "See release highlights.",
++        },
++        _ => return None,
++    })
++}
++
+ /// A sidebar item inside its slot. Slots tile the item column, each
+ /// reaching halfway into the gaps around its item, so wherever the pointer
+ /// is in the column, the nearest item shows its hover, and a press there
+ /// selects it.
+ fn nav_slot(
++    ui: &Ui,
+     p: Paint,
+     key: &'static str,
+     glyph: &'static Icon,
+@@ -870,14 +972,21 @@
+         (METRICS.nav_h, SIDEBAR_PAD, 8.0, p.k.radius.md)
+     };
+     let radius = tune!(p, nav_radius, corner, radius);
+-    let lead = if v2 {
+-        sidebar_v2::tile(p, key, glyph).key("icon")
+-    } else {
+-        icon(glyph, METRICS.icon)
+-            .key("icon")
++    let compact = if ui.settings.labs.compact_sidebar {
++        compact_item(p, key)
++    } else {
++        None
++    };
++    let utility = compact.is_some() && matches!(key, "nav-labs" | "nav-whats-new");
++    let lead = match (&compact, v2) {
++        (Some(style), true) => sidebar_v2::tinted_tile(p, key, glyph, style.tile),
++        (Some(style), false) => icon(glyph, 18.0).color(style.ink).a11y_hidden(),
++        (None, true) => sidebar_v2::tile(p, key, glyph),
++        (None, false) => icon(glyph, METRICS.icon)
+             .color(if on { c.icon_accent } else { c.icon_muted })
+-            .a11y_hidden()
+-    };
++            .a11y_hidden(),
++    }
++    .key("icon");
+     let (font, ink) = match (v2, on) {
+         (true, _) => (p.row_title(), p.text()),
+         (false, true) => (p.item_title(true), p.text()),
+@@ -890,7 +999,7 @@
+         // The selected pane stays the first tab stop, then Search.
+         .tab_index(1)
+         .h(tune!(p, nav_h, h))
+-        .px(tune!(p, nav_pad, pad))
++        .px(if compact.is_some() { 0.0 } else { tune!(p, nav_pad, pad) })
+         .gap(tune!(p, nav_gap, gap))
+         .center_y()
+         .radius(radius)
+@@ -905,8 +1014,20 @@
+                 .group_opacity(0.0, 1.0)
+                 .a11y_hidden(),
+         )
+-        .child(lead)
+-        .child(
++        .child(lead);
++    if let Some(style) = compact {
++        item = item
++            .center()
++            .help(title)
++            .help_keys(style.shortcut)
++            .help_row(style.detail);
++        if utility {
++            item = item.help_above();
++        } else {
++            item = item.fill(c.surface_base).border(p.hair, c.border_muted);
++        }
++    } else {
++        item = item.child(
+             text(title)
+                 .key("label")
+                 .font(font)
+@@ -915,15 +1036,17 @@
+                 .truncate()
+                 .a11y_hidden(),
+         );
++    }
+     if on {
+         item = item.fill(if v2 { c.pressed } else { p.selection() });
+     }
+-    col()
++    let slot = col()
+         .key(format!("{key}-slot"))
+         .role("none")
+         .py(if v2 { 0.0 } else { NAV_ROW_GAP / 2.0 })
+         .hover_group()
+         .press_on_down()
+         .on_press(press)
+-        .child(lists::source_item(item, on))
+-}
++        .child(lists::source_item(item, on));
++    if utility { slot.w(32.0) } else { slot }
++}
+--- a/src/rune_ui/sidebar_update.rs
++++ b/src/rune_ui/sidebar_update.rs
+@@ -64,6 +64,9 @@
+         offer.label
+     };
+     let dot = p.accent();
++    let compact = ui.settings.labs.compact_sidebar;
++    let tint = (compact && hold.is_none()).then_some(dot);
++    let help = compact.then(|| label.clone());
+     // An available update is a state, not the screen's main action.
+     let button = rune_kit::Button::new(label.clone())
+         .variant(rune_kit::ButtonVariant::Neutral)
+@@ -76,7 +79,10 @@
+             _ => &sidebar_v2::UPDATE_DOWNLOAD,
+         };
+         button
+-            .leading_with(move |color| icon(glyph, 16.0).color(color).a11y_hidden())
++            .leading_with(move |color| icon(glyph, 16.0).color(tint.unwrap_or(color)).a11y_hidden())
++            .label_with(move |font, color| {
++                text(label).key("label").font(font).color(tint.unwrap_or(color))
++            })
+             .build_small_push(p.k)
+             .key("sidebar-update")
+             .self_start()
+@@ -91,10 +97,15 @@
+                     .gap(8.0)
+                     .center_y()
+                     .child(controls::status_dot(dot))
+-                    .child(text(label).key("label").font(font).color(color))
++                    .child(text(label).key("label").font(font).color(tint.unwrap_or(color)))
+             })
+             .build_push(p.k)
+             .key("sidebar-update")
++    };
++    let button = if let Some(help) = help {
++        button.help(help).help_above()
++    } else {
++        button
+     };
+     let Some(hold) = hold else {
+         return Some(button);
+@@ -146,15 +157,14 @@
+     // Keep the link before any preview rows, and only show whole rows.
+     let mut shown = SHOWN;
+     if ui.restart_hold.is_some() && !find_popover::sidebar::active(ui) {
+-        let last = if p.rows_v2 {
+-            "nav-labs-slot"
+-        } else {
+-            "nav-whats-new-slot"
+-        };
+-        let nav_end = cx.layout_with(last, |r| r[1] + r[3])?;
++        // The compact utility icons live below the update controls. Measure
++        // the pane column for either layout, including optional rows.
++        let nav_end = cx.layout_with("flow-panes", |r| r[1] + r[3])?
++            + cx.layout_size("pin-actions").map_or(0.0, |r| r[1]);
+         let held = cx.layout_size("sidebar-update-held")?[1];
+         let version = cx
+-            .layout_size("version-and-quit")
++            .layout_size("flow-footer")
++            .or_else(|| cx.layout_size("version-and-quit"))
+             .map_or(FOOTER_LINE, |r| r[1]);
+         let credit = cx.layout_size("built-with-opencode").map_or(0.0, |r| r[1]);
+         // Two insets around the divider and one below the footer.
+--- a/src/rune_ui/sidebar_v2.rs
++++ b/src/rune_ui/sidebar_v2.rs
+@@ -95,6 +95,20 @@
+ /// Items the design draws no glyph for yet (Activity) keep their line icon
+ /// as a placeholder.
+ pub(super) fn tile(p: Paint, key: &str, fallback: &'static Icon) -> El {
++    let colors = match (key, p.k.dark) {
++        ("nav-labs", _) => ("v2-purple-500", "v2-purple-700"),
++        (_, true) => ("v2-grey-700", "v2-grey-800"),
++        (_, false) => ("v2-grey-500", "v2-grey-700"),
++    };
++    tinted_tile(p, key, fallback, colors)
++}
++
++pub(super) fn tinted_tile(
++    p: Paint,
++    key: &str,
++    fallback: &'static Icon,
++    (top, bottom): (&str, &str),
++) -> El {
+     // Each design glyph draws at its own frame (Output's is 18 pt).
+     let (glyph, size) = match key {
+         "nav-general" => Some(&GENERAL),
+@@ -109,11 +123,6 @@
+         _ => None,
+     }
+     .map_or((fallback, 16.0), |glyph| (glyph, glyph.view));
+-    let (top, bottom) = match (key, p.k.dark) {
+-        ("nav-labs", _) => ("v2-purple-500", "v2-purple-700"),
+-        (_, true) => ("v2-grey-700", "v2-grey-800"),
+-        (_, false) => ("v2-grey-500", "v2-grey-700"),
+-    };
+     let theme = rune_theme_opencode::theme(p.k.dark);
+     row()
+         .key("tile")

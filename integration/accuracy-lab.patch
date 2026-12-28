@@ -1,0 +1,210 @@
+--- a/src/app_settings/labs.rs
++++ b/src/app_settings/labs.rs
+@@ -486,6 +486,8 @@
+     pub new_settings_window_agents_done: bool,
+     /// Pair the workspace icons and move Labs and What's new to the footer.
+     pub compact_sidebar: bool,
++    /// Offer the optional five-sentence reading test in Labs.
++    pub voice_accuracy: bool,
+     /// Labs › Translate: hold `translate_hotkey` to translate a dictation
+     /// into `translate_target` (macOS, with Translate available).
+     pub translate: bool,
+@@ -841,6 +843,7 @@
+             new_settings_window_icons: SettingsRowsIcons::All,
+             new_settings_window_agents_done: false,
+             compact_sidebar: false,
++            voice_accuracy: false,
+             translate: false,
+             local_ocr: false,
+             keyboard_shortcuts: false,
+--- a/src/control/settings/registry.rs
++++ b/src/control/settings/registry.rs
+@@ -413,6 +413,11 @@
+         "Show the workspace and footer links as icons in the Flow Voice sidebar",
+     ),
+     key(
++        "labs.voice_accuracy",
++        Kind::Bool,
++        "Enable the reading test in Labs",
++    ),
++    key(
+         "labs.only_my_languages",
+         Kind::Bool,
+         "Labs: with Language on Auto, a dictation is transcribed only in the languages \
+--- a/src/desktop/i18n/settings_rows.rs
++++ b/src/desktop/i18n/settings_rows.rs
+@@ -7,2 +7,4 @@
+ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
++    ("Voice accuracy", ["Dokładność rozpoznawania mowy", "语音识别准确率", "音声認識の精度", "Spracherkennungsgenauigkeit", "Precisión de voz", "Точність розпізнавання мовлення"]),
++    ("Read five English sentences to compare recognition after changing your microphone or model.", ["Przeczytaj pięć angielskich zdań, aby sprawdzić, jak dobrze Flow Voice rozpoznaje Twoją mowę.", "朗读五个英语句子，测量 Flow Voice 的语音识别准确率。", "英語の文を5つ読み上げて、Flow Voice の音声認識の精度を測定します。", "Lies fünf englische Sätze vor, um zu messen, wie gut Flow Voice dich versteht.", "Lee cinco frases en inglés para medir lo bien que Flow Voice reconoce tu voz.", "Прочитайте п’ять англійських речень, щоб виміряти точність розпізнавання мовлення у Flow Voice."]),
+     ("Compact sidebar", ["Kompaktowy pasek boczny", "紧凑侧边栏", "コンパクトなサイドバー", "Kompakte Seitenleiste", "Barra lateral compacta", "Компактна бічна панель"]),
+@@ -69,2 +71,4 @@
+ pub(super) const FRENCH: &[(&str, &str)] = &[
++    ("Voice accuracy", "Précision vocale"),
++    ("Read five English sentences to compare recognition after changing your microphone or model.", "Lisez cinq phrases en anglais pour mesurer la précision de la reconnaissance vocale de Flow Voice."),
+     ("Compact sidebar", "Barre latérale compacte"),
+@@ -131,2 +135,4 @@
+ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
++    ("Voice accuracy", "Precisão de voz"),
++    ("Read five English sentences to compare recognition after changing your microphone or model.", "Leia cinco frases em inglês para medir a precisão do reconhecimento de fala do Flow Voice."),
+     ("Compact sidebar", "Barra lateral compacta"),
+@@ -193,2 +199,4 @@
+ pub(super) const RUSSIAN: &[(&str, &str)] = &[
++    ("Voice accuracy", "Точность распознавания речи"),
++    ("Read five English sentences to compare recognition after changing your microphone or model.", "Прочитайте пять английских предложений, чтобы измерить точность распознавания вашей речи в Flow Voice."),
+     ("Compact sidebar", "Компактная боковая панель"),
+@@ -255,2 +263,4 @@
+ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
++    ("Voice accuracy", "Beszédfelismerés pontossága"),
++    ("Read five English sentences to compare recognition after changing your microphone or model.", "Olvass fel öt angol mondatot, és mérd meg, milyen jól ismeri fel a Flow Voice a beszédedet."),
+     ("Compact sidebar", "Kompakt oldalsáv"),
+@@ -317,2 +327,4 @@
+ pub(super) const TURKISH: &[(&str, &str)] = &[
++    ("Voice accuracy", "Konuşma tanıma doğruluğu"),
++    ("Read five English sentences to compare recognition after changing your microphone or model.", "Flow Voice’un konuşmanızı ne kadar iyi tanıdığını ölçmek için ana sayfada beş İngilizce cümle okuyun."),
+     ("Compact sidebar", "Kompakt kenar çubuğu"),
+--- a/src/labs/card.rs
++++ b/src/labs/card.rs
+@@ -134,6 +134,7 @@
+             Self::OnlyMyLanguages => "Only my languages",
+             Self::NewSettingsWindow => "New settings window",
+             Self::CompactSidebar => "Compact sidebar",
++            Self::VoiceAccuracy => "Voice accuracy",
+             Self::ToggleStopImmediately => "Stop immediately in Toggle mode",
+             Self::MeetingExcludeDictation => "Leave dictation out of meetings",
+             Self::MeetingPause => "Pause meeting recordings",
+@@ -525,6 +526,9 @@
+             Self::CompactSidebar => {
+                 "Show Ask and Computer Use as icons below Search and move Labs and What's new beside the version."
+             }
++            Self::VoiceAccuracy => {
++                "Read five English sentences to compare recognition after changing your microphone or model."
++            }
+             Self::ToggleStopImmediately => {
+                 "Stop listening when you press the shortcut again. Text can appear sooner, but pressing too early can cut off your last word."
+             }
+--- a/src/labs/description.rs
++++ b/src/labs/description.rs
+@@ -381,7 +381,7 @@
+             Self::OnlyMyLanguages => {
+                 "With Language on Auto, choose the languages you speak under General › Language, and dictations come out only in those. Whisper, Qwen3-ASR and Cohere Transcribe 2 guess among your languages alone and say which one they heard; a clip too short or unclear to tell keeps the language the model last heard. Parakeet v3, Nemotron 3.5, Granite and the other models that don't say which language they heard block alphabets none of your languages use instead, such as Cyrillic or Chinese characters when you speak English and Spanish; Latin letters, digits and punctuation are never blocked. The list is shared by every model, and each uses the languages it knows. Only dictation is limited: meetings, Annotate and transcribed files keep plain Auto. Also hex model use <model> --language en,es. Off, or with none of your languages on the model, Auto guesses among every language the model knows, as before"
+             }
+-            Self::CompactSidebar => self.summary(),
++            Self::CompactSidebar | Self::VoiceAccuracy => self.summary(),
+             Self::NewSettingsWindow => {
+                 "Draw every settings view in flat groups with headings on the rows' text edge, roomier rows and optional row icons, and shortcut keys without a tray until you point at them. General is regrouped to follow a dictation: Shortcut, Microphone, Transcription, Spelling, While dictating, History, App, then Agents. Rows get plainer names and subtitles, the update channel becomes a Get Dev builds switch, and an optional shortcut's recorder has a ⌫ key that turns it off. The sidebar gets a Search field whose results replace its items until it's cleared (Command-F or Ctrl+F focuses it, Command-K or Ctrl+K still opens the search pop-up), taller items with a glyph on a shaded tile, Labs last, and a quieter footer with a compact Restart to update button"
+             }
+--- a/src/labs/feature.rs
++++ b/src/labs/feature.rs
+@@ -314,6 +314,7 @@
+     OnlyMyLanguages => labs(only_my_languages), "only-my-languages", Models, Everyone, EVERY, 20261210, extra: ["labs.auto_languages"];
+     NewSettingsWindow => labs(new_settings_window), "new-settings-window", Dictation, Everyone, EVERY, 20261214, extra: ["labs.new_settings_window_icons", "labs.new_settings_window_agents_done"];
+     CompactSidebar => labs(compact_sidebar), "compact-sidebar", Dictation, Everyone, EVERY, 20261228;
++    VoiceAccuracy => labs(voice_accuracy), "voice-accuracy", Dictation, Everyone, MACOS, 20261228;
+     ToggleStopImmediately => labs(toggle_stop_immediately), "toggle-stop-immediately", Dictation, Everyone, MACOS, 20261214;
+     MeetingExcludeDictation => labs(meeting_exclude_dictation), "meeting-exclude-dictation", Meetings, Everyone, MACOS_WINDOWS, 20261214;
+     WindowsProxySignIn => labs(windows_proxy_sign_in), "windows-proxy-sign-in", Models, Everyone, WINDOWS, 20261217;
+--- a/src/labs/web.rs
++++ b/src/labs/web.rs
+@@ -13,8 +13,9 @@
+         matches!(self.audience(), Audience::Everyone)
+             && !matches!(
+                 self,
+-                // This Lab belongs to Flow Voice and has no Hex website page.
++                // These Labs belong to Flow Voice and have no Hex website page.
+                 Self::CompactSidebar
++                    | Self::VoiceAccuracy
+                     | Self::Screenshots
+                     | Self::ScreenRecording
+                     | Self::AnnotateReplay
+--- a/src/rune_ui/accessibility_tests.rs
++++ b/src/rune_ui/accessibility_tests.rs
+@@ -245,6 +245,26 @@
+         assert_eq!(states(&node(&rt, key)).contains(&"checked"), on);
+         assert_eq!(rt.find("flow-workspaces").is_some(), on);
+         assert!(states(&node(&rt, "nav-labs")).contains(&"selected"));
++    }
++}
++
++#[test]
++fn flow_accuracy_is_an_optional_lab() {
++    let mut rt = runtime("mac-labs");
++    let feature = crate::labs::Feature::VoiceAccuracy;
++    rt.state.lab_store.group = Some(feature.group());
++    rt.invalidate();
++    settle(&mut rt);
++    let key = "lab-voice-accuracy";
++    assert_eq!(name(&node(&rt, key)), "Voice accuracy");
++    assert!(!feature.on(&rt.state.settings));
++    for on in [true, false] {
++        assert!(rt.accessibility_action(key, Action::Click, None));
++        settle(&mut rt);
++        assert_eq!(feature.on(&rt.state.settings), on);
++        assert_eq!(states(&node(&rt, key)).contains(&"checked"), on);
++        assert_eq!(rt.find("voice-accuracy-read").is_some(), on);
++        assert!(!rt.state.settings.labs.compact_sidebar);
+     }
+ }
+ 
+--- a/src/rune_ui/labs/keys.rs
++++ b/src/rune_ui/labs/keys.rs
+@@ -137,6 +137,7 @@
+         Feature::OnlyMyLanguages => "lab-only-my-languages",
+         Feature::NewSettingsWindow => "lab-new-settings-window",
+         Feature::CompactSidebar => "lab-compact-sidebar",
++        Feature::VoiceAccuracy => "lab-voice-accuracy",
+         Feature::ToggleStopImmediately => "lab-toggle-stop-immediately",
+         Feature::MeetingExcludeDictation => "lab-meeting-exclude-dictation",
+         Feature::MeetingPause => "lab-meeting-pause",
+--- a/src/rune_ui/labs.rs
++++ b/src/rune_ui/labs.rs
+@@ -779,6 +779,9 @@
+     // Every OS's settings views can draw their rows in the new groups.
+     rows.push(row(Feature::NewSettingsWindow, Some(&PANEL)));
+     rows.push(row(Feature::CompactSidebar, Some(&PANEL)));
++    if caps.os == super::platform::Os::Macos {
++        rows.push(row(Feature::VoiceAccuracy, Some(&WAVE)));
++    }
+     // Dev builds list every shortcut the current settings and desktop have in
+     // one read-only pane while New settings window is on.
+     rows.push(row(Feature::KeyboardShortcuts, Some(&KEYBOARD)));
+--- a/src/rune_ui.rs
++++ b/src/rune_ui.rs
+@@ -112,6 +112,7 @@
+ mod shortcut_rule;
+ mod shortcuts;
+ mod sidebar;
++mod flow_accuracy;
+ mod flow_home;
+ pub(crate) mod flow_panes;
+ mod flow_writing;
+--- a/src/rune_ui/labs.rs
++++ b/src/rune_ui/labs.rs
+@@ -1337,6 +1337,16 @@
+         Lab::Feature(Feature::Translate) => Some(translate::body(ui, p, layer)),
+         #[cfg(target_os = "macos")]
+         Lab::Feature(Feature::HudHeight) => Some(hud_height::body(ui, p)),
++        Lab::Feature(Feature::VoiceAccuracy) => Some(
++            row().child(
++                rune_kit::Button::new("Start reading test")
++                    .icon(&super::icons::MIC)
++                    .variant(rune_kit::ButtonVariant::Neutral)
++                    .on_press(|ui: &mut Ui| super::flow_accuracy::open(ui))
++                    .build(p.k)
++                    .key("voice-accuracy-read"),
++            ),
++        ),
+         Lab::Feature(Feature::DictationStyle) => Some(
+             row()
+                 .key("dictation-style-row")
+--- a/src/rune_ui/general/page.rs
++++ b/src/rune_ui/general/page.rs
+@@ -155,7 +155,7 @@
+             "history-clear-row",
+             &rune_theme_opencode::icons::TRASH,
+             title,
+-            None,
++            ui.history.clear_armed.then_some("Your usage totals will stay on Home."),
+             control,
+         )
+         .into(),

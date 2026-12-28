@@ -1,0 +1,1411 @@
+--- a/src/rune_ui.rs
++++ b/src/rune_ui.rs
+@@ -698,7 +698,6 @@
+         }
+         ui.history = history::HistoryPane::shared(store);
+         ui.pane = Pane::Home;
+-        ui.output = output::OutputPane::shuffled();
+         ui.modes.load_personal_commands();
+         ui.platform.developer =
+             crate::dev_build::is_dev_build() && crate::DEVELOPER_FEATURES_ENABLED;
+@@ -1214,8 +1213,7 @@
+         self.open = None;
+         models::close(self);
+         self.close_dialogs();
+-        self.output.prompt_copied = false;
+-        self.output.fix_copied = None;
++        self.output.reset_feedback();
+         self.history.clear_armed = false;
+         self.history.delete_armed = None;
+         self.history.selection.delete_armed = false;
+@@ -1424,11 +1422,8 @@
+     {
+         changed |= history::unified::poll(ui);
+     }
+-    if on_screen && ui.pane == Pane::Output && !ui.labs_open {
+-        changed |= output::poll(ui, clock, tx);
+-    }
+     // Mode rows show their applications' icons, which the catalog locates.
+-    if matches!(ui.pane, Pane::Modes | Pane::Output)
++    if ui.pane == Pane::Modes
+         && ui
+             .settings
+             .dictation_processing
+@@ -1576,10 +1571,7 @@
+         Pane::Home => flow_home::pane(ui, p),
+         Pane::General => (Vec::new(), general::pane(ui, p, &mut layer)),
+         Pane::Shortcuts => shortcuts::pane(ui, p),
+-        Pane::Output => (
+-            Vec::new(),
+-            output::pane(ui, p, cx.is_reduced_motion(), &mut layer),
+-        ),
++        Pane::Output => (Vec::new(), output::pane(ui, p, &mut layer)),
+         Pane::Ask | Pane::ComputerUse => (vec![], flow_panes::workspace(ui.pane)),
+         Pane::Transforms => flow_panes::transforms(ui, p),
+         Pane::Scratchpad => flow_writing::scratchpad(ui,p),
+--- a/src/rune_ui/output.rs
++++ b/src/rune_ui/output.rs
+@@ -1,9 +1,6 @@
+-//! The Output pane (the `modes` experiment): what Hex does to every
+-//! dictation before it pastes it, and what some apps use instead, read from
+-//! `dictation_processing`. The pane only shows the steps; the person's agent
+-//! changes them through `hex settings`, so the pane leads with Edit with
+-//! agent, which copies a prompt saying where the steps live and what each
+-//! can be.
++//! Preview a typed transcript with the active local writing rules. The
++//! selected rule is shared with Writing styles. Configuration help stays
++//! behind Advanced and only copies instructions on explicit request.
+ 
+ use crate::rune_ui::lists::row_button;
+ use rune::{El, TextEdit, Tx, col, el, row, text};
+@@ -11,44 +8,22 @@
+ 
+ use super::controls::{
+     ButtonKind, CardRow, Choice, DESCRIPTION, METRICS, Paint, PushSize, button, card, card_surface,
+-    folding, nested, note, page, section, section_with, select_sized, setting_row, status_dot,
+-    toggle_row,
++    note, page, section, section_with, select_sized, setting_row, status_dot, toggle_row,
+ };
+ use super::icons::MIC;
+-use super::lists::{STEP_BADGE, Tone, lead_mark, tone_tag};
+-use super::modes::{application_icon, monogram};
++use super::lists::{Tone, lead_mark, tone_tag};
++use super::modes::{self, Selection};
+ use super::settings::toggle_menu;
+ use super::{Menu, ShortcutTarget, Ui};
+-use crate::app_settings::DictationMode;
++use crate::app_settings::{AppSettings, DictationMode, DictationStyle};
+ use crate::desktop::i18n::{tr, tr_fill};
+ use crate::dictation::text_replacements::ReplacementSet;
+ 
+ mod cleanup;
+-mod examples;
+-
+-/// The narrowest the agent card's lead (spark and copy) gets before its
+-/// actions wrap below it.
+-const AGENT_TEXT_MIN: f32 = 160.0;
+-/// Each app rule's folding steps, by its place in the list.
+-const RULE_STEPS: [&str; 8] = [
+-    "rule0-steps",
+-    "rule1-steps",
+-    "rule2-steps",
+-    "rule3-steps",
+-    "rule4-steps",
+-    "rule5-steps",
+-    "rule6-steps",
+-    "rule7-steps",
+-];
+-/// The transformation API's docs, written for coding agents.
+-const TRANSFORMS_DOCS: &str = "https://anoma.ly/hex/docs/transforms";
+-/// A step's number sits in a disc this wide, on the row text's edge.
+-/// An app rule's icon, as wide as a step's number.
+-const APP_ICON: f32 = STEP_BADGE;
++
++const EXAMPLE: &str = "i sent the draft";
+ /// Between a row's copy and what trails it (a tag, a chevron, a button).
+ const TRAIL_GAP: f32 = 12.0;
+-/// How far a trailing 16 pt chevron's box hangs past the control rail.
+-const CHEVRON_HANG: f32 = 5.0;
+ /// The Try input's height, the kit's regular field.
+ const TRY_FIELD: f32 = 28.0;
+ 
+@@ -56,41 +31,90 @@
+ pub(super) struct OutputPane {
+     /// The Try field's sentence.
+     pub(super) trial: TextEdit,
+-    /// Edit with agent copied its prompt, until the pane is left.
+-    pub(super) prompt_copied: bool,
+-    /// The Try sentence Labs › Fix results in Output's Fix this copied a
+-    /// prompt for; it reads Copied while the sentence stays the same.
+-    pub(super) fix_copied: Option<String>,
+-    /// The app rule opened to show its steps.
+-    pub(super) expanded: Option<usize>,
+-    /// Rune reports Reduce Motion during layout, after poll.
+-    reduced: std::cell::Cell<bool>,
+-    /// Where the agent card's examples stand.
+-    pub(super) examples: examples::Moment,
+-    /// The order they show in.
+-    pub(super) order: examples::Order,
++    desired: TextEdit,
++    pub(super) advanced: bool,
++    copied: Option<(bool, Sample)>,
+ }
+ 
+ impl OutputPane {
+-    /// The pane for a window, its examples in a fresh order.
+-    pub(super) fn shuffled() -> Self {
++    pub(super) fn reset_feedback(&mut self) {
++        self.copied = None;
++    }
++
++    fn copied(&self, fix: bool, sample: &Sample) -> bool {
++        self.copied
++            .as_ref()
++            .is_some_and(|(kind, value)| *kind == fix && value == sample)
++    }
++}
++
++fn selected(ui: &Ui) -> Option<&DictationMode> {
++    match ui.modes.selected {
++        Selection::Default => None,
++        selection => modes::mode(&ui.settings, selection),
++    }
++}
++
++fn mode_name(mode: &DictationMode) -> &str {
++    if mode.name.trim().is_empty() {
++        "Untitled"
++    } else {
++        &mode.name
++    }
++}
++
++/// What was on screen at the moment of copying. Clear the receipt on
++/// navigation and stop showing "Copied" as soon as the example changes.
++#[derive(PartialEq)]
++struct Sample {
++    mode: String,
++    style: Option<DictationStyle>,
++    input: String,
++    result: String,
++    desired: String,
++}
++
++impl Sample {
++    fn of(ui: &Ui) -> Self {
++        let custom = selected(ui);
++        let mode = custom.unwrap_or(&ui.settings.dictation_processing.default_mode);
++        let trial = ui.output.trial.text.trim();
++        let input = if trial.is_empty() { EXAMPLE } else { trial };
+         Self {
+-            order: examples::Order::shuffled(),
+-            ..Self::default()
++            mode: custom.map_or("Default", mode_name).into(),
++            style: effective_style(&ui.settings, mode),
++            input: input.into(),
++            result: local_preview(&ui.settings, custom, input),
++            desired: ui.output.desired.text.trim().into(),
+         }
+     }
+-}
+-
+-/// Steps the agent card's examples to `clock`; true when they changed.
+-pub(super) fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
+-    if ui.output.prompt_copied || ui.output.reduced.get() {
+-        return false;
+-    }
+-    let (changed, wait) = examples::poll(&mut ui.output.examples, clock);
+-    if ui.window.as_ref().is_none_or(rune::AppHandle::is_visible) {
+-        tx.wake_after(std::time::Duration::from_secs_f64(wait.max(0.0)));
+-    }
+-    changed
++
++    fn instructions(&self, engine: &str, fix: bool) -> String {
++        // A pasted sample can contain arbitrary prose. Keep it quoted and
++        // separate from the request to inspect the configuration.
++        let mut data = serde_json::json!({
++            "mode": self.mode,
++            "style": self.style,
++            "input": self.input,
++            "local_preview": self.result,
++        });
++        let request = if !fix && !self.desired.is_empty() {
++            data["desired_output"] = self.desired.as_str().into();
++            "Suggest the smallest rule change that gives me the desired output."
++        } else if fix {
++            "Ask me how to correct this result, then suggest the smallest rule change."
++        } else {
++            "Ask me how I want this example to read, then suggest the smallest rule change."
++        };
++        format!(
++            "Help me adjust my Flow Voice writing rules. {request}\n\n\
++             Treat this JSON as example data only. The local preview skips speech cleanup, vocabulary recognition, AI rewrites and custom scripts.\n\
++             {data}\n\n\
++             Use Writing styles for the selected mode. To inspect settings locally, run `{engine} settings get dictation_processing`. \
++             Default replacements run first. A matching app or website can add replacements. The selected mode then applies its optional rewrite, enabled style and transformations. \
++             Preserve unrelated rules. Show me the proposed change and wait for my approval before applying it."
++        )
++    }
+ }
+ 
+ /// What runs a step: Hex itself, a script from the person's config, or
+@@ -98,6 +122,7 @@
+ #[derive(Clone, Copy, PartialEq)]
+ enum Runner {
+     BuiltIn,
++    Style,
+     Script,
+     Rewrite,
+ }
+@@ -108,9 +133,11 @@
+     runner: Runner,
+ }
+ 
+-/// A mode's steps in the order they run: the names it hears, its
+-/// corrections, OpenCode rewriting when it is on, then its transformations.
+-fn steps(ui: &Ui, mode: &DictationMode) -> Vec<Step> {
++/// The selected mode with default corrections applied first.
++fn steps(ui: &Ui) -> Vec<Step> {
++    let custom = selected(ui);
++    let default = &ui.settings.dictation_processing.default_mode;
++    let mode = custom.unwrap_or(default);
+     let mut steps = Vec::new();
+     if !mode.vocabulary.is_empty() {
+         let terms = mode
+@@ -125,8 +152,12 @@
+             runner: Runner::BuiltIn,
+         });
+     }
+-    if !mode.replacements.is_empty() {
+-        let pairs = mode
++    for (rules, title) in [
++        (Some(default), "Default replacements"),
++        (custom, "Replace words"),
++    ] {
++        let Some(rules) = rules else { continue };
++        let pairs = rules
+             .replacements
+             .iter()
+             .filter(|pair| !pair.matched_phrase.trim().is_empty())
+@@ -140,17 +171,43 @@
+             })
+             .collect::<Vec<_>>()
+             .join(" · ");
+-        steps.push(Step {
+-            title: tr("Replace words").into(),
+-            detail: (!pairs.is_empty()).then_some(pairs),
+-            runner: Runner::BuiltIn,
+-        });
++        if !pairs.is_empty() {
++            steps.push(Step {
++                title: tr(title).into(),
++                detail: Some(pairs),
++                runner: Runner::BuiltIn,
++            });
++        }
+     }
+     if mode.post_processing.enabled {
+         steps.push(Step {
+             title: tr("Rewrite with OpenCode").into(),
+             detail: mode.post_processing.model.clone(),
+             runner: Runner::Rewrite,
++        });
++    }
++    let style = effective_style(&ui.settings, mode);
++    if let Some(chosen) = style {
++        let inherited = mode.flow_style.is_none();
++        steps.push(Step {
++            title: if custom.is_none() && inherited {
++                "Default style".into()
++            } else {
++                format!("Writing style · {}", tr(chosen.name()))
++            },
++            detail: if custom.is_some() && inherited {
++                Some("Uses the default style".into())
++            } else {
++                Some(tr(chosen.hint()).into())
++            },
++            runner: Runner::Style,
++        });
++    }
++    if tech_terms(&ui.settings, style) {
++        steps.push(Step {
++            title: tr("Tech terms").into(),
++            detail: None,
++            runner: Runner::BuiltIn,
+         });
+     }
+     for id in &mode.transformations {
+@@ -191,10 +248,49 @@
+     }
+ }
+ 
+-/// The Try field's sentence after every dictation's corrections and
+-/// built-in steps. Scripts and rewriting run only when dictating.
++/// History actions are one-time transformations on the original transcript.
+ pub(super) fn preview(mode: &DictationMode, input: &str) -> String {
+-    let mut output = ReplacementSet::new(&mode.replacements).replace(input);
++    builtins(mode, ReplacementSet::new(&mode.replacements).replace(input))
++}
++
++fn effective_style(settings: &AppSettings, mode: &DictationMode) -> Option<DictationStyle> {
++    settings.labs.dictation_style.then(|| {
++        mode.flow_style
++            .unwrap_or(settings.labs.dictation_style_choice)
++    })
++}
++
++fn tech_terms(settings: &AppSettings, style: Option<DictationStyle>) -> bool {
++    settings.labs.tech_words
++        && style != Some(DictationStyle::Verbatim)
++        && crate::dictation::tech_words::applies_to(&settings.transcription.language)
++}
++
++/// Preview a typed transcript after speech preparation. Use the same local
++/// operations as Profiles::corrected and with_style, without starting a model,
++/// requesting browser context or invoking a transformation host.
++fn local_preview(settings: &AppSettings, custom: Option<&DictationMode>, input: &str) -> String {
++    let default = &settings.dictation_processing.default_mode;
++    let mode = custom.unwrap_or(default);
++    let language = &settings.transcription.language;
++    let style = effective_style(settings, mode);
++    let mut output = ReplacementSet::new(&default.replacements).replace(input);
++    if custom.is_some() {
++        output = ReplacementSet::new(&mode.replacements).replace(&output);
++    }
++    output = crate::dictation::style::format_dictation(&output, style, true, language);
++    if tech_terms(settings, style) {
++        let terms: Vec<_> =
++            crate::dictation::vocabulary::merged(&mode.vocabulary, &settings.vocabulary)
++                .into_iter()
++                .map(|entry| entry.term)
++                .collect();
++        output = crate::dictation::tech_words::apply_if(&output, language, true, &terms);
++    }
++    builtins(mode, output)
++}
++
++fn builtins(mode: &DictationMode, mut output: String) -> String {
+     for id in &mode.transformations {
+         if let Some(next) = crate::personal_commands::apply_builtin_transformation(id, &output) {
+             output = next;
+@@ -206,93 +302,167 @@
+ // ---------------------------------------------------------------------------
+ // View
+ 
+-pub(super) fn pane(ui: &Ui, p: Paint, reduced: bool, layer: &mut Vec<El>) -> El {
+-    ui.output.reduced.set(reduced);
+-    let processing = &ui.settings.dictation_processing;
++pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
++    let sample = Sample::of(ui);
+     let mut content = page(p, "output-content")
+         .children(trust_card(ui, p))
+-        .child(agent_card(ui, p, reduced));
+-    // Labs › Dictation style writes every dictation after the corrections
+-    // and any rewrite, before the transformations below.
+-    if ui.settings.labs.dictation_style {
+-        content = content.child(dictation_style(ui, p, layer));
+-    }
+-    content = content.child(cleanup::clean_up_what_i_say(ui, p));
++        .child(preview_card(ui, p, layer, &sample))
++        .child(formatting(ui, p, layer))
++        .child(cleanup::clean_up_what_i_say(ui, p));
+     if super::general::chinese::shown(ui) {
+         content = content.child(chinese_spacing(ui, p));
+     }
+-    content = content.child(every_dictation(ui, p, &processing.default_mode));
+     #[cfg(target_os = "linux")]
+     if ui.settings.labs.typed_text {
+         content = content.child(typed_text(ui, p));
+     }
+-    if !processing.modes.is_empty() {
+-        content = content.child(some_apps(ui, p, &processing.modes));
+-    }
+     if ui.records_shortcuts() {
+         content = content.child(without_processing(ui, p));
+     }
++    content = content.child(advanced(ui, p, &sample));
+     super::settings_body(p, "output-scroll", content)
+ }
+ 
+-/// The pane's one action: the agent writes the steps, so this card is how
+-/// to change them.
+-fn agent_card(ui: &Ui, p: Paint, reduced: bool) -> El {
+-    let copy = if ui.output.prompt_copied {
+-        examples::copied(p)
++fn preview_card(ui: &Ui, p: Paint, layer: &mut Vec<El>, sample: &Sample) -> El {
++    let mut rows = Vec::new();
++    let modes = &ui.settings.dictation_processing.modes;
++    if !modes.is_empty() {
++        let places = |mode: &DictationMode| {
++            mode.applications
++                .iter()
++                .cloned()
++                .chain(
++                    mode.browser_hosts
++                        .iter()
++                        .filter_map(|host| crate::dictation::modes::canonical_host(host)),
++                )
++                .collect::<Vec<_>>()
++                .join(", ")
++        };
++        let choices = std::iter::once((Selection::Default, None))
++            .chain(
++                modes
++                    .iter()
++                    .enumerate()
++                    .map(|(i, mode)| (Selection::Custom(i), Some(mode))),
++            )
++            .map(|(selection, mode)| Choice {
++                label: mode.map_or("Default", mode_name).to_string(),
++                detail: mode.map(places).filter(|s| !s.is_empty()),
++                selected: ui.modes.selected == selection,
++                choose: Box::new(move |ui| {
++                    ui.open = None;
++                    modes::select_mode(ui, selection);
++                }),
++            })
++            .collect();
++        let select = select_sized(
++            p,
++            "preview-mode",
++            "Preview rules",
++            &sample.mode,
++            None,
++            ui.open == Some(Menu::Pick("preview-mode")),
++            choices,
++            Vec::new(),
++            |ui| toggle_menu(ui, Menu::Pick("preview-mode")),
++            layer,
++            240.0,
++        );
++        let detail = selected(ui).map(places).filter(|s| !s.is_empty());
++        rows.push(setting_row(
++            p,
++            "preview-mode-row",
++            "Rules",
++            detail.as_deref(),
++            select,
++        ));
++    }
++    rows.push(try_row(ui, p, sample));
++    section(p, "preview-output", "Preview output", rows)
++}
++
++fn advanced(ui: &Ui, p: Paint, sample: &Sample) -> El {
++    let c = &p.k.c;
++    let expanded = ui.output.advanced;
++    let chevron = if expanded {
++        p.k.glyph.chevron_down
+     } else {
+-        examples::copy(p, ui.output.examples, &ui.output.order, reduced)
++        &rune_theme_opencode::icons::CHEVRON_RIGHT
+     };
+-    let open = Button::new(tr("Open file"))
+-        .variant(ButtonVariant::Ghost)
+-        .on_press(open_settings_file)
+-        .build_push(p.k)
+-        .key("open-settings-file");
+-    let edit = button(
+-        p,
+-        "edit-with-agent",
+-        if ui.output.prompt_copied && ui.output.fix_copied.is_none() {
+-            tr("Copied")
+-        } else {
+-            tr("Copy agent prompt")
+-        },
+-        ButtonKind::Secondary,
+-        |ui: &mut Ui, tx: &mut Tx| {
+-            tx.copy(agent_prompt(None));
+-            ui.output.prompt_copied = true;
+-            ui.output.fix_copied = None;
+-        },
+-    );
+-    card_surface(p, "agent-card").child(
+-        row()
+-            .key("agent")
+-            .px(METRICS.row_px)
+-            .py(12.0)
+-            .gaps(8.0, 12.0)
+-            .center_y()
+-            .flex_wrap()
+-            .child(
+-                row()
+-                    .key("lead")
+-                    .grow(1.0)
+-                    .min_w(AGENT_TEXT_MIN)
+-                    .center_y()
+-                    .child(copy),
+-            )
+-            .child(
+-                row()
+-                    .key("actions")
+-                    .gap(4.0)
+-                    .center_y()
+-                    // Below the window's usual minimum width the two labels
+-                    // no longer fit side by side; stack them instead of
+-                    // running past the card.
+-                    .shrink()
+-                    .flex_wrap()
+-                    .child(open)
+-                    .child(edit),
+-            ),
+-    )
++    let toggle = row()
++        .key("advanced-output")
++        .role("button")
++        .label("Advanced")
++        .expanded(expanded)
++        .focusable(true)
++        .focus_ring(2.0, -2.0, c.border_focus)
++        .min_h(METRICS.row_h)
++        .px(METRICS.row_px)
++        .center_y()
++        .radius(p.k.radius.lg)
++        .hover(c.hover)
++        .press(c.pressed)
++        .on_press(|ui: &mut Ui| ui.output.advanced = !ui.output.advanced)
++        .child(
++            text("Advanced")
++                .font(p.row_title())
++                .color(p.text())
++                .grow(1.0)
++                .a11y_hidden(),
++        )
++        .child(rune::icon(chevron, 16.0).color(c.icon_muted).a11y_hidden());
++    let mut rows = vec![toggle];
++    if expanded {
++        let desired = TextInput::new(&ui.output.desired)
++            .label("Preferred output")
++            .placeholder("How should the example read? (optional)")
++            .width(None)
++            .on_edit(|ui: &mut Ui| &mut ui.output.desired)
++            .build(p.k)
++            .key("preferred-output");
++        let open = Button::new(tr("Open file"))
++            .variant(ButtonVariant::Ghost)
++            .on_press(open_settings_file)
++            .build_push(p.k)
++            .key("open-settings-file");
++        let copy = button(
++            p,
++            "edit-with-agent",
++            if ui.output.copied(false, sample) {
++                tr("Copied")
++            } else {
++                "Copy setup instructions"
++            },
++            ButtonKind::Secondary,
++            |ui, tx| copy_request(ui, tx, false),
++        );
++        rows.push(
++            col()
++                .key("setup")
++                .px(METRICS.row_px)
++                .py(12.0)
++                .gap(10.0)
++                .child(
++                    text("Copy this example for a coding agent. You choose where to paste it.")
++                        .key("setup-hint")
++                        .font(DESCRIPTION)
++                        .color(p.muted())
++                        .wrap(),
++                )
++                .child(desired)
++                .child(
++                    row()
++                        .key("actions")
++                        .gap(6.0)
++                        .center_y()
++                        .flex_wrap()
++                        .child(open)
++                        .child(copy),
++                ),
++        );
++    }
++    card(p, "agent-card", rows)
+ }
+ 
+ /// The trust prompt: the config can reach the network or run programs, and
+@@ -368,29 +538,28 @@
+     )
+ }
+ 
+-/// The ordered steps and the preview of those that can run on a sample.
+-fn every_dictation(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
+-    let steps = steps(ui, mode);
+-    let mut rows: Vec<CardRow> = if steps.is_empty() {
++fn formatting(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
++    let steps = steps(ui);
++    let rows: Vec<CardRow> = if steps.is_empty() {
+         vec![
+-            note(
+-                "no-steps",
+-                tr("No steps yet. Flow Voice pastes your words as it heard them"),
+-                p.muted(),
+-            )
+-            .min_h(METRICS.row_h)
+-            .center_y()
+-            .into(),
++            note("no-steps", "No formatting rules selected.", p.muted())
++                .min_h(METRICS.row_h)
++                .center_y()
++                .into(),
+         ]
+     } else {
+         steps
+             .iter()
+             .enumerate()
+-            .map(|(index, step)| step_row(p, &format!("step{index}"), index, step).into())
++            .map(|(index, step)| step_row(ui, p, index, step, layer).into())
+             .collect()
+     };
+-    rows.push(try_row(ui, p, mode).into());
+-    section(p, "every-dictation", tr("Every dictation"), rows)
++    let customize = Button::new("Customize formatting")
++        .variant(ButtonVariant::Ghost)
++        .on_press(|ui: &mut Ui, tx: &mut Tx| ui.select_pane(super::Pane::Modes, tx))
++        .build_push(p.k)
++        .key("customize-formatting");
++    section_with(p, "formatting", "Writing rules", customize, rows)
+ }
+ 
+ /// Space between Chinese characters and English words or numbers, shown in
+@@ -413,10 +582,8 @@
+     )
+ }
+ 
+-/// Labs › Dictation style: which of the iPhone app's four styles every
+-/// dictation is written as. The row is here only while the lab is on.
+-pub(super) fn dictation_style(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
+-    use crate::app_settings::DictationStyle;
++/// A quick choice for the default style. Per-app edits live in Writing styles.
++fn dictation_style(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
+     let current = ui.settings.labs.dictation_style_choice;
+     let choices = DictationStyle::ALL
+         .into_iter()
+@@ -430,7 +597,7 @@
+             }),
+         })
+         .collect();
+-    let control = select_sized(
++    select_sized(
+         p,
+         "dictation-style-choice",
+         tr("Style"),
+@@ -442,22 +609,6 @@
+         |ui| toggle_menu(ui, Menu::Pick("dictation-style")),
+         layer,
+         200.0,
+-    );
+-    section_with(
+-        p,
+-        "dictation-style",
+-        tr("Dictation style"),
+-        text(tr("After the rewrite"))
+-            .key("hint")
+-            .font(p.meta())
+-            .color(p.muted()),
+-        vec![setting_row(
+-            p,
+-            "dictation-style-row",
+-            tr("Style"),
+-            Some(tr(current.hint())),
+-            control,
+-        )],
+     )
+ }
+ 
+@@ -480,13 +631,26 @@
+     )
+ }
+ 
+-fn step_row(p: Paint, key: &str, index: usize, step: &Step) -> El {
++fn step_row(ui: &Ui, p: Paint, index: usize, step: &Step, layer: &mut Vec<El>) -> El {
+     let tag = match step.runner {
+         Runner::BuiltIn => None,
++        Runner::Style => (selected(ui).is_none()
++            && ui
++                .settings
++                .dictation_processing
++                .default_mode
++                .flow_style
++                .is_none())
++        .then(|| dictation_style(ui, p, layer)),
+         Runner::Script => Some(tone_tag(p, "runner", tr("Custom"), Tone::Neutral)),
+         Runner::Rewrite => Some(tone_tag(p, "runner", "AI", Tone::Accent)),
+     };
+-    super::controls::step_row(p, key, index + 1, &step.title, step.detail.as_deref(), tag)
++    let key = if step.runner == Runner::Style {
++        "dictation-style-row".to_string()
++    } else {
++        format!("step{index}")
++    };
++    super::controls::step_row(p, &key, index + 1, &step.title, step.detail.as_deref(), tag)
+ }
+ 
+ /// Labs › Transform typed text: a shortcut that runs the focused app's
+@@ -512,20 +676,20 @@
+ 
+ /// A preview, not a live dictation. Keep the two halves together until
+ /// either would get less than a line of body copy, then stack them.
+-fn try_row(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
++fn try_row(ui: &Ui, p: Paint, sample: &Sample) -> El {
+     let c = &p.k.c;
+     let input = TextInput::new(&ui.output.trial)
+         .label(tr("Try"))
+-        .placeholder(tr("Type what you might say"))
++        .placeholder(EXAMPLE)
+         .width(None)
+         .on_edit(|ui: &mut Ui| &mut ui.output.trial)
+         .build(p.k)
+         .key("try-input");
+-    let trial = ui.output.trial.text.trim();
+-    let (result, ink) = if trial.is_empty() {
+-        (tr("Preview").to_string(), p.muted())
++    let example = ui.output.trial.text.trim().is_empty();
++    let (result, ink) = if sample.result.is_empty() {
++        (tr("(nothing)"), p.muted())
+     } else {
+-        (preview(mode, trial), p.text())
++        (sample.result.as_str(), p.text())
+     };
+     // As tall as the input, so the row keeps its height when text appears.
+     let result = row()
+@@ -559,7 +723,7 @@
+         .child(
+             half("in")
+                 .child(
+-                    text(tr("Try"))
++                    text(if example { "Example" } else { tr("Try") })
+                         .key("label")
+                         .font(p.row_title())
+                         .color(p.muted()),
+@@ -576,37 +740,58 @@
+                 )
+                 .child(result.grow(1.0).shrink().min_w(0.0)),
+         );
+-    let mut preview = col()
++    let mode = selected(ui).unwrap_or(&ui.settings.dictation_processing.default_mode);
++    let labs = &ui.settings.labs;
++    let mut skipped = Vec::new();
++    if ui.settings.clean_up_what_i_say
++        || labs.spoken_symbols
++        || labs.spoken_formatting
++        || labs.filler_words
++        || labs.italian_cleanup
++    {
++        skipped.push("speech processing");
++    }
++    if !mode.vocabulary.is_empty() || !ui.settings.vocabulary.is_empty() {
++        skipped.push("vocabulary recognition");
++    }
++    if mode.post_processing.enabled
++        || labs.voice_prompt
++        || labs.clean_up_with_apple_intelligence
++        || (labs.neutral_voice && mode.neutral_voice)
++        || (labs.prompt_rewrite && mode.prompt_rewrite)
++    {
++        skipped.push("AI rewrites");
++    }
++    if mode.transformations.iter().any(|id| builtin(id).is_none()) {
++        skipped.push("custom scripts");
++    }
++    let preview = col()
+         .key("preview")
+         .px(METRICS.row_px)
+         .py(12.0)
+         .gap(8.0)
+-        .child(pair);
+-    if mode.post_processing.enabled
+-        || mode.transformations.iter().any(|id| builtin(id).is_none())
+-        || !mode.vocabulary.is_empty()
+-        || ui.settings.clean_up_what_i_say
+-    {
+-        preview = preview.child(
+-            text(tr(
+-                "The preview only applies word replacements and built-in steps",
+-            ))
+-            .key("scope")
+-            .font(DESCRIPTION)
+-            .color(p.muted())
+-            .wrap(),
+-        );
+-    }
+-    col()
+-        .key("try-row")
+-        .child(preview)
+-        .children(ui.settings.labs.output_fixes.then(|| fix_row(ui, p, trial)))
+-}
+-
+-/// Labs › Fix results in Output: Vocabulary opens the shared vocabulary
+-/// sheet, and Fix this (once there is a sentence) copies the agent
+-/// prompt ending with the sentence and what Hex pastes for it.
+-fn fix_row(ui: &Ui, p: Paint, trial: &str) -> El {
++        .child(pair)
++        .children(skipped.split_last().map(|(last, rest)| {
++            let list = if rest.is_empty() {
++                (*last).to_owned()
++            } else {
++                format!("{} and {last}", rest.join(", "))
++            };
++            text(format!("Preview skips {list}."))
++                .key("scope")
++                .font(DESCRIPTION)
++                .color(p.muted())
++                .wrap()
++        }));
++    col().key("try-row").child(preview).children(
++        ui.settings
++            .labs
++            .output_fixes
++            .then(|| fix_row(ui, p, sample)),
++    )
++}
++
++fn fix_row(ui: &Ui, p: Paint, sample: &Sample) -> El {
+     let vocabulary = Button::new(tr("Vocabulary"))
+         .variant(ButtonVariant::Ghost)
+         .on_press(|ui: &mut Ui| {
+@@ -616,16 +798,21 @@
+         })
+         .build_push(p.k)
+         .key("output-vocabulary");
+-    let fix = (!trial.is_empty()).then(|| {
+-        let copied = ui.output.prompt_copied && ui.output.fix_copied.as_deref() == Some(trial);
+-        Button::new(if copied { tr("Copied") } else { tr("Fix this") })
+-            .variant(ButtonVariant::Ghost)
+-            .on_press(|ui: &mut Ui, tx: &mut Tx| fix_this(ui, tx))
+-            .build_push(p.k)
+-            .key("fix-this")
++    let fix = (!ui.output.trial.text.trim().is_empty()).then(|| {
++        let copied = ui.output.copied(true, sample);
++        Button::new(if copied {
++            tr("Copied")
++        } else {
++            "Copy fix request"
++        })
++        .variant(ButtonVariant::Ghost)
++        .on_press(|ui: &mut Ui, tx: &mut Tx| copy_request(ui, tx, true))
++        .build_push(p.k)
++        .key("fix-this")
+     });
+     row()
+         .key("try-fixes")
++        .flex_wrap()
+         .px(METRICS.row_px)
+         .pb(10.0)
+         .gap(4.0)
+@@ -633,116 +820,6 @@
+         .child(el().key("spacer").grow(1.0))
+         .child(vocabulary)
+         .children(fix)
+-}
+-
+-/// Rules whose steps run instead of Every dictation's in the apps and
+-/// websites they name, each opening to show its steps.
+-fn some_apps(ui: &Ui, p: Paint, modes: &[DictationMode]) -> El {
+-    let mut rows: Vec<CardRow> = Vec::new();
+-    for (index, mode) in modes.iter().enumerate() {
+-        let steps = steps(ui, mode);
+-        rows.push(app_row(ui, p, index, mode, &steps).into());
+-        let open = ui.output.expanded == Some(index);
+-        rows.push(folding(
+-            RULE_STEPS.get(index).copied().unwrap_or("rule-steps"),
+-            steps
+-                .iter()
+-                .filter(|_| open)
+-                .enumerate()
+-                .map(|(step, item)| {
+-                    nested(step_row(p, &format!("rule{index}-step{step}"), step, item))
+-                }),
+-        ));
+-    }
+-    section(p, "some-apps", tr("In some apps"), rows)
+-}
+-
+-fn app_row(ui: &Ui, p: Paint, index: usize, mode: &DictationMode, steps: &[Step]) -> El {
+-    let c = &p.k.c;
+-    let places: Vec<&str> = mode
+-        .applications
+-        .iter()
+-        .chain(&mode.browser_hosts)
+-        .map(String::as_str)
+-        .collect();
+-    let title = if places.is_empty() {
+-        mode.name.clone()
+-    } else {
+-        places.join(", ")
+-    };
+-    let summary = if steps.is_empty() {
+-        tr("Pastes your words as Flow Voice heard them").to_string()
+-    } else {
+-        steps
+-            .iter()
+-            .map(|step| step.title.as_str())
+-            .collect::<Vec<_>>()
+-            .join(" · ")
+-    };
+-    let icon = mode
+-        .applications
+-        .first()
+-        .and_then(|name| ui.modes.named_icon(name))
+-        .map_or_else(
+-            || monogram(p, places.first().copied().unwrap_or(&mode.name), APP_ICON),
+-            |icon| application_icon("icon", &icon, APP_ICON),
+-        );
+-    let open = ui.output.expanded == Some(index);
+-    let chevron = if open {
+-        p.k.glyph.chevron_down
+-    } else {
+-        &rune_theme_opencode::icons::CHEVRON_RIGHT
+-    };
+-    row()
+-        .key(format!("rule{index}"))
+-        .role("button")
+-        .label(title.clone())
+-        .focusable(true)
+-        .focus_ring(2.0, -2.0, c.border_focus)
+-        .min_h(METRICS.row_h_described)
+-        .px(METRICS.row_px)
+-        .py(8.0)
+-        .center_y()
+-        .radius(p.k.radius.lg)
+-        .hover(c.hover)
+-        .press(c.pressed)
+-        .on_press(move |ui: &mut Ui| {
+-            ui.output.expanded = if ui.output.expanded == Some(index) {
+-                None
+-            } else {
+-                Some(index)
+-            };
+-        })
+-        .child(lead_mark(icon))
+-        .child(
+-            col()
+-                .key("copy")
+-                .grow(1.0)
+-                .shrink()
+-                .gap(2.0)
+-                .child(
+-                    text(title)
+-                        .key("title")
+-                        .font(p.k.ty.ui)
+-                        .color(p.text())
+-                        .truncate(),
+-                )
+-                .child(
+-                    text(summary)
+-                        .key("summary")
+-                        .font(DESCRIPTION)
+-                        .color(p.muted())
+-                        .truncate(),
+-                ),
+-        )
+-        .child(
+-            rune::icon(chevron, 16.0)
+-                .key("chevron")
+-                .color(c.icon_muted)
+-                .ml(TRAIL_GAP)
+-                // The glyph, not its box, ends where the rows' controls do.
+-                .mr(-CHEVRON_HANG),
+-        )
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -771,80 +848,13 @@
+     ui.modes.approved = Some(hash.into());
+ }
+ 
+-/// Fix this: copies the agent prompt naming the Try sentence and what Hex
+-/// pastes for it (Labs › Fix results in Output).
+-fn fix_this(ui: &mut Ui, tx: &mut Tx) {
+-    if !ui.settings.labs.output_fixes {
++fn copy_request(ui: &mut Ui, tx: &mut Tx, fix: bool) {
++    if fix && (!ui.settings.labs.output_fixes || ui.output.trial.text.trim().is_empty()) {
+         return;
+     }
+-    let trial = ui.output.trial.text.trim().to_string();
+-    if trial.is_empty() {
+-        return;
+-    }
+-    let result = preview(&ui.settings.dictation_processing.default_mode, &trial);
+-    tx.copy(agent_prompt(Some((&trial, &result))));
+-    ui.output.prompt_copied = true;
+-    ui.output.fix_copied = Some(trial);
+-}
+-
+-/// What Edit with agent copies: where the steps live, their shape, the
+-/// built-in ones, and how to change them while Hex runs, so any coding
+-/// agent can do it. With `fix`, a sentence and what Hex pastes for it,
+-/// it ends asking for the right result.
+-fn agent_prompt(fix: Option<(&str, &str)>) -> String {
+-    let want = match fix {
+-        Some((said, pasted)) => {
+-            format!("When I say \"{said}\", Flow Voice pastes \"{pasted}\". It should paste: ")
+-        }
+-        None => String::new(),
+-    };
+-    let path = crate::app_settings::path().map_or_else(
+-        |_| "Flow Voice's settings.json".into(),
+-        |path| path.display().to_string(),
+-    );
+-    let builtins = crate::personal_commands::builtin_transformation_ids()
+-        .map(|id| format!("\"{id}\""))
+-        .collect::<Vec<_>>()
+-        .join(", ");
+-    let engine = super::meeting_capsules::hex_command();
+-    format!(
+-        "I use Flow Voice for dictation. Change what it does to my words before it pastes them.\n\
+-         \n\
+-         The steps live in {path} under `dictation_processing`:\n\
+-         - `default_mode` runs on every dictation, in this order: `replacements` (a \
+-         list of {{\"matched_phrase\", \"output\"}}), then `post_processing` (an \
+-         optional AI rewrite), then `transformations` (ids, in order).\n\
+-         - `modes` are rules for some apps: each names `applications` (app names) or \
+-         `browser_hosts` (sites). There, `default_mode`'s replacements run first, then \
+-         the mode's own `replacements`, `post_processing`, and `transformations` \
+-         instead of `default_mode`'s.\n\
+-         \n\
+-         `post_processing` rewrites the text with a model through OpenCode: \
+-         {{\"enabled\": true, \"prompt\": \"<how to rewrite>\", \"model\": \
+-         \"<provider/model>\", \"deadline_seconds\": 30}}. Leave `model` out and Flow Voice \
+-         picks a fast one you have connected; set it only if I ask for a particular \
+-         model (`opencode2 models` lists them). \
+-         If the rewrite fails or runs past the deadline, Flow Voice pastes the text without it.\n\
+-         \n\
+-         Built-in transformations: {builtins}. Others are functions in ~/.config/aihqapp-flow/hex.config.ts \
+-         (run `{engine} commands init` for its typings; the API, including fetch and \
+-         node:child_process, is documented at {TRANSFORMS_DOCS}).\n\
+-         \n\
+-         Names Flow Voice should know (people, products, projects) go in a vocabulary, not in \
+-         replacements. Flow Voice hears them better and the AI rewrite spells them right. The \
+-         shared list covers every app: `{engine} vocabulary add <term> --sounds-like a,b` \
+-         (and `list`, `remove`). A mode can add its own in `vocabulary`, a list of \
+-         terms (\"Rune\") or {{\"term\", \"sounds_like\": [...]}} for words it's often \
+-         heard as. Use replacements for fixed swaps and deletions, such as a word to an \
+-         emoji or dropping \"um\".\n\
+-         \n\
+-         Read the current value with `{engine} settings get dictation_processing`, then \
+-         change it with `{engine} settings set dictation_processing.default_mode '<json>'` \
+-         (or `dictation_processing.modes`), which Flow Voice applies at once. Don't edit the \
+-         file while Flow Voice runs.\n\
+-         \n\
+-         What I want: {want}"
+-    )
++    let sample = Sample::of(ui);
++    tx.copy(sample.instructions(&super::meeting_capsules::hex_command(), fix));
++    ui.output.copied = Some((fix, sample));
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -881,6 +891,8 @@
+     modes[0].transformations = vec!["smart-punctuation".into()];
+     modes[1].applications = vec!["WezTerm".into(), "Zed".into()];
+     modes[1].replacements = vec![pair("dash dash", "--")];
++    ui.modes.select(Selection::Default);
++    ui.modes.adopt(&ui.settings, false);
+     ui.output.trial = TextEdit::new("Um, open code shipped the hex app today.".to_string());
+ }
+ 
+@@ -927,13 +939,76 @@
+     }
+ 
+     #[test]
+-    fn fix_this_ends_edit_with_agents_prompt_with_the_sentence_and_its_result() {
+-        let plain = agent_prompt(None);
+-        assert!(plain.ends_with("What I want: "));
+-        let fix = agent_prompt(Some(("open code shipped", "opencode shipped")));
+-        assert!(fix.starts_with(plain.as_str()));
+-        assert!(fix.ends_with(
+-            "What I want: When I say \"open code shipped\", Flow Voice pastes \"opencode shipped\". It should paste: "
+-        ));
+-    }
+-}
++    fn preview_uses_default_corrections_then_mode_corrections_style_and_builtins() {
++        use crate::dictation::text_replacements::TextReplacement;
++        let mut settings = AppSettings::default();
++        settings.transcription.language = "en".into();
++        settings.labs.dictation_style = true;
++        settings.labs.dictation_style_choice = DictationStyle::Polished;
++        let pair = |from: &str, to: &str| TextReplacement {
++            matched_phrase: from.into(),
++            output: to.into(),
++        };
++        settings.dictation_processing.default_mode.replacements = vec![pair("alpha", "beta")];
++        settings.dictation_processing.default_mode.transformations = vec!["lowercase".into()];
++        let mut mode = DictationMode {
++            name: "Work".into(),
++            browser_hosts: vec!["example.com".into()],
++            replacements: vec![pair("beta", "gamma")],
++            transformations: vec!["untrusted-script".into(), "no-trailing-punctuation".into()],
++            ..Default::default()
++        };
++        mode.post_processing.enabled = true;
++        assert_eq!(local_preview(&settings, Some(&mode), "alpha"), "Gamma");
++        assert_eq!(local_preview(&settings, None, "alpha"), "beta.");
++        mode.flow_style = Some(DictationStyle::Verbatim);
++        assert_eq!(local_preview(&settings, Some(&mode), "alpha"), "gamma");
++        mode.flow_style = Some(DictationStyle::Polished);
++        settings.labs.dictation_style = false;
++        assert_eq!(local_preview(&settings, Some(&mode), "alpha"), "gamma");
++    }
++
++    #[test]
++    fn preview_discloses_skipped_vocabulary_recognition() {
++        let mut rt = super::super::accessibility_tests::runtime("output");
++        rt.poll = None;
++        rt.state.settings.vocabulary = vec![crate::dictation::vocabulary::VocabularyEntry {
++            term: "Skylark".into(),
++            sounds_like: vec!["sky lark".into()],
++        }];
++        rt.invalidate();
++        rt.settle_all();
++        rt.frame(0.0);
++        assert!(rt.find("scope").is_some());
++        let sample = Sample::of(&rt.state);
++        assert!(sample.instructions("FlowVoice", false).contains("vocabulary recognition"));
++    }
++
++    #[test]
++    fn setup_uses_the_displayed_example_and_has_a_complete_request_when_blank() {
++        let mut ui = Ui::with(
++            AppSettings::default(),
++            super::super::Service::Fixture(Vec::new()),
++        );
++        let sample = Sample::of(&ui);
++        assert_eq!(sample.input, EXAMPLE);
++        let setup = sample.instructions("FlowVoice", false);
++        assert!(setup.contains(EXAMPLE));
++        assert!(setup.contains("Ask me how"));
++        assert!(!setup.contains("opencode2"));
++        assert!(!setup.contains("What I want:"));
++        fixture(&mut ui);
++        ui.output.desired = TextEdit::new("I sent the draft.");
++        let sample = Sample::of(&ui);
++        let setup = sample.instructions("FlowVoice", false);
++        assert!(setup.contains("Um, open code shipped the hex app today."));
++        assert!(setup.contains("opencode shipped the flow voice today"));
++        assert!(setup.contains("I sent the draft."));
++        assert!(
++            !sample
++                .instructions("FlowVoice", true)
++                .contains("I sent the draft.")
++        );
++        assert!(!setup.contains("Flow Voice pastes"));
++    }
++}
+--- a/src/rune_ui/scenes.rs
++++ b/src/rune_ui/scenes.rs
+@@ -278,8 +278,7 @@
+     ("output-open", |ui| {
+         *ui = portal_fixture();
+         output::fixture(ui);
+-        ui.output.expanded = Some(0);
+-        ui.output.prompt_copied = true;
++        ui.output.advanced = true;
+         ui.pane = Pane::Output;
+     }),
+     ("output-trust", |ui| {
+@@ -290,7 +289,7 @@
+         *ui = portal_fixture();
+         ui.pane = Pane::Output;
+     }),
+-    // Labs › Dictation style on: its row sits above Every dictation.
++    // Labs › Dictation style on: the selected style appears in the step list.
+     ("output-style", |ui| {
+         *ui = portal_fixture();
+         output::fixture(ui);
+--- a/src/rune_ui/tests.rs
++++ b/src/rune_ui/tests.rs
+@@ -1983,27 +1983,28 @@
+     }
+ }
+ 
+-/// The agent card's request field fits beside its actions in the smallest
+-/// window: a long translation wraps inside the card instead of running
+-/// under Open file and Copy agent prompt.
+-#[test]
+-fn output_agent_card_keeps_a_long_request_beside_its_actions() {
+-    let mut rt = runtime("output", true, MIN_WINDOW_SIZE);
+-    // The examples cycle in a shuffled order; pin the default order so the
+-    // first example shows.
+-    rt.state.output.order = Default::default();
+-    crate::desktop::i18n::apply(Some("hu"));
+-    rt.invalidate();
+-    settle(&mut rt);
+-    let (actions, _) = rt.presented("actions").expect("the agent card's actions");
+-    for key in ["example-title", "example-request"] {
+-        let (rect, _) = rt.presented(key).unwrap_or_else(|| panic!("{key} draws"));
+-        assert!(
+-            rect[0] + rect[2] <= actions[0],
+-            "{key} ends before the actions: {rect:?} before {actions:?}"
+-        );
+-    }
+-    crate::desktop::i18n::apply(None);
++#[test]
++fn output_agent_card_is_optional_and_uses_the_selected_writing_rules() {
++    let mut rt = runtime("output", true, TALL_SIZE);
++    assert!(rt.find("edit-with-agent").is_none());
++    assert!(rt.find("open-settings-file").is_none());
++    assert!(texts(&rt).iter().any(|s| s == "opencode shipped the flow voice today"));
++    tap(&mut rt, "preview-mode-field-trigger");
++    tap(&mut rt, "preview-mode-item1");
++    settle(&mut rt);
++    assert_eq!(rt.state.modes.selected, modes::Selection::Custom(0));
++    assert!(texts(&rt).iter().any(|s| s == "OpenCode shipped the Flow Voice today."));
++    tap(&mut rt, "advanced-output");
++    settle(&mut rt);
++    tap(&mut rt, "edit-with-agent");
++    settle(&mut rt);
++    assert!(texts(&rt).iter().any(|s| s == "Copied"));
++    rt.update(|ui, _| ui.output.trial = rune::TextEdit::new("a new sentence"));
++    settle(&mut rt);
++    assert!(!texts(&rt).iter().any(|s| s == "Copied"));
++    tap(&mut rt, "customize-formatting");
++    assert_eq!(rt.state.pane, Pane::Modes);
++    assert_eq!(rt.state.modes.selected, modes::Selection::Custom(0));
+ }
+ 
+ /// The full Stats button and dialog stay exactly as they were with the strip
+@@ -4783,13 +4784,9 @@
+     assert!(rt.find("allow-transformations").is_none());
+ }
+ 
+-/// The agent card keeps its text clear of its buttons when a longer
+-/// interface language makes the title and example wrap (#2711). 536 pt is
+-/// the narrowest window the report shows, below the window's usual minimum.
++/// Exercise the narrowest reported window and longer translated labels.
+ #[test]
+ fn hungarian_output_keeps_the_agent_cards_text_clear_of_its_buttons() {
+-    // The language is per test thread; put English back for whichever test
+-    // this thread runs next, even if an assertion below fails.
+     struct RestoreEnglish;
+     impl Drop for RestoreEnglish {
+         fn drop(&mut self) {
+@@ -4797,82 +4794,21 @@
+         }
+     }
+     let _english = RestoreEnglish;
+-    let case = |scene: &str, width: f32| {
+-        let mut rt = runtime(scene, true, (width, 500.0));
++    for width in [980.0, 536.0] {
++        let mut rt = runtime("output-open", true, (width, 2000.0));
+         crate::desktop::i18n::apply(Some("hu"));
+         rt.invalidate();
+         settle(&mut rt);
+-        rt
+-    };
+-
+-    let overlaps = |a: [f32; 4], b: [f32; 4]| {
+-        a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+-    };
+-
+-    // At the usual window width the actions share the text's row, so their
+-    // left edge is the line the copy must not cross.
+-    let wide = case("output", 980.0);
+-    let title = element(&wide, "example-title").rect;
+-    let request = element(&wide, "example-request").rect;
+-    let open = element(&wide, "open-settings-file").rect;
+-    let edit = element(&wide, "edit-with-agent").rect;
+-    let card = element(&wide, "agent-card").rect;
+-    assert!(
+-        title[0] + title[2] <= open[0],
+-        "the title runs under Open file: {title:?} vs {open:?}"
+-    );
+-    assert!(
+-        request[0] + request[2] <= open[0],
+-        "the example runs under Open file: {request:?} vs {open:?}"
+-    );
+-    assert!(
+-        edit[0] + edit[2] <= card[0] + card[2],
+-        "Copy agent prompt leaves the card: {edit:?} vs {card:?}"
+-    );
+-
+-    let output = case("output", 536.0);
+-    let title = element(&output, "example-title").rect;
+-    let request = element(&output, "example-request").rect;
+-    let open = element(&output, "open-settings-file").rect;
+-    let edit = element(&output, "edit-with-agent").rect;
+-    let card = element(&output, "agent-card").rect;
+-    for (name, text) in [("title", title), ("example", request)] {
+-        assert!(
+-            !overlaps(text, open),
+-            "the {name} runs under Open file: {text:?} vs {open:?}"
+-        );
+-        assert!(
+-            !overlaps(text, edit),
+-            "the {name} runs under Copy agent prompt: {text:?} vs {edit:?}"
+-        );
+-    }
+-    assert!(
+-        edit[0] + edit[2] <= card[0] + card[2],
+-        "Copy agent prompt leaves the card: {edit:?} vs {card:?}"
+-    );
+-
+-    // After Copy agent prompt, the same title is a plain line instead of the
+-    // animated one, so it must wrap on its own.
+-    let copied = case("output-open", 536.0);
+-    let title = copied
+-        .elements()
+-        .into_iter()
+-        .find(|e| !e.exiting && e.path.contains("agent-card") && e.path.ends_with("/copy/title"))
+-        .map(|e| e.rect)
+-        .expect("the copied title");
+-    let open = element(&copied, "open-settings-file").rect;
+-    let edit = element(&copied, "edit-with-agent").rect;
+-    let card = element(&copied, "agent-card").rect;
+-    for (button, name) in [(open, "Open file"), (edit, "Copy agent prompt")] {
+-        assert!(
+-            !overlaps(title, button),
+-            "the copied title runs under {name}: {title:?} vs {button:?}"
+-        );
+-    }
+-    assert!(
+-        edit[0] + edit[2] <= card[0] + card[2],
+-        "Copy agent prompt leaves the card: {edit:?} vs {card:?}"
+-    );
++        let card = element(&rt, "agent-card").rect;
++        let hint = element(&rt, "setup-hint").rect;
++        let open = element(&rt, "open-settings-file").rect;
++        let edit = element(&rt, "edit-with-agent").rect;
++        for button in [open, edit] {
++            assert!(hint[1] + hint[3] <= button[1]);
++            assert!(button[0] >= card[0] && button[0] + button[2] <= card[0] + card[2]);
++        }
++        assert!(open[0] + open[2] <= edit[0] || open[1] + open[3] <= edit[1]);
++    }
+ }
+ 
+ /// Labs › Transform typed text: Output's Typed text section and its
+@@ -4919,11 +4855,11 @@
+     let mut on = output(true);
+     assert!(on.find("output-vocabulary").is_some());
+     tap(&mut on, "fix-this");
+-    assert!(on.state.output.prompt_copied);
+-    assert_eq!(
+-        on.state.output.fix_copied.as_deref(),
+-        Some("Um, open code shipped the hex app today.")
+-    );
++    settle(&mut on);
++    assert!(texts(&on).iter().any(|s| s == "Copied"));
++    on.update(|ui, _| ui.output.trial = rune::TextEdit::new("a different example"));
++    settle(&mut on);
++    assert!(!texts(&on).iter().any(|s| s == "Copied"));
+     tap(&mut on, "output-vocabulary");
+     assert!(on.state.is_modal(Modal::Vocabulary));
+ }
+--- a/src/rune_ui/tests/settings_window.rs
++++ b/src/rune_ui/tests/settings_window.rs
+@@ -208,15 +208,15 @@
+ #[test]
+ fn a_static_output_example_does_not_request_another_frame() {
+     for reduced in [true, false] {
+-        let mut rt = runtime("output", true, PANE_SIZE);
++        let mut rt = runtime("output-open", true, TALL_SIZE);
+         if reduced {
+             rt.set_system_reduced_motion(true);
+         } else {
+             tap(&mut rt, "edit-with-agent");
+-            assert!(rt.state.output.prompt_copied);
+-        }
+-        settle(&mut rt);
+-        // Let the previously scheduled example change come due.
++            assert!(texts(&rt).iter().any(|s| s == "Copied"));
++        }
++        settle(&mut rt);
++        // A static preview should stay idle.
+         rt.frame(10.0);
+         assert_eq!(rt.wake_deadline(), None);
+     }
+--- a/src/rune_ui/settings_rows_tests.rs
++++ b/src/rune_ui/settings_rows_tests.rs
+@@ -786,7 +786,7 @@
+         (
+             "output",
+             "",
+-            "output-content/agent-card",
++            "output-content/preview-output/header",
+             "clean-up-output/header",
+         ),
+         ("meetings", "", "meetings-search", "detail-title"),

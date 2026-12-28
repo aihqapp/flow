@@ -1,0 +1,164 @@
+--- a/src/rune_ui/modes.rs
++++ b/src/rune_ui/modes.rs
+@@ -32,6 +32,8 @@
+ use crate::personal_commands::{HostState, StatusSnapshot, StatusTransformation};
+ use transformations::transformations;
+ 
++#[path = "flow_writing_styles.rs"]
++pub(super) mod flow_writing_styles;
+ mod neutral_voice;
+ mod prompt_rewrite;
+ mod short_rewrite;
+@@ -85,6 +87,7 @@
+ struct Editor {
+     base: DictationMode,
+     name: TextEdit,
++    website: TextEdit,
+     prompt: TextEdit,
+     deadline: TextEdit,
+     replacements: Vec<(TextEdit, TextEdit)>,
+@@ -122,6 +125,7 @@
+         Self {
+             base: mode.clone(),
+             name: TextEdit::new(mode.name.clone()),
++            website: TextEdit::default(),
+             prompt: TextEdit::new(mode.post_processing.prompt.clone()),
+             deadline: TextEdit::new(mode.post_processing.deadline_seconds.to_string()),
+             replacements: mode
+@@ -468,7 +472,7 @@
+ // ---------------------------------------------------------------------------
+ // Edits
+ 
+-fn select_mode(ui: &mut Ui, selection: Selection) {
++pub(super) fn select_mode(ui: &mut Ui, selection: Selection) {
+     if ui.modes.selected == selection {
+         return;
+     }
+@@ -499,6 +503,7 @@
+     );
+     new.applications.clear();
+     new.browser_hosts.clear();
++    new.flow_style = None;
+     let index = ui.settings.dictation_processing.modes.len();
+     if ui.update(|settings| settings.dictation_processing.modes.push(new)) {
+         ui.modes.select_in(&ui.settings, Selection::Custom(index));
+@@ -779,30 +784,26 @@
+ // View
+ 
+ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
+-    let add = IconButton::new(PLUS)
+-        .variant(IconButtonVariant::Neutral)
+-        .control_size(ControlSize::Regular)
+-        .label(tr("Add mode"))
+-        .on_press(add_mode)
+-        .build(p.k)
+-        .key("add-mode")
+-        .help(tr("Add mode"));
++    let add = button(p, "add-mode", "Add app or website rule", ButtonKind::Secondary, |ui, _| {
++        add_mode(ui);
++    });
+     let mut list = col().key("modes-list");
+     list = list.child(mode_row(
+         p,
+         "mode-global",
+-        tr("Global"),
++        "Default",
+         Vec::new(),
+-        tr("Fallback for everything"),
++        if ui.settings.labs.dictation_style {
++            tr(ui.settings.dictation_processing.default_mode.flow_style
++                .unwrap_or(ui.settings.labs.dictation_style_choice).name())
++        } else {
++            tr("Fallback for everything")
++        },
+         ui.modes.selected == Selection::Default,
+         Selection::Default,
+     ));
+     for (index, mode) in ui.settings.dictation_processing.modes.iter().enumerate() {
+-        let summary = if mode.applications.is_empty() {
+-            tr("No activation rules").to_string()
+-        } else {
+-            mode.applications.join(", ")
+-        };
++        let summary = flow_writing_styles::summary(&ui.settings, mode);
+         // The first few applications' icons trail the name.
+         let icons = mode
+             .applications
+@@ -847,37 +848,10 @@
+         return el();
+     };
+     let mut content = page(p, "mode-detail-content");
+-    if selection == Selection::Default {
+-        content = content.child(super::flow_panes::styles(ui, p, layer));
+-    } else if super::flow_panes::available(crate::labs::Feature::DictationStyle) {
+-        use crate::app_settings::DictationStyle;
+-        if ui.settings.labs.dictation_style {
+-            let mut names = vec![format!("Use global ({})", tr(ui.settings.labs.dictation_style_choice.name()))];
+-            names.extend(DictationStyle::ALL.iter().map(|s| tr(s.name()).to_owned()));
+-            let selected = DictationStyle::ALL.iter()
+-                .position(|s| Some(*s) == current.flow_style).map_or(0, |i| i + 1);
+-            let picker = super::general::quiet_select(
+-                ui, p, Menu::Pick("flow-mode-style"), "flow-mode-style".to_owned(),
+-                "Dictation style", names, selected,
+-                move |ui, index| {
+-                    if ui.modes.selected == selection {
+-                        let style = index.checked_sub(1).and_then(|i| DictationStyle::ALL.get(i)).copied();
+-                        update_mode(ui, |mode| mode.flow_style = style);
+-                    }
+-                }, layer,
+-            );
+-            content = content.child(setting_row(
+-                p, "mode-style-row", "Dictation style",
+-                Some(current.flow_style.map_or("Follow the global writing style.", |s| s.hint())),
+-                picker,
+-            ));
+-        } else {
+-            content = content.child(note(
+-                "style-off", "Turn on Dictation style under Global to choose a style for this mode.", p.muted(),
+-            ));
+-        }
+-    }
+-    content = content.child(basics(ui, p, selection, current, layer));
++    if selection != Selection::Default {
++        content = content.child(basics(ui, p, current, layer));
++    }
++    content = content.child(flow_writing_styles::panel(ui, p, selection));
+     content = content.child(corrections(ui, p));
+     content = content.child(processing(ui, p, selection, current, layer));
+     content = content.child(transformations(ui, p, current, layer));
+@@ -923,26 +897,7 @@
+         .child(super::scroll_body(p.k, "mode-detail-scroll", content))
+ }
+ 
+-fn basics(
+-    ui: &Ui,
+-    p: Paint,
+-    selection: Selection,
+-    current: &DictationMode,
+-    layer: &mut Vec<El>,
+-) -> El {
+-    if selection == Selection::Default {
+-        return card(
+-            p,
+-            "basics-card",
+-            vec![setting_row(
+-                p,
+-                "global",
+-                tr("Global"),
+-                Some(tr("Used unless a more specific mode matches.")),
+-                el().key("none"),
+-            )],
+-        );
+-    }
++fn basics(ui: &Ui, p: Paint, current: &DictationMode, layer: &mut Vec<El>) -> El {
+     let name = TextInput::new(&ui.modes.editor.name)
+         .placeholder(tr("Mode name"))
+         .width(Some(FIELD_WIDTH))
+@@ -1001,6 +956,7 @@
+             layer,
+         );
+     }
++    rows.push(flow_writing_styles::websites(ui, p, current));
+     card(p, "basics-card", rows)
+ }
+ 

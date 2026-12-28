@@ -2,6 +2,73 @@ import Foundation
 
 @main
 struct SyncTest {
+  static func header() throws {
+    precondition(GoogleAccountBadge.signedOut == 0 && GoogleAccountBadge.reconnect == 2)
+    precondition(GoogleAccountBadge.connected(nil) == 1)
+    precondition(GoogleAccountBadge.connected("") == 1)
+    precondition(GoogleAccountBadge.connected(".private@example.test") == 1)
+    precondition(Unicode.Scalar(GoogleAccountBadge.connected("sam@example.test")) == "S")
+    precondition(Unicode.Scalar(GoogleAccountBadge.connected("7@example.test")) == "7")
+    precondition(Unicode.Scalar(GoogleAccountBadge.connected("李@example.test")) == "李")
+
+    let profile = try PortableProfile(
+      data: Data(
+        """
+        {"settings":[
+          {"key":"labs.appearance","value":true,"available":true,"writable":true},
+          {"key":"labs.appearance_theme","value":"light","available":true,"writable":true,
+           "choices":["system","light","dark"]}
+        ]}
+        """.utf8), prompts: [:])
+    precondition(profile.values["labs.appearance"] == .flag(true))
+    precondition(profile.values["labs.appearance_theme"] == .choice("light"))
+    var dark = profile.values
+    dark["labs.appearance_theme"] = .choice("dark")
+    let changes = try profile.patch(dark)
+    precondition(changes["labs.appearance_theme"] as? String == "dark")
+  }
+
+  static func usage(_ a: String, _ b: String) throws {
+    let old = Data(#"{"format":2,"device":"\#(a)","edits":{}}"#.utf8)
+    var replica = try JSONDecoder().decode(SyncReplica.self, from: old)
+    try replica.validate()
+    precondition(replica.usage == nil)
+    let totals = UsageTotals(words: 321, dictations: 1, audioMs: 2_000)
+    let usage = UsageReplica(
+      total: totals, day: 20_100, today: totals,
+      accuracy: AccuracyResult(percent: 86, measuredAt: 1_733_000_000_000))
+    replica.usage = usage
+    let data = try JSONEncoder().encode(replica)
+    let decoded = try JSONDecoder().decode(SyncReplica.self, from: data)
+    try decoded.validate()
+    precondition(decoded == replica)
+    let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    guard let metrics = fields?["usage"] as? [String: Any],
+      Set(metrics.keys) == ["source", "total", "today", "day", "accuracy"],
+      let counts = metrics["total"] as? [String: Any],
+      Set(counts.keys) == ["words", "dictations", "audioMs"],
+      let score = metrics["accuracy"] as? [String: Any],
+      Set(score.keys) == ["percent", "measuredAt"]
+    else { throw TransferError.invalid }
+
+    // A settings change keeps this Mac's contribution, never another Mac's.
+    for device in [a, b] {
+      let plan = try SyncPlan.build(
+        device: device, local: ["sound_effects": .flag(true)], base: [:], replicas: [replica])
+      precondition(plan.outgoing.usage == (device == a ? usage : nil))
+      precondition(plan.values == ["sound_effects": .flag(true)])
+    }
+    for invalid in [
+      UsageReplica(source: "bad-source"), UsageReplica(day: -1),
+      UsageReplica(today: totals), UsageReplica(total: UsageTotals(words: .max)),
+      UsageReplica(accuracy: AccuracyResult(percent: 101, measuredAt: 1)),
+      UsageReplica(accuracy: AccuracyResult(percent: 99, measuredAt: 0)),
+    ] {
+      replica.usage = invalid
+      precondition((try? replica.validate()) == nil)
+    }
+  }
+
   static func newPrompts(_ a: String, _ b: String) throws {
     let key = "prompt/Review"
     let initial = try SyncPlan.build(
@@ -57,10 +124,12 @@ struct SyncTest {
   }
 
   static func main() async throws {
+    try header()
     let a = UUID().uuidString
     let b = UUID().uuidString
     try newPrompts(a, b)
     try modePriority(a, b)
+    try usage(a, b)
     let p = "prompt/Jira"
     let f = "labs.keyboard_shortcuts"
     let s = "labs.dictation_style_choice"
@@ -163,6 +232,21 @@ struct SyncTest {
           .utf8)
     }
     precondition(wrongScope == nil)
+    let sidebar = try PortableProfile(
+      data: Data(
+        """
+        {"settings":[
+          {"key":"labs.compact_sidebar","kind":"bool","value":true,"available":true,"writable":true},
+          {"key":"labs.continuous_dictation","kind":"bool","value":true,"available":true,"writable":true},
+          {"key":"labs.flow_cli_routes","kind":"bool","value":true,"available":true,"writable":true},
+          {"key":"labs.grill_me","kind":"bool","value":true,"available":true,"writable":true},
+          {"key":"labs.hands_free_conversation","kind":"bool","value":true,"available":true,"writable":true},
+          {"key":"labs.voice_accuracy","kind":"bool","value":true,"available":true,"writable":true},
+          {"key":"labs.new_settings_window","kind":"bool","value":false,"available":true,"writable":true}
+        ]}
+        """.utf8), prompts: [:])
+    precondition(sidebar.values == ["labs.new_settings_window": .flag(false)])
+    precondition(sidebar.localLabs.isEmpty)
     let fresh = try PortableProfile(
       data: Data(
         #"{"settings":[{"key":"ui_language","value":null,"available":true,"writable":true,"kind":"choice","choices":["en","fr"]}]}"#

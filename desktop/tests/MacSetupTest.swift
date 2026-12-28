@@ -45,7 +45,7 @@ struct MacSetupTest {
     let review = try MacSetup(
       status: Data(ready.utf8), settings: fields,
       attention: ["labs.keep_recordings", "labs.meeting_radar", "bad"],
-      screenAccess: false, codex: .signedOut)
+      screenAccess: false, cli: .signedOut)
     precondition(review.review.map(\.id).contains("screen"))
     precondition(
       review.review.first { $0.id == "labs.keep_recordings" }?.action
@@ -53,9 +53,14 @@ struct MacSetupTest {
     precondition(!review.review.contains { $0.id == "bad" || $0.id == "labs.meeting_radar" })
     precondition(review.integrations.contains { $0.action == .signIn && !$0.ready })
     precondition(review.integrations.contains { $0.action == .pane("meetings") && !$0.ready })
+    let alternate = try MacSetup(
+      status: Data(ready.utf8), settings: fields, cli: .alternate("Kiro CLI", installed: true))
+    precondition(alternate.integrations.first?.title == "AI provider · Kiro CLI")
+    precondition(alternate.integrations.first?.ready == false)
+    precondition(!alternate.integrations.contains { $0.action == .signIn || $0.action == .installCodex })
     let again = try MacSetup(
       status: Data(ready.utf8), settings: fields, screenAccess: true,
-      codex: .signedIn, hasProject: true, controller: true)
+      cli: .signedIn, hasProject: true, controller: true)
     precondition(again.review.first { $0.id == "screen" }?.ready == true)
     precondition(again.integrations.first { $0.id == "ask" }?.ready == true)
     precondition(again.integrations.first { $0.id == "computer" }?.ready == true)
