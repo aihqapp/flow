@@ -15,6 +15,10 @@ mkdir -p "$practice/Contents/MacOS" "$bin" "$app/Contents/Resources" "$work/Flow
 cp desktop/Practice/Info.plist "$practice/Contents/Info.plist"
 cp desktop/Info.plist "$app/Contents/Info.plist"
 cp "$out/release/flow" "$bin/flow"
+# Exercise the real signer before the longer integrated build. The full
+# signing pass still verifies every component and the previous app.
+previous=("$out/Flow Voice.app" "$HOME/Applications/Flow Voice.app")
+/usr/bin/python3 desktop/sign.py --check-cli "$app" "${previous[@]}"
 cp "$out/release/flow-control" "$bin/flow-control"
 swiftc -swift-version 5 -parse-as-library -O desktop/Practice/Practice.swift -o "$practice/Contents/MacOS/FlowPractice"
 stage=$work/engine
@@ -37,7 +41,7 @@ for size in 16 32 128 256 512; do
     done
 done
 iconutil -c icns "$work/Flow.iconset" -o "$app/Contents/Resources/Flow.icns"
-/usr/bin/python3 desktop/sign.py "$app" "$out/Flow Voice.app" "$HOME/Applications/Flow Voice.app"
+/usr/bin/python3 desktop/sign.py "$app" "${previous[@]}"
 desktop/tests/bundle.sh "$app"
 if [[ -e "$out/Flow Voice.app" ]]; then
     mv "$out/Flow Voice.app" "$work/previous.app"
