@@ -128,7 +128,7 @@ speech automatically. Computer Use retains its separate approvals.
 |---|---|
 | Physical voice and upgrades | Rehearse a second source adoption and compare both input paths. Verify opt-out, cancellation, busy devices, microphone recovery and rollback. |
 | Repo-aware Ask | Verify account changes and recovery after CLI upgrades. Surface unavailable skills explicitly. Test longer conversations and project changes. |
-| Computer Use | Broaden coverage beyond a single standard window and verify takeover across more applications. Measure continuous speech separately. |
+| [Computer Use plans](adr/0001-computer-use-plans.md) | Compare correct completion time with manual work. Test one plan approval, local verification, sensitive actions and takeover across applications and windows. Measure [on-device targeting for sparse controls](adr/0001-computer-use-plans.md#local-visual-grounding) separately from ordinary controls and continuous speech. |
 | Writing | Check per-app style, selection, preview, undo and exactly one landing. Preserve the input on error. |
 | Annotate | Verify live delivery to a dedicated project and chat before expanding provider support. Measure idle overhead and cancellation before adding clips. |
 
