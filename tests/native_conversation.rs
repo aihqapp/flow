@@ -366,6 +366,20 @@ fn split_outline_navigation_is_separate_from_a_search_field() {
         let (_, actions) = run(request, embedded, after.clone(), Some("routine"));
         assert!(actions.is_empty());
     }
+    let mut consequential = before.clone();
+    consequential[9]["name"] = json!("Apply");
+    consequential[15]["name"] = json!("Actions");
+    consequential[14]["name"] = json!("Erase all data");
+    let (_, actions) = run("Click Apply", consequential, after.clone(), Some("routine"));
+    assert!(actions.is_empty());
+    // A controller can resolve an existing switch's linked label only
+    // during inspection. Its identity must actually be new to prove arrival.
+    let mut existing = after.clone();
+    existing.as_array_mut().unwrap().last_mut().unwrap()["name"] = json!("");
+    let (result, actions) = run(request, existing, after.clone(), Some("routine"));
+    assert_ne!(result["outcome"], "verified", "{result}");
+    assert!(result["switch_state"].is_null());
+    assert!(actions.len() <= 1);
     before[12]["parent"] = json!("a18");
     let (_, actions) = run(request, before, after, Some("routine"));
     assert!(actions.is_empty());

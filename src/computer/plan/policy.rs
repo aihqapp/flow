@@ -593,7 +593,7 @@ fn security_control(description: &str) -> bool {
         .any(|term| compact.contains(term))
 }
 
-fn critical(label: &str) -> bool {
+pub(crate) fn critical(label: &str) -> bool {
     let mut lower = String::new();
     let mut was_lower = false;
     for c in label.chars() {
@@ -1159,8 +1159,18 @@ pub(super) fn verified(a: &Frame, b: &Frame, s: &Step, bound: Option<&Control>) 
     }
     if old.effect == Effect::Button && s.expect.kind == "appeared" {
         return Ok(s.expect.target.as_ref().is_some_and(|t| {
-            !a.controls.iter().any(|v| matches(v, t))
-                && b.controls.iter().filter(|v| matches(v, t)).count() == 1
+            let mut hits = b.controls.iter().filter(|v| matches(v, t));
+            let Some(only) = hits.next() else {
+                return false;
+            };
+            hits.next().is_none()
+                && !a.controls.iter().any(|v| matches(v, t))
+                // A linked title becoming readable does not mean the
+                // switch appeared. Require a new, readable identity.
+                && (t.role != "switch"
+                    || (!only.id.is_empty()
+                        && matches!(only.value.as_str(), "on" | "off")
+                        && !a.controls.iter().any(|v| v.id == only.id)))
         }));
     }
     if s.expect.kind == "editor_opened" {

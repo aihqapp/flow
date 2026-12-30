@@ -80,6 +80,51 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**30 December · Handoff build after independent review.** The signed
+audio driver (`c751ab421a45`) and separate test app (`39964cbb8338`)
+have byte-identical CLI and controller helpers. The driver inserted
+synthesized speech before voice activity detection, with live app audio
+measurement and an independent state observer. One local conversation
+covered the same five apps and words as below. First-attempt verified
+timings include speech. These are single samples in seconds.
+
+| Request | Result or arrow | After recognition | Speech ended |
+|---|---:|---:|---:|
+| Open System Settings | 2.32 | 0.074 | 3.97 |
+| Point to Bluetooth | 2.04 | 0.258 | 2.96 |
+| Click Bluetooth, then check Bluetooth | 3.14 | 0.512 | 4.42 |
+| Is Bluetooth on? | 2.04 | 0.303 | 3.31 |
+| Open Calculator and calculate 125 × 8 | 5.76 | 0.429 | 7.36 |
+| Clear calc values | 2.30 | 0.169 | 3.69 |
+| Open Notes | 1.63 | 0.073 | 2.84 |
+| Maximize Notes | 2.26 | 0.225 | 4.04 |
+| Where do I create a new note? | 2.97 | 0.520 | 3.92 |
+| Click it | 2.19 | 0.969 | 3.83 |
+| Actually open Clock during a wait | 2.56 | 0.066 | 3.77 |
+| Move the pointer to Add a Clock | 2.72 | 0.176 | 4.54 |
+| Open Dictionary | 1.85 | 0.067 | 3.05 |
+| Maximize this window | 2.43 | 0.217 | 4.19 |
+
+One sidebar activation and two reads agreed with the switch state.
+Calculator went from 1,000 to 0. The Notes arrow made no edit. One blank
+editor appeared after the follow-up. The original list count and both
+window frames were restored. The pending wait paused in 9 ms without
+dispatch. The pointer was already at the named target. Both requested
+arrows missed 150 ms. No human microphone or speed claim follows from
+these results.
+
+Spoken Pause interrupted the summary. A later request started while
+the repeated summary was still audible. Flow asked for a repeat and
+did not switch apps. The timed driver continued in Dictionary, where
+Flow could not verify the intended mark and withheld the media export.
+Spoken Stop ended both listening and the session. Preserve this miss
+alongside the earlier successful scoped export. For automated runs wait
+for speech to end before the next command except when testing overlap.
+
+Independent review added regressions for a pre-existing switch acquiring
+a linked label, critical context above a named cell and tab selection
+incorrectly arming a button-only read. All three reproduced before repair.
+
 **30 December · Continuous voice run after the latency fixes.** The signed
 test build (`479a94af8b4e`) kept one conversation across five real apps.
 Synthesized speech entered before Silero and Parakeet Unified in real time.

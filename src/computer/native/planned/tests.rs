@@ -1198,3 +1198,38 @@ fn scoped_switch_inspection_cannot_authorize_any_input_or_change_window() {
     b.window.window_id += 1;
     assert!(!a.same_pane_host(&b));
 }
+
+#[test]
+fn tab_selection_never_arms_button_inspection() {
+    let mut before = snapshot();
+    let bounds = before["front_window"]["bounds"].clone();
+    let nodes = before["outline"].as_array_mut().unwrap();
+    nodes.push(json!({"ref":"c5","identity":"a5","parent":"a1","name":"","role":"AXTabGroup","bounds":bounds}));
+    nodes.push(
+        json!({"ref":"c6","identity":"a6","parent":"a5","name":"Layout","role":"AXRadioButton",
+                      "actions":["AXPress"],"enabled":true,"selected":false,"bounds":bounds}),
+    );
+    let (_dir, path) = controller(vec![health(), before, json!({"dispatched":true})]);
+    let mut adapter =
+        Planned::open(&path, 64, Some(19), false, Arc::new(AtomicBool::new(false))).unwrap();
+    let frame = adapter
+        .observe(None, false, Instant::now() + Duration::from_secs(2))
+        .unwrap();
+    let mut tab = step();
+    tab.target.name = "Layout".into();
+    tab.target.role = "tab".into();
+    tab.expect.kind = "appeared".into();
+    tab.expect.target = Some(Selector {
+        role: "switch".into(),
+        name: "Margins".into(),
+        within: None,
+    });
+    let permit = Permit::fixture(
+        &frame,
+        tab,
+        frame.controls.iter().find(|c| c.name == "Layout").cloned(),
+    );
+    assert_eq!(adapter.dispatch(permit).unwrap(), Receipt::Acknowledged);
+    assert_eq!(last_action(&path)["kind"], "select");
+    assert!(!adapter.after_press);
+}

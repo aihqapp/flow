@@ -199,6 +199,7 @@ mod display;
 mod guidance;
 mod pointer;
 mod policy;
+pub(crate) use policy::critical;
 mod session;
 mod wire;
 pub(crate) use wire::run;

@@ -682,7 +682,9 @@ impl Adapter for Planned {
             };
             action["handle"] = handle;
         }
-        let inspect_after = permit.step.op == "activate"
+        let inspect_after = action["kind"] == "press"
+            && action["operation"] == "press_button"
+            && permit.step.op == "activate"
             && permit.step.expect.kind == "appeared"
             && permit
                 .step
@@ -866,6 +868,7 @@ fn decode(
         let mut outline_row = false;
         let mut outline = false;
         let mut split_outline = false;
+        let mut critical_context = false;
         let mut embedded = false;
         for _ in 0..nodes.len() {
             if ancestor["identity"] == root {
@@ -875,6 +878,13 @@ fn decode(
             outline_row |= container["role"] == "AXCell" && ancestor["role"] == "AXRow";
             outline |= outline_row && ancestor["role"] == "AXOutline";
             split_outline |= outline && ancestor["role"] == "AXSplitGroup";
+            if node["role"] == "AXButton" && !critical_context {
+                critical_context = ["name", "value"].iter().any(|key| {
+                    ancestor[key]
+                        .as_str()
+                        .is_some_and(crate::computer::plan::critical)
+                });
+            }
             embedded |= matches!(
                 ancestor["role"].as_str(),
                 Some("AXTextField" | "AXComboBox" | "AXTextArea" | "AXWebArea" | "AXSheet")
@@ -966,6 +976,7 @@ fn decode(
             }
             "AXButton"
                 if press
+                    && !critical_context
                     && (!has_form || (!embedded && (toolbar || (!buttons && split_outline))))
                     && node["operation"] == "press_button"
                     && matches!(node["subrole"].as_str(), Some("" | "AXUnknown"))
