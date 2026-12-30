@@ -25,7 +25,7 @@ jobs:
           - os: macos-26
             check: macOS desktop
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 65
+    timeout-minutes: ${{ matrix.os == 'macos-26' && 110 || 65 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -40,6 +40,7 @@ jobs:
           mkdir -p "$stage/Contents/MacOS"
           printf 'int main(void) { return 0; }\n' | xcrun clang -x c - -o "$stage/Contents/MacOS/flow"
           /usr/bin/python3 desktop/sign.py --check-cli "$stage"
+          /usr/bin/python3 -B desktop/tests/sign_fixture.py --probe "$stage/other-signer" "$stage"
       - name: Check the source pin and commit gate
         if: runner.os == 'Linux'
         run: |

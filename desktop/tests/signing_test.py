@@ -10,6 +10,19 @@ import sign
 
 
 class SigningTests(unittest.TestCase):
+    @patch.object(sign.time, "sleep")
+    @patch.object(sign, "check_identity")
+    @patch.object(sign.subprocess, "run")
+    def test_lookup_rechecks_same_pin_with_same_command(self, run, check, sleep):
+        import subprocess
+        run.side_effect = [subprocess.CompletedProcess([], 1, stderr=b"abc: no identity found\n"),
+                           subprocess.CompletedProcess([], 0)]
+        sign.sign_component("staged", "app", "abc")
+        check.assert_called_once_with("abc")
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[0], run.call_args_list[1])
+        sleep.assert_called_once()
+
     def test_user_and_self_hosted_builds_leave_search_list_alone(self):
         for env in ({}, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"},
                     {"RUNNER_ENVIRONMENT": "github-hosted"}):

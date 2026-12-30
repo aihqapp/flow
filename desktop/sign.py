@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 OPENSSL = "/usr/bin/openssl"
 SECURITY = "/usr/bin/security"
@@ -170,13 +171,31 @@ def previous_requirement(previous):
     return requirement[1]
 
 
+def sign_component(target, identifier, fingerprint):
+    command = [CODESIGN, "--force", "--timestamp=none", "--sign", fingerprint,
+               "--keychain", CHAIN, "--identifier", identifier, target]
+    # security can see a just-imported identity before hosted codesign
+    # resolves it. Only retry this pre-signing lookup, never a signing or
+    # verification error. The keychain and pin stay fixed across attempts.
+    for delay in (0, 0.5, 1, 2):
+        if delay:
+            time.sleep(delay)
+            check_identity(fingerprint)
+        result = subprocess.run(command, stderr=subprocess.PIPE)
+        if not result.returncode:
+            return
+        if result.stderr.strip() != f"{fingerprint}: no identity found".encode():
+            break
+    sys.stderr.buffer.write(result.stderr)
+    result.check_returncode()
+
+
 def sign(app, previous, check_cli=False):
     requirements = [previous_requirement(path) for path in previous]
     with identity(allow_creation=not any(requirements)) as fingerprint:
         for relative, identifier in (PARTS[:1] if check_cli else PARTS):
             target = app / relative
-            subprocess.run([CODESIGN, "--force", "--timestamp=none", "--sign", fingerprint,
-                            "--keychain", CHAIN, "--identifier", identifier, target], check=True)
+            sign_component(target, identifier, fingerprint)
             requirement = f'identifier "{identifier}" and certificate leaf = H"{fingerprint}"'
             subprocess.run([CODESIGN, "--verify", "--strict", "-R=" + requirement, target], check=True)
         if check_cli:
