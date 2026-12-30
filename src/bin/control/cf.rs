@@ -23,13 +23,23 @@ unsafe extern "C" {
     fn CFStringGetCharacters(v: Raw, range: Range, out: *mut u16);
     fn CFBooleanGetTypeID() -> Kind;
     pub static kCFBooleanTrue: Raw;
+    #[cfg(test)]
+    pub static kCFBooleanFalse: Raw;
     fn CFDictionaryGetTypeID() -> Kind;
     fn CFDictionaryGetValue(dict: Raw, key: Raw) -> Raw;
     fn CFNumberGetTypeID() -> Kind;
-    fn CFNumberGetValue(v: Raw, kind: isize, out: *mut i64) -> bool;
+    fn CFNumberGetValue(v: Raw, kind: isize, out: *mut c_void) -> bool;
+    #[cfg(feature = "computer-plans")]
+    fn CFNumberCreate(allocator: Raw, kind: isize, value: *const c_void) -> Raw;
     fn CFArrayGetTypeID() -> Kind;
     fn CFArrayGetCount(v: Raw) -> isize;
     fn CFArrayGetValueAtIndex(v: Raw, index: isize) -> Raw;
+    #[cfg(feature = "computer-plans")]
+    fn CFArrayCreate(allocator: Raw, values: *const Raw, count: isize, callbacks: Raw) -> Raw;
+    #[cfg(feature = "computer-plans")]
+    static kCFTypeArrayCallBacks: c_void;
+    #[cfg(feature = "computer-plans")]
+    pub static kCFNull: Raw;
 }
 
 #[repr(C)]
@@ -55,6 +65,21 @@ impl PartialEq for Object {
     }
 }
 impl Object {
+    #[cfg(feature = "computer-plans")]
+    pub fn array(values: &[Self]) -> Self {
+        let pointers: Vec<_> = values.iter().map(Self::raw).collect();
+        // SAFETY: each object lives through the call. The CF type callbacks
+        // retain the values for the lifetime of the returned array.
+        unsafe {
+            Self::own(CFArrayCreate(
+                null(),
+                pointers.as_ptr(),
+                pointers.len() as isize,
+                &raw const kCFTypeArrayCallBacks,
+            ))
+            .expect("CFArrayCreate")
+        }
+    }
     /// Input must be null or a +1 CF object (Create/Copy rule).
     pub unsafe fn own(raw: Raw) -> Option<Self> {
         if raw.is_null() { None } else { Some(Self(raw)) }
@@ -113,14 +138,36 @@ impl Object {
             String::from_utf16(&data).ok()
         }
     }
+    pub fn boolean(&self) -> Option<bool> {
+        // SAFETY: this object owns a retained CF value of known lifetime.
+        self.is(unsafe { CFBooleanGetTypeID() }).then(|| self.yes())
+    }
+
     pub fn yes(&self) -> bool {
         unsafe { self.is(CFBooleanGetTypeID()) && self.0 == kCFBooleanTrue }
     }
     pub fn integer(&self) -> Option<i64> {
-        let mut n = 0;
+        let mut n = 0i64;
         unsafe {
-            (self.is(CFNumberGetTypeID()) && CFNumberGetValue(self.0, 4, &mut n)).then_some(n)
+            (self.is(CFNumberGetTypeID()) && CFNumberGetValue(self.0, 4, (&raw mut n).cast()))
+                .then_some(n)
         }
+    }
+    #[cfg(feature = "computer-plans")]
+    pub fn double(&self) -> Option<f64> {
+        let mut n = 0f64;
+        // SAFETY: CFNumberFloat64Type copies one f64 into the out value.
+        unsafe {
+            (self.is(CFNumberGetTypeID())
+                && CFNumberGetValue(self.0, 6, (&raw mut n).cast())
+                && n.is_finite())
+            .then_some(n)
+        }
+    }
+    #[cfg(feature = "computer-plans")]
+    pub fn number(n: f64) -> Option<Self> {
+        // SAFETY: CFNumberCreate copies a Float64 and returns a +1 object.
+        unsafe { Self::own(CFNumberCreate(null(), 6, (&raw const n).cast())) }
     }
     pub fn get(&self, key: &Self) -> Option<Self> {
         unsafe {

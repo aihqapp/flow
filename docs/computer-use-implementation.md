@@ -1,6 +1,6 @@
 # Implementing Computer Use plans
 
-**Proposed for one coordinated change** · [ADR 0001](adr/0001-computer-use-plans.md) · [Acceptance tests](computer-use-acceptance.md) · [Current contract](computer-use.md)
+**Implementation contract** · [Fixture results and limitations](computer-use-results.md) · [ADR 0001](adr/0001-computer-use-plans.md) · [Acceptance tests](computer-use-acceptance.md) · [Current contract](computer-use.md)
 
 Build one path from a submitted goal to an observable result. The unit of approval is the reviewed plan. The unit of execution is one guarded operation. Deliver the [work packages](#delivery-order) in dependency order in one PR, with no intermediate release. Names, limits and timing targets below are proposed implementation choices.
 
@@ -27,7 +27,7 @@ The [native loop](../src/computer/runtime.rs) and [browser loop](../src/computer
 | “Open Settings, go to Notifications and check whether Banner alerts is on” | Show two navigation actions and one read. Resolve the tab only after Settings opens. In the expected window, take one approval and no further model turns. | Report **Banner alerts is off** from the live switch. Never toggle for a read. Clarify “check that” if read versus change is unclear. |
 | “Turn Banner alerts on” | Read the exact switch first. If already on, return the state without a click. Otherwise review the change at the point of effect. | Require the same switch to read on. Mixed or unknown state prevents a toggle. |
 | “Draw a square” | Preview the proposed tool, position and size on the selected canvas. Select the rectangle tool only if needed, then issue one equal-axis drag. | Require a new square in the expected place. An acknowledged mouse-up alone cannot verify a shape. |
-| “Fill this out and submit” | Show all fields, their proposed values and the later submission. After verified fills, show one separate review of the precise submission. | Report field readbacks and submission evidence separately. A changed recipient or destination voids the pending review. |
+| “Fill this out and submit” | Show the fields and proposed values. Only verified draft-only edits can precede the submission review. Confirm any earlier disclosure before it can happen. | Report field readbacks and submission evidence separately. A changed recipient, payload or destination voids the pending review. |
 
 **Approve each action** lives in Computer Use settings and is visible on the review. Default off on new installs and upgrades. Explain the new default inline on first review. Store only this preference per Mac outside sync, history and planner settings. Turning it on requires one decision per dispatch, with the full plan visible from the first decision. No extra plan click. A sensitive dispatch gets one specific review in either mode. An invalid preference selects individual review. Lock the mode at submission. Changing it during a task stops and rebuilds the remaining review.
 
@@ -76,9 +76,9 @@ sequenceDiagram
 
 ### Routing and sharing
 
-1. Pin the user-selected target. Apply existing privacy, size, controller identity and permission checks before planning. Keep the selected planner choice, with Offline the default. Skip provider initialization and screen capture for an exact command that can use structured controls.
+1. Pin the user-selected target. Apply existing privacy, size, controller identity and permission checks before planning. Remember the Computer Use planner on this Mac. Offer the default CLI when a new profile needs AI. Respect explicit AI-off choices. Skip provider initialization and screen capture for an exact command that can use structured controls.
 2. Compile the **entire** request using existing Buttons, native and Browser grammars plus typed read, desired state and geometry operations. Separate parsing from lookup so later steps can name controls that have yet to appear. Never execute a partial prefix. A missing point, ambiguous value or duplicate label is a local question. Buttons remains press-only. Offline offers correction for unsupported language.
-3. For remaining goals, validate the selected CLI or loopback configuration and disclosure. Show provider, scope, data categories, whether images are included and the maximum requests. If sharing is declined, stay local or end. No readiness call, provider substitution, install, hidden cloud escalation or fallback to a per-step loop.
+3. For remaining goals, validate the selected CLI, HTTPS API or loopback configuration and disclosure. Show provider, scope, data categories, whether images are included and the maximum requests. If sharing is declined, stay local or end. No readiness call, provider substitution, install, hidden cloud escalation or fallback to a per-step loop.
 4. Build one minimized observation. Prioritize focused, enabled and goal-relevant controls with row and ancestor context before static labels within the native 120-entry planner outline. Mark omissions. Keep the complete local snapshot for binding. Use filled flags instead of editable contents. Exclude protected fields, unrelated editors, selections, raw prior steps, clipboard data, credentials and URL secrets. Include only user-supplied literals needed for the task or local placeholders. Preserve the browser's public-page restrictions.
 5. Separate local visual access from planner image sharing. Default both off. Respect Privacy Shield, selected-window restrictions and provider image support. For an independently authorized planner request on a fully inspectable native window, allow at most one disclosed, locally masked image. Never include sparse surfaces, local visual captures, recognized text or derived features. Withhold the image if safe masking or scope cannot be established. Screen content and planner output are untrusted data. A loopback server can forward data too.
 6. Request one proposal through [planner.rs](../src/computer/planner.rs) and [planner/local.rs](../src/computer/planner/local.rs) using the same versioned schema. Keep isolation, cancellation and the current 90 s, 512 KiB context, 64 KiB reply and 16 MiB encoded image ceilings. No automatic retries. A question or invalid reply grants nothing. An answer requiring new inference is an explicit revised submission. Count all attempts, including errors.
@@ -115,7 +115,7 @@ Use strict tagged Rust types with a matching JSON schema. The top level is exact
 
 This is fixture data. Production code must also accept different names, languages, containers and layouts. No path is keyed to Settings, a bundle ID, a host or a named app.
 
-**Define success before approval.** Compile a nonempty list of required outcomes alongside the steps. Each outcome references a one-based step and inherits its exact target, arguments and scope. Match `report_state` to a typed read, `value_equals` to a desired value, `visible` to the named destination, `rectangle_at` to the previewed shape and `input_count` only to explicit local event requests. Reject dangling references, incompatible predicates and uncovered user requests. Preserve these requirements across repair even when step numbers change.
+**Define success before approval.** Compile a nonempty list of required outcomes alongside the steps. Each outcome references a one-based step and inherits its exact target, arguments and scope. Match `report_state` to a typed read, `value_equals` to a desired value, `visible` to the named destination, `selected` to the chosen item, `counter_delta` to a specific linked counter and `rectangle_at` to the previewed shape. Bind the counter and expected delta before input and verify each increase separately. Reserve `input_count` for explicit independent local event requests. Never downgrade a failed result check to an input count. Reject dangling references, incompatible predicates and uncovered user requests. Preserve these requirements across repair even when step numbers change.
 
 Extract explicit subjects, requested counts, read versus change, desired values and geometry from the original command independently of the proposed steps. Show the goal next to **What Flow will verify**, generated from those bound outcomes. A request to read a switch cannot be fulfilled by selecting a tab. If the local compiler cannot determine whether an outcome covers an ambiguous goal, ask for a clarification or let the person select the intended result before review. Never infer completeness from valid JSON. At completion require a matching receipt for each outcome and recheck final-state predicates after any later steps that could invalidate them. Distinguish “was read” from “is still true”.
 
@@ -132,7 +132,7 @@ Extract explicit subjects, requested counts, read versus change, desired values 
 
 Pin the controller identity, app identity, launch time, PID, window ID and document identity. Offer a local chooser for multiple distinct standard windows. Reject ambiguous bounds, sheets, blocked apps, lost permissions and unverifiable document changes. A task without document identity may operate on clearly window-scoped controls. Require stable document evidence for document edits. An app switch needs explicit opt-in and a specific review. Pin the destination before using it. If an approved launch reveals a new window, get a fresh binding and review the remainder. Never adopt the frontmost window silently.
 
-**Browser.** Keep [the disposable profile](../src/computer/browser.rs), top-level controls, isolated world and blocked downloads. Pin tab ID, frame, origin, route, loader and execution context. Bind a DOM object within that document. Recheck visibility, enabled state, destination, submit behavior and identity in the same isolated-world call that acts. Treat a declared exact navigation as a transition. Afterward require the reviewed destination, same tab and expected page evidence before binding the new document. An unexpected redirect, new tab or reload invalidates authority before any further input or disclosure. A browser follow-up starts a fresh review even if the profile stays open.
+**Browser.** Keep [the disposable profile](../src/computer/browser.rs), top-level controls, isolated world and blocked downloads. Pin tab ID, frame, origin, route, loader and execution context. Bind a DOM object within that document. The first exact public URL from the user can be reviewed in the plan as the initial destination from `about:blank`. Never grant a wildcard origin. After navigation require the reviewed destination, same tab and expected page evidence before binding the new document. An unexpected redirect, new tab or reload invalidates authority before any further input or planner disclosure. A browser follow-up starts a fresh review even if the profile stays open.
 
 **Common rule.** Resolve exactly one visible, eligible match. A future selector must have a preceding verified transition that makes its container available. Pin the first resolved identity. A different snapshot index with that identity is fine. Replacing the object, changing the row, role, value implicated in the decision or destination is material. Never choose by confidence score alone. Before dispatch recheck all conditions with the adapter's freshest snapshot. Keep existing stricter controller and browser checks. A stale check can only trigger another observation if the adapter guarantees no input was attempted.
 
@@ -140,7 +140,9 @@ Pin the controller identity, app identity, launch time, PID, window ID and docum
 
 **Drawing.** Require known bounds, a stable document and view transform, a verifiable rectangle tool and readable object geometry or permitted local pixels. If size or position is unspecified, offer a centered 80-point square in a clear region as an editable preview. Require a choice if it will not fit. Convert logical points at the current display scale, ensure the whole path is inside the unobscured canvas and recheck the transform before mouse-down. Use a single straight drag with equal x and y deltas. An unknown tool, rotation, active selection that could move, or a canvas without reliable evidence stops before drawing.
 
-On macOS use the scoped controller and AX object readback or a permitted crop. In Browser require a visible top-level drawing surface. Prefer inspectable object geometry such as rendered SVG shapes. When only the canvas is exposed, require the local visual contract for bitmap verification. Bind browser pointer events to that tab, check hit tests along the path in CSS pixels and verify geometry in the same document. Do not send OS-wide clicks or edit the page's drawing model. Arbitrary freehand recognition remains outside this change.
+**Proof area.** Establish the complete editable surface before drawing. Prefer a full before/after object inventory for the same document or layer, including offscreen objects. Otherwise require a fully visible, unobscured canvas with no hidden editable extent and permission to compare the entire canvas before and after. Capture only that area, within existing limits. A small crop can locate a tool, but cannot rule out an extra stroke elsewhere. Without adequate coverage or an independently verified drawing tool and canvas operation, offer a preview with no input. Losing coverage after mouse-down makes the result uncertain.
+
+On macOS use the scoped controller. In Browser require a visible top-level drawing surface and a [guarded operation](#target-changes-between-checks) bound to that specific object. Verify geometry in document coordinates using the measured transform. Reject nonuniform scaling if equal on-screen deltas would produce unequal document sides. Never send OS-wide clicks or edit the page's drawing model. Arbitrary freehand recognition remains outside this change.
 
 | Operation | Evidence required by the executor |
 |---|---|
@@ -148,10 +150,89 @@ On macOS use the scoped controller and AX object readback or a permitted crop. I
 | `activate`, `select_tool` | Require an absent-to-present transition of the named panel, a selected state on the right object or an explicit expected counter delta. An already visible unrelated label cannot prove a press. |
 | `set_text`, `select`, `set_state` | Compare exact requested and observed values on the same object. Skip satisfied desired states. Require an unambiguous initial state before changing a switch. |
 | `navigate`, `scroll` | Match the exact reviewed destination and document evidence, or the specified viewport displacement or named visible anchor within scope. |
-| `draw_rectangle` | Compare before and after in the same document. Require one new rectangle at the reviewed corners with equal sides. For pixels, use a clear preimage and one closed four-sided contour in the crop. Match each side and corner within one logical point, allow stroke antialiasing, reject stray strokes or ambiguous differences. |
+| `draw_rectangle` | For a square require exactly one new rectangle, four right angles, equal sides and the approved corners within one logical point. For pixels require a clear starting region, one closed outline and no unexplained change anywhere else on the canvas. Allow only a calibrated antialiasing tolerance at the intended outline. Reject additional, removed or moved objects. |
 | Explicit input only | For “press twice” a positive per-event controller acknowledgement can satisfy the requested input count. Record **Sent to app** only. This exception is confined to explicit independent user-requested inputs. The planner cannot request it or use it to justify a dependent action. |
 
 A local verifier owns each allowed operation and predicate pairing. For an external effect, require matching confirmation evidence about that exact recipient, payload or object. Report only what the app shows. A generic toast, page change, elapsed time or planner narrative cannot prove delivery or persistence. If no proof is available for a required result, stop and explain the missing evidence.
+
+### Read-only routes in the internal build
+
+An exact question about one switch supplies the final selector, optional
+container and required state read. Use available evidence first. If the
+native window exposes a named group and just one actionable, unselected
+tab, offer that selection for review with the exact read. Inert labels,
+anonymous window chrome and read-only panel decorations can coexist with
+the tab. During settling allow only added anonymous read-only wrappers
+while preserving every existing control. Do not infer an effect
+from the name or treat that selection as proof of the requested answer.
+
+When a route still needs inference, [the compact planner](../src/computer/planner/read.rs)
+asks only for navigation or a clarification. Before sharing, filter both
+text and optional layout to the same eligible controls and flag omissions.
+Require a unique actionable first hop. A later browser link is conditional
+on fresh appearance and destination review. Expand the reply into the
+version 1 plan locally, including the original switch and required outcome,
+then use the normal decoder and executor. Model choice, reasoning settings,
+approval and maximum call count stay unchanged.
+
+If a verified selection reveals a single new tab in the matching group
+instead of the requested switch, a local revision can replace the repair
+call. Only a final exact switch read qualifies. Check that the panel remains
+stable and the switch is still absent. Review the new selection and the
+original read. Check the complete panel again before dispatch. Do not
+resume a pending selection after losing that evidence, recurse into
+further panels, change the intended switch or reuse the earlier grant.
+This permits one additional reviewed selection when a new panel appears.
+
+### Browser bitmap evidence
+
+The page must already run the [bitmap editor](../src/computer/browser/editor/raster.js)
+under the browser-enforced script policy. Flow never installs a handler in
+an arbitrary page. An unknown handler, a painted tool label or the presence
+of a canvas alone grants no operation. Bind one visible, editable surface,
+the linked native toolbar, its selected tool, document, origin and transform.
+Require local vision for the entire bitmap. Before input, compare a clipped
+browser capture against the complete opaque black-and-white backing store at
+1× or 2×. Reject taint, clipping, transforms and unsupported colors. The
+limit is 1,048,576 logical pixels.
+
+The isolated browser guard checks coverage along the drag, live pixel
+identity, pending mutations and final frame age on every pointer event.
+Only the page editor draws. After release verify a new full capture and
+backing store against the exact centered outline, including every pixel
+outside the stroke. A failed or uncertain result cannot trigger a retry.
+
+For a compatible in-tab editor, serve a single inline script containing the
+exact bytes of `raster.js` after the drawing board. Use the SHA-256 hash of
+those bytes in the response's Content-Security-Policy header. The
+[policy check](../src/computer/browser/lifecycle.rs) pins the allowed hash.
+One supported policy has `default-src 'none'`, `script-src 'sha256-…'`,
+`style-src-attr 'unsafe-inline'`, `form-action 'none'` and `base-uri 'none'`.
+Use separate directives in the header. The
+[surface checks](../src/computer/browser/vector.js) also require a single
+board, no external styles or competing scripts, and no frames or links.
+For example, the dimensions, surface name and ID can vary together.
+
+```html
+<div role="toolbar" aria-label="Drawing tools" aria-controls="art">
+  <label><input type="radio" name="tool" value="rectangle" checked> Rectangle</label>
+</div>
+<raster-board contenteditable="true" aria-label="Draft"
+  style="display:block;touch-action:none;width:320px;height:220px;background:white">
+  <canvas id="art" aria-label="Canvas" width="320" height="220"
+    style="display:block;image-rendering:pixelated"></canvas>
+</raster-board>
+```
+
+### Target changes between checks
+
+Maintain a monotonic **scope generation** in each adapter, separate from the plan revision and frame number. Subscribe before the first observation. Tag reviews, pending disclosures, handles and permits with the generation. A target change invalidates the old generation immediately, even on A → B → A. Do not advance it for an unrelated clock or label. A declared transition consumes its permit once and suspends the next step until the exact expected destination is verified. Any other transition revokes the remainder. Discard late results.
+
+- **Native.** In the controller observe app termination, target focus and window changes, sheet presentation and document replacement. Combine notifications with process lifetime, retained AX identity and live Window Server checks. Distinguish Flow's own review focus from a switch to another target. Recheck after returning focus, even if the bounds match. A missing required observer or unstable document identity disables grouped work that relies on it.
+- **Browser.** Give [pipe.rs](../src/computer/browser/pipe.rs) a single continuous reader. Route replies by session and request ID. Process lifecycle, navigation including same-document routes, tab and execution-context changes in order even during review. Observe replacement of the bound node and its ancestors inside the isolated world. Record invalidations before waking a waiting caller. A disconnected observer, queue overflow or unknown event continuity invalidates outstanding authority.
+- **Final guard.** Drain pending invalidations before sharing and immediately before dispatch. For DOM actions recheck the pinned context, object, parent, destination, visibility, enabled state, hit test and pending mutations in the same synchronous [isolated-world call](../src/computer/browser/dom.js) that acts. A screenshot followed by a separate coordinate dispatch has a race. Require object-bound delivery with a fresh guard on every event, including drag segments. If an operation needs unguarded browser pointer input or a bitmap can change underneath the same DOM node with no reliable version, keep it read-only or offer guidance.
+
+Equal snapshots cannot prove uninterrupted identity. If observation cannot cover a material change, withhold that capability. An event detected after possible input stops further work and leaves the effect unresolved until proven. No adapter can retract input or data already handed off.
 
 ## Local visual grounding
 
@@ -163,8 +244,8 @@ Run this decision for **each missing fact**. A window can have a normal AX toolb
 
 | Result of local inspection | Allowed next step |
 |---|---|
-| Unique control and sufficient evidence | Stay on AX or DOM. Do not create a capture session, initialize Vision, load a detector, contact a provider or add another wait. |
-| Valid inspection with a known container that omits children or state | Classify as `sparse`. Require task-local permission, an approved surface and an eligible operation before looking inside it. |
+| Unique control and sufficient evidence | Stay on AX or DOM. Do not create a capture session, initialize Vision, load a detector, contact a provider or add another wait for binding. |
+| Valid inspection with a known container that omits labels, children or state | Classify as `sparse`. Require task-local permission and an approved surface before inspecting pixels. Separately establish which operations, if any, can receive input. |
 | Multiple known controls, a disabled control, conflicting state, failed inspection, a truncated tree, incomplete sensitive-text checks, denied permission or a protected surface | Resolve an ordinary ambiguity with the person, otherwise stop. No visual bypass. An omitted entry in a shortened planner outline is not a sparse tree. |
 | Previously bound object disappeared or a dispatch might already have occurred | Apply [recovery](#when-something-changes). Never convert an attempted AX or DOM action into a pixel retry. |
 
@@ -173,6 +254,18 @@ Add **Use local vision** next to the selected target. At submission the person c
 The review marks each allowed visual step, its container, intended effect and required proof. Draw a click-through outline for a current match. Describe future matches by role, label and parent until they appear. A permitted future match within that scope needs no extra approval. Switching a structured-only step to vision, expanding a crop outside the agreed surface or changing the intended effect requires a new review before input. A visual read with prior local inspection consent never dispatches input.
 
 For example, use the [same proposal](#proposal-contract) for both versions of the settings fixture. The sparse version binds the Settings button to a named navigation strip and the Notifications tab to the panel that appears. The executor derives a local binding for each step. No screenshot, visual coordinates or recognition results are required in the model response. If a task needs planning, the original goal and permitted structural metadata are its inputs. Lack of a label in that metadata never authorizes sharing the pixels.
+
+### What can authorize input
+
+The adapter must supply a **specific operation on a live object** independently of the image. Record the object and parent identities, available operation, expected effect, scope generation and proof source in the reviewed binding. Recheck them at dispatch. Vision can resolve the label on an unlabeled item, distinguish its location or supply a missing readback. It cannot promote a generic press into a selection or establish that a canvas is a drawing tool.
+
+| Operation | Minimum evidence before input |
+|---|---|
+| Select a tab or tool | A selectable item belonging to a structured, selection-only group and a way to select that item directly. Prefer the selection operation to a coordinate click. A generic AX press, a page-supplied role or an arbitrary click handler alone is insufficient. |
+| Navigate | An independently bound in-window selection or an exact public destination reviewed by the user. Use the browser's scoped navigation operation for a known URL. Never invoke an opaque script to discover its effect. |
+| Draw | A stable document, an identified editable drawing surface, independent structured evidence of the active tool and its drag operation, a guarded input path and complete before/after coverage. A rectangle icon above a generic bitmap is insufficient. |
+
+Only advertise capabilities the adapter actually supports. Trust the selected app to honor its native operations. A malicious app can misrepresent their effects. Treat page content as untrusted. A matching screenshot, recognition score, user pick or planner assurance cannot substitute for the required operation. For indistinguishable controls with hidden effects, both receive zero input. Offer a local read, a click-through highlight or handoff. After the person acts, review any remaining work against a new observation.
 
 ### Capture and identify a control
 
@@ -187,13 +280,13 @@ Store each candidate only in memory with `session, revision, step, observation, 
 ### Recheck and verify
 
 - **Before input**, acquire a new scoped frame after focus or approval, compare the target, parent, neighboring controls and transform with the reviewed evidence and repeat the live hit test. Check current occlusion, privacy, takeover and cancellation at the last safe point. A new modal, changed role, moved row, zoom, scroll, replaced document or mismatched generation invalidates the old binding. An unrelated animation may be ignored only outside the target and all its anchors.
-- **Dispatch through the same permit.** Limit purely visual control to positively identified routine panel navigation, tab or tool selection, and an approved rectangle drag on a stable document. Allow scoped reads. A visual-only switch may be read, never toggled. Input into fields, submits, purchases, permission changes, persistent settings changes, destructive actions and unknown effects need independently established structured semantics and existing risk checks or manual takeover. Never fall back to an unconstrained coordinate command.
+- **Dispatch through the same permit.** Use [the independent operation](#what-can-authorize-input) for reviewed routine panel navigation, tab or tool selection, or an approved rectangle drag. A visual-only switch may be read, never toggled. Keep sensitive actions and text entry outside visual dispatch. Never fall back to an unconstrained coordinate command.
 - **After input**, use a frame or structural observation obtained after the event finishes. Check a different fact from the one that selected the target. A tab requires the new selected state and expected panel heading. A tool requires its selected state and the prior tool's deselection or an independent matching tool indicator. A switch read requires a unique row and explicit state text or a known track and thumb pattern with corroborating state evidence. Reject color alone, conflicting cues, mixed states and unfamiliar layouts. A square requires the preimage and the new contour or object proof above. The verifier cannot reuse a detector score, the target's mere presence, a changed pixel count or the input-only exception as proof.
 - **Stop on uncertainty.** A missing receipt is terminal. After acknowledgement, observe within the existing verification deadline. An unrelated change may trigger another read. It cannot clear the ledger. Missing proof ends in **Sent to app · check result**. Do not ask a planner to interpret the image or try another click. A planner repair is possible only for a separate, known-safe change before dispatch under the existing repair rules.
 
 ### Speed and privacy limits
 
-Use a single cancellable recognition job per task. Keep the latest frame and one before-image only. Reuse a just-verified crop for candidate discovery, never for the final preflight or postcondition. Restrict change detection to the target and its evidence regions. Reuse unchanged label boxes within the same layout generation only after comparing their regions and full parent context. Flush on a scope, layout, permission or revision change and on exit.
+Use a single cancellable recognition job per task. Keep the latest frame and one before-image only. Reuse a just-verified crop for candidate discovery, never for the final preflight or postcondition. Restrict change detection to the target and its evidence regions. For drawing, that includes the complete editable surface. Reuse unchanged label boxes within the same layout generation only after comparing their regions and full parent context. Flush on a scope, layout, permission or revision change and on exit.
 
 Start with a proposed **150 ms** budget per local lookup, including capture, and **100 ms** maximum frame age at dispatch. Measure elapsed time on a monotonic clock from lookup start and from frame acquisition respectively. Use capture request start as the conservative frame time when acquisition time is unavailable. Do not restart the lookup budget for a second crop, accurate OCR pass or optional icon comparison. Check both limits and the step deadline separately. An expired lookup, stale preflight or unavailable required detector stops input. Discard late callbacks. During verification use the existing cancellable settling deadline without another dispatch. These limits are ceilings, never added sleeps. Validate them against [S1–S3](computer-use-acceptance.md#proposed-speed-gates) and measure cold starts independently.
 
@@ -212,6 +305,8 @@ Evaluate policy over the normalized effect, actual target, arguments and surroun
 | Inspect | A local lookup, rebind, wait, readback or already satisfied condition within scope | No input and no approval prompt. |
 
 Classify the effect behind Enter, a shortcut, a form button and a click identically. Examine role, form owner, actual destination, nearby context, current data and capabilities. A friendly name or absence of danger words is insufficient. If a custom control conceals its effect, stop. A raw pointer command or shortcut that cannot be bound to a known operation belongs outside a grouped plan. Offer an independently reviewed single input only when its effect can be described safely. Keep standalone Undo and Redo separate.
+
+**First possible effect.** The current [browser fill](../src/computer/browser/dom.js) fires input and change events. A page can transmit the value before Submit. Treat a fill as routine only when the adapter can establish draft-only semantics. An empty field, no visible submitter or absence of inline handlers is insufficient. For known automatic submission show the exact payload and destination before the triggering edit and consume the submission once. Reject a later duplicate Submit. If the recipient, timing or effect cannot be established, hand off before typing. Apply the same rule to native edits, blur and keyboard shortcuts.
 
 If the observed action is more consequential than reviewed, revoke the old grant and show the change. A planned sensitive checkpoint pauses only that operation. After a verified effect continue the unchanged routine remainder. Denying a step discards dependent work. Never silently skip ahead.
 
@@ -233,6 +328,15 @@ If the observed action is more consequential than reviewed, revoke the old grant
 4. **Verify.** On acknowledgement read immediately. Prefer change notifications where available, else use cancellable backoff of 20, 40, 80 then at most 160 ms between reads. Bound ordinary settling to 2 s, page navigation or launch to 5 s and an explicitly reviewed wait to at most 5 minutes, all clipped to the task and grant deadlines. Propagate remaining time into blocking controller, browser and planner calls. A timer, busy indicator or unrelated edit can trigger another read only. If promised evidence never arrives, end with **Sent to app · check result**. Do not repair, retry or run a dependent step.
 5. **Advance.** Record satisfied, verified, input-only, denied, blocked, cancelled and uncertain outcomes separately. Count intentional repeated presses as distinct reviewed ordinals. Preserve verified edits and eligible undo receipts as work progresses. A verified result needs every required predicate, including the final goal. A partial result lists what was verified, what may have happened and what never ran. Stop does not roll work back.
 
+### Interrupting active input
+
+The current [controller loop](../src/bin/flow-control.rs) reads one request at a time. A Stop queued behind a [drag](../src/bin/control/events.rs) can arrive after mouse-up. Make interruption a v2 capability and test the [real transport with a fake input sink](computer-use-acceptance.md#execution-races) before enabling sequences.
+
+1. **Separate the interrupt path.** Keep ordinary JSONL for commands. Give each parent and child pair (Swift to Rust, Rust to controller) a private preconnected socket for revocation and cleanup acknowledgements. Close unused copies at launch so parent loss produces EOF. Use a dedicated reader independent of the command worker, UI writer, bounded inbox and journal. Negotiate support at startup. If this path is unavailable, withhold grouped execution and multi-event gestures.
+2. **Revoke immediately.** Stop, Escape, pause, speech onset, a correction, takeover or parent loss disarms input. Invalidate the session's current cancellation generation atomically at each receiver and propagate downstream without waiting for a reply. A blocked write closes the channel. EOF or malformed framing revokes all outstanding permits. A permit carries the session, revision and cancellation generation. A late command cannot rearm it. Only fresh review can authorize a new generation. Browser operations observe the same cancellation state.
+3. **Stop between events.** At the last safe point before each press, motion, key or browser operation, check the generation, deadline, hardware count and live target binding. A PID alone cannot bind a window or document. Keep a per-permit record of synthetic inputs held down. The input worker alone owns cleanup, including on normal completion. On interruption suppress the remaining events and issue exactly one matching release per held input through the original bound channel. Never move the pointer back, press again or release a person's own inputs. Withhold gestures that lack a safe release path. A release itself can commit a partial drag.
+4. **Bound teardown.** Return a cleanup receipt tied to the permit with `never_started`, `released` or `unconfirmed`, plus any partial delivery. A release receipt says nothing about the app's result. Start a proposed 250 ms cleanup deadline on revocation, within [Swift's outer timeout](../desktop/FlowTask.swift). Wait only while cleanup is outstanding, before dropping the [controller](../src/computer/native/controller.rs) or [killing its group](../src/process.rs). On EOF clean up even if the parent cannot receive the receipt. Forced exit, a missing receipt or an unsafe release leaves the input state unknown. Tell the person what may still be held and what may have happened. Never retry or resume an interrupted sequence.
+
 ### When something changes
 
 | Event | Next action | Planner and approval |
@@ -247,23 +351,24 @@ If the observed action is more consequential than reviewed, revoke the old grant
 
 For repair, send only the approved goal, a minimized current observation, the unmet condition, verified facts and remaining budget to the **same** provider. Do not send an action log, grant or sensitive payload. Run the same validator against the new suffix. Reject replayed effects, wider scope or a change to the user's goal. An offline session stays local. If authorization did not cover a repair request, ask before sharing. Never replan across an uncertain dispatch, even if the model suggests a different means to the same end.
 
-For continuous speech, propagate onset to the Rust inbox immediately. Keep input frozen while a correction draft is pending, including after transcription finishes. Discarding a draft or detecting noise grants no permission. “Pause task” and “stop” remain interrupts. An edited goal needs explicit submission. Ignore late speech, planner, overlay and review events from superseded revisions.
+For continuous speech, revoke input at speech onset over the [independent interrupt channel](#interrupting-active-input). Then notify the ordinary Rust inbox. Keep input frozen while a correction draft is pending, including after transcription finishes. Discarding a draft or detecting noise grants no permission. “Pause task” and “stop” remain interrupts. An edited goal needs explicit submission. Ignore late speech, planner, overlay and review events from superseded revisions.
 
-Prioritize cancellation over journaling and queued decisions. Check between separately dispatchable inputs and along synthetic drag/key sequences. Preserve mandatory button-up and key-up in cleanup, including partial failure. An OS call already handed off may finish. Report that uncertainty. Discard late provider results even if a server continues computing after cancellation.
+An OS call already handed off may finish. Report that uncertainty. Discard late provider results even if a server continues computing after cancellation.
 
 ## Delivery order
 
-Use one integration owner. Agree the protocol and fixture traces first. Packages 2–5 can proceed concurrently against those fixtures. Assign each file to just one owner through integration. Paths below are relative to the repository root. Add tests alongside each change.
+Use one integration owner. Packages 1 and 1a agree on the protocol and fixture traces first. Packages 2–5 can then proceed concurrently against those fixtures. Assign each file to just one owner through integration. Paths below are relative to the repository root. Add tests alongside each change.
 
 | Package | Owned paths and concrete changes | Exit evidence |
 |---|---|---|
-| 1 · Session and policy | `src/computer.rs`, new `src/computer/plan.rs` and `plan/`, `src/computer/runtime/inbox.rs`, `src/takeover.rs`. Define proposals, evidence sources, scoped visual consent, adapters, deadlines, decision state, typed receipts, cancellation and the sole permit issuer. Add paired structured and sparse JSONL transcripts, synthetic frames and clock tests under `tests/fixtures/`. | Replay correct, denied, uncertain and stale traces. No dispatch without an in-scope permit. |
+| 1 · Session and policy | `src/computer.rs`, new `src/computer/plan.rs` and `plan/`. Define proposals, evidence sources, scoped visual consent, adapters, deadlines, decision state, typed receipts, revocation policy and the sole permit issuer. Add paired structured and sparse JSONL transcripts, synthetic frames and clock tests under `tests/fixtures/`. | Replay correct, denied, uncertain and stale traces. No dispatch without an in-scope permit. |
+| 1a · Interruption transport | `desktop/Bridge.swift`, `src/computer/runtime/inbox.rs`, `src/takeover.rs`, `src/computer/native/controller.rs`, `src/bin/flow-control.rs`, `src/bin/control/events.rs`, new `tests/interrupt_transport.rs`. Own the [interrupt protocol](#interrupting-active-input) end to end, including handshake, controller entry point, listener lifetime, event guards, releases and teardown. Expose one revocation interface to the session, browser and desktop owners. | A10 and A22 over actual private channels with fake input, including a full ordinary command queue and forced shutdown. |
 | 2 · Planning | `src/computer/planner.rs`, `planner/local.rs`, `planner/tests.rs`. Replace the single-step instruction for v2, validate complete proposals, project minimized context, check the selected provider only after local compilation and enforce budgets. | A1, A2, A9 and A11 with fake CLI and loopback. No request on exact commands. |
-| 3 · Native and Buttons | `src/bin/control/`, `src/computer/native.rs`, `native/`, `src/computer/runtime.rs`, `runtime/{action,target,launch,undo}.rs`. Extend snapshots, add native guarded capture and one-use visual handles, compile exact commands, adapt the controller and route desktop Buttons through the same session. Preserve the separate CLI path. | A1, A4, A6–A8, A10 and A15–A21. Native identity, scale, occlusion, interrupted drag and lost reply fixtures. |
-| 3a · Shared local recognition | New `src/visual.rs` and `src/visual/`, linked from `src/main.rs` and `src/bin/flow-control.rs`. Use one Rust implementation of region mapping, Vision requests via the existing macOS bindings, optional icon matching, evidence validation, time limits and cancellation. Keep permission, acquisition and input in the adapters. | A15–A21 with real local recognition on synthetic images and deterministic fake recognition for failure injection. No live screen needed. |
-| 4 · Browser | `src/computer/browser.rs` and `browser/`. Split syntax from lookup in `command.rs`, preserve DOM identity, vector geometry and submit metadata in `dom.js`, add clipped captures, cancellable observation and scoped pointer input in `page.rs` and `pipe.rs`. Adapt to the common session and add a fake browser transport. | A2–A11 and A13–A21 against isolated fixtures including redirects, bitmap canvases, vector shapes and hidden forms. |
-| 5 · Desktop | `desktop/{Bridge,FlowTask,VoiceModel,Composer,WorkspaceView,TaskView,BrowserReview,Targets,WindowTools,ContinuousListener,ContinuousBar}.swift`, `desktop/tests/`, `desktop/test.sh`. Route all three surfaces through the v2 review model. Replace the one-action decoder assumption and Buttons index guessing. Defer provider validation until needed. Add the local preference, separate visual consent, transient outlines, selection, preview, result labels and interruptions. Update explicit Swift source lists. | A1, A3–A5, A10, A12 and A15–A19 with fake bridge events. “Task complete” cannot hide an unverified effect. |
-| 6 · Integration | `src/desktop.rs`, `src/computer/{history,listen}.rs`, `history/`, top-level `tests/` excluding shared fixtures, release and product docs. Connect the three v2 operations, retire the separate desktop Buttons approval loop for v2, project safe history fields, verify undo and run the matrix. | All [deterministic gates](computer-use-acceptance.md#deterministic-checks), mixed-version refusal, release checks and latency report. |
+| 3 · Native and Buttons | `src/bin/control/` except `events.rs`, `src/computer/native.rs`, `native/` except `controller.rs`, `src/computer/runtime.rs`, `runtime/{action,target,launch,undo}.rs`. Extend snapshots, add native guarded capture and one-use visual handles, compile exact commands, adapt the controller and route desktop Buttons through the same session. Preserve the separate CLI path. | A1, A4, A6–A8, A10, A15–A21 and A23–A27. Native identity, scale, occlusion, interrupted drag and lost reply fixtures. |
+| 3a · Shared local recognition | New `src/visual.rs` and `src/visual/`, linked from `src/main.rs`. Package 1a wires the same module into the controller entry point. Use one Rust implementation of region mapping, Vision requests via the existing macOS bindings, optional icon matching, evidence validation, time limits and cancellation. Keep permission, acquisition and input in the adapters. | A15–A21 with real local recognition on synthetic images and deterministic fake recognition for failure injection. No live screen needed. |
+| 4 · Browser | `src/computer/browser.rs` and `browser/`. Split syntax from lookup in `command.rs`, preserve DOM identity, vector geometry and submit metadata in `dom.js`, add clipped captures, a continuous event reader and scope invalidation in `page.rs` and `pipe.rs`. Guard object-bound actions in one isolated-world turn and decline unguardable pointer input. Adapt to the common session and add a fake browser transport. | A2–A11, A13–A21 and A23–A26 against isolated fixtures including redirects, bitmap canvases, vector shapes and hidden forms. |
+| 5 · Desktop | `desktop/{FlowTask,VoiceModel,Composer,WorkspaceView,TaskView,BrowserReview,Targets,WindowTools,ContinuousListener,ContinuousBar}.swift`, `desktop/tests/`, `desktop/test.sh`. Route all three surfaces through the v2 review model. Replace the one-action decoder assumption and Buttons index guessing. Defer provider validation until needed. Add the local preference, separate visual consent, transient outlines, selection, preview, result labels and interruptions. Update explicit Swift source lists. | A1, A3–A5, A10, A12, A15–A19, A22 and A26–A27 with fake bridge events. “Task complete” cannot hide an unverified effect. |
+| 6 · Integration | `src/desktop.rs`, `src/computer/{history,listen}.rs`, `history/`, top-level `tests/` excluding `interrupt_transport.rs` and shared fixtures, release and product docs. Connect the three v2 operations, retire the separate desktop Buttons approval loop for v2, project safe history fields, verify undo and run the matrix. | All [deterministic gates](computer-use-acceptance.md#deterministic-checks), mixed-version refusal, release checks and latency report. |
 
 ### Integration and release
 

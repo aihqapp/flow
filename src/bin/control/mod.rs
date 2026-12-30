@@ -1,9 +1,25 @@
 mod ax;
 mod capture;
 mod cf;
+#[cfg(feature = "computer-plans")]
+mod drawing;
 mod events;
+#[cfg(feature = "computer-plans")]
+mod focus;
+#[cfg(feature = "computer-plans")]
+mod layout;
+#[cfg(feature = "computer-plans")]
+mod observer;
+#[cfg(feature = "computer-plans")]
+mod planned;
+#[cfg(feature = "computer-plans")]
+mod revoke;
+#[cfg(feature = "computer-plans")]
+mod routing;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "computer-plans")]
+mod visual;
 mod windows;
 
 use crate::takeover::InputStamp;
@@ -16,6 +32,7 @@ use windows::Window;
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[repr(C)]
+#[cfg_attr(feature = "computer-plans", derive(serde::Deserialize))]
 #[derive(Default, Clone, Copy, PartialEq, Serialize)]
 struct Bounds {
     x: f64,
@@ -44,6 +61,9 @@ struct Node {
     value: String,
     enabled: bool,
     focused: bool,
+    #[cfg(feature = "computer-plans")]
+    #[serde(skip)]
+    hidden: bool,
     secure: bool,
     identifier: String,
     incomplete_text: bool,
@@ -52,13 +72,43 @@ struct Node {
 
 impl Node {
     fn read(element: &Element, index: usize) -> Result<Self> {
-        let (role, subrole, secure) = element.identity()?;
+        Self::collect(&mut ax::Observation::new(element), index, false)
+    }
+
+    fn collect(view: &mut ax::Observation<'_>, index: usize, _traverse: bool) -> Result<Self> {
+        // A direct recheck before dispatch never shares outline values.
+        // Only an outline traversal groups remote reads, in two phases.
+        #[cfg(feature = "computer-plans")]
+        if _traverse {
+            view.prefetch(&[
+                "AXRole",
+                "AXSubrole",
+                "AXProtectedContent",
+                "AXEnabled",
+                "AXFocused",
+                "AXPosition",
+                "AXSize",
+            ])?;
+        }
+        let (role, subrole, secure) = view.identity()?;
         let mut name = String::new();
         let mut value = String::new();
         let mut incomplete_text = false;
         if !secure {
+            #[cfg(feature = "computer-plans")]
+            if _traverse {
+                view.prefetch(&[
+                    "AXTitle",
+                    "AXDescription",
+                    "AXPlaceholderValue",
+                    "AXValue",
+                    "AXIdentifier",
+                    "AXHidden",
+                    "AXChildren",
+                ])?;
+            }
             let mut read = |key| {
-                element.outline_text(key).unwrap_or_else(|_| {
+                view.outline_text(key).unwrap_or_else(|_| {
                     incomplete_text = true;
                     String::new()
                 })
@@ -73,22 +123,28 @@ impl Node {
                 name = value.clone()
             }
         }
+        let enabled = !secure && view.flag("AXEnabled");
+        #[cfg(feature = "computer-plans")]
+        let enabled =
+            enabled || (!secure && role == "AXTextArea" && view.element.writable_without_enabled());
         Ok(Self {
             reference: format!("c{}", index + 1),
             identifier: if secure {
                 String::new()
             } else {
-                element.text("AXIdentifier")
+                view.text("AXIdentifier")
             },
             role,
             subrole,
             name,
             value,
-            enabled: !secure && element.flag("AXEnabled"),
-            focused: element.flag("AXFocused"),
+            enabled,
+            focused: view.flag("AXFocused"),
+            #[cfg(feature = "computer-plans")]
+            hidden: !secure && view.flag("AXHidden"),
             secure,
             incomplete_text,
-            bounds: element.bounds(),
+            bounds: view.bounds(),
         })
     }
 }
@@ -99,26 +155,44 @@ struct Snapshot {
     root: Element,
     nodes: Vec<Node>,
     elements: Vec<Element>,
+    #[cfg(feature = "computer-plans")]
+    parents: Vec<Option<usize>>,
     truncated: bool,
 }
 
 impl Snapshot {
     fn read(pid: i32, id: Option<u32>, limit: usize) -> Result<Self> {
+        Self::read_outline(pid, id, limit, false)
+    }
+
+    // A window operation only needs the standard root. Resolving it still
+    // checks the window ID, process, title, document privacy and sheets.
+    fn read_outline(pid: i32, id: Option<u32>, limit: usize, window_only: bool) -> Result<Self> {
         let window = Window::select(pid, id)?;
         let app = Element::app(pid)?;
         let root = window.resolve(&app)?;
         let mut elements = Vec::new();
         let mut nodes = Vec::new();
-        let mut queue = VecDeque::from([root.clone()]);
+        #[cfg(feature = "computer-plans")]
+        let mut parents = Vec::new();
+        let mut queue = VecDeque::from([(root.clone(), None)]);
         while nodes.len() < limit {
-            let Some(element) = queue.pop_front() else {
+            let Some((element, _parent)) = queue.pop_front() else {
                 break;
             };
             element.check_pid(pid)?;
-            let node = Node::read(&element, nodes.len())?;
-            if !node.secure {
-                queue.extend(element.elements("AXChildren", limit - nodes.len() - queue.len())?);
+            let mut observation = ax::Observation::new(&element);
+            let node = Node::collect(&mut observation, nodes.len(), !window_only)?;
+            if !window_only && !node.secure {
+                queue.extend(
+                    observation
+                        .elements("AXChildren", limit - nodes.len() - queue.len())?
+                        .into_iter()
+                        .map(|e| (e, Some(nodes.len()))),
+                );
             }
+            #[cfg(feature = "computer-plans")]
+            parents.push(_parent);
             elements.push(element);
             nodes.push(node);
         }
@@ -128,6 +202,8 @@ impl Snapshot {
             root,
             nodes,
             elements,
+            #[cfg(feature = "computer-plans")]
+            parents,
             truncated: !queue.is_empty(),
         };
         state.check()?;
@@ -135,6 +211,14 @@ impl Snapshot {
     }
 
     fn unsafe_to_capture(&self) -> bool {
+        self.unsafe_outline()
+            || self
+                .nodes
+                .iter()
+                .any(|node| node.subrole == "UnresolvedGroup")
+    }
+
+    fn unsafe_outline(&self) -> bool {
         self.truncated
             || self.nodes.iter().any(|n| {
                 n.secure
@@ -179,6 +263,15 @@ impl Snapshot {
     }
 
     fn reference(&self, field: &Value) -> Result<&Element> {
+        self.checked_reference(field, false, false)
+    }
+
+    fn checked_reference(
+        &self,
+        field: &Value,
+        _opaque_editor: bool,
+        visible_text: bool,
+    ) -> Result<&Element> {
         let index = self
             .nodes
             .iter()
@@ -187,8 +280,20 @@ impl Snapshot {
         let element = &self.elements[index];
         self.verify_element(element)?;
         let node = Node::read(element, index)?;
+        #[cfg(feature = "computer-plans")]
+        let node = if _opaque_editor && node.incomplete_text && !self.nodes[index].incomplete_text {
+            let mut node = node;
+            planned::editor::omit_missing_description(&mut node, element)?;
+            node
+        } else {
+            node
+        };
         if node != self.nodes[index]
-            || !node.enabled
+            || matches!(
+                node.subrole.as_str(),
+                "UnresolvedButton" | "UnresolvedGroup"
+            )
+            || !(node.enabled || visible_text && node.role == "AXStaticText")
             || !node.bounds.is_some_and(|b| self.window.bounds.contains(b))
         {
             return Err("element_changed");
@@ -297,6 +402,8 @@ impl<T: Clone + PartialEq> Identities<T> {
 pub struct Session {
     last: Option<Snapshot>,
     identities: Identities<Element>,
+    #[cfg(feature = "computer-plans")]
+    planned: planned::PlanState,
 }
 
 impl Session {
@@ -307,9 +414,15 @@ impl Session {
     fn handle(&mut self, r: &Value) -> Result<Value> {
         let cmd = r["cmd"].as_str().ok_or("invalid_request")?;
         if cmd == "health" {
-            return Ok(
-                json!({"ax_trusted":ax::trusted(),"screen_capture":capture::allowed(),"session_unavailable":windows::unavailable()}),
-            );
+            let health = json!({"ax_trusted":ax::trusted(),"screen_capture":capture::allowed(),"session_unavailable":windows::unavailable()});
+            #[cfg(feature = "computer-plans")]
+            if self.planned.listener.is_some() {
+                let mut result = health;
+                result["protocol"] = json!(2);
+                result["interrupt"] = json!(true);
+                return Ok(result);
+            }
+            return Ok(health);
         }
         if windows::unavailable() {
             self.last = None;
@@ -321,7 +434,30 @@ impl Session {
             self.identities.previous.clear();
             return Err("accessibility_denied");
         }
+        #[cfg(feature = "computer-plans")]
+        if self.planned.listener.is_some() {
+            if r["protocol"] != 2 {
+                return Err("incompatible_controller");
+            }
+            return self.plan_request(r, cmd);
+        }
+        if r.get("protocol").is_some() {
+            return Err("incompatible_controller");
+        }
         match cmd {
+            #[cfg(feature = "computer-plans")]
+            "check_capture" => {
+                // A label-only outline is enough for an arrow, never for
+                // an export. This read-only probe has no capture or input
+                // capability and returns no window content to the caller.
+                let state = Snapshot::read(pid(r)?, Some(window_id(r)?), 512)?;
+                state.front()?;
+                if state.unsafe_to_capture() || !capture::allowed() {
+                    return Err("unsafe_capture");
+                }
+                state.check()?;
+                Ok(json!({"screened":true}))
+            }
             "ax_windows" => {
                 Ok(json!({"roots":windows::list(r.get("pid").map(|_|pid(r)).transpose()?)?}))
             }

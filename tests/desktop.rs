@@ -11,8 +11,13 @@ use std::{
 };
 
 fn start(dir: &Path, request: Value) -> Child {
+    start_with_flags(dir, request, &[])
+}
+
+fn start_with_flags(dir: &Path, request: Value, flags: &[&str]) -> Child {
     let mut child = Command::new(env!("CARGO_BIN_EXE_flow"))
         .arg("desktop")
+        .args(flags)
         .current_dir(dir)
         .env_clear()
         .env("HOME", dir)
@@ -46,6 +51,43 @@ fn finish(child: Child) -> Value {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success() && out.stderr.is_empty());
     serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn invalid_key_configuration_never_echoes_credentials_or_becomes_a_task() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Rejection must happen before accessing a Keychain, even on macOS.
+    let request = json!({"op":"byok","action":"save","host":"https://bad.invalid/path",
+                         "model":"fixture","key":"disposable-private-marker"});
+    for flags in [&[][..], &["--plans-only"][..]] {
+        let result = finish(start_with_flags(tmp.path(), request.clone(), flags));
+        assert_eq!(result["event"], "error");
+        assert!(!result.to_string().contains("disposable-private-marker"));
+        assert!(result.get("keyPresent").is_none());
+        assert!(result.get("session").is_none());
+    }
+    assert!(!tmp.path().join("links").exists());
+}
+
+#[test]
+fn a10_plans_only_never_dispatches_a_legacy_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // Empty text keeps even a broken dispatcher from opening a real browser.
+    let browser = json!({"op":"browser","provider":"offline","text":""});
+    let mut malformed = browser.clone();
+    malformed["protocol"] = json!("2");
+    malformed["review_mode"] = json!("plan");
+    for request in [browser, malformed, json!({"op":"cancel"})] {
+        let reply = finish(start_with_flags(dir, request, &["--plans-only"]));
+        assert_eq!(reply["event"], "error");
+        #[cfg(feature = "computer-plans")]
+        assert_eq!(reply["text"], "Invalid v2 task.");
+        #[cfg(not(feature = "computer-plans"))]
+        assert_eq!(reply["text"], "A matching planned task is required.");
+    }
+    let ordinary = finish(start(dir, json!({"op":"cancel"})));
+    assert_eq!(ordinary["event"], "cancelled");
 }
 
 fn script(dir: &Path, name: &str, body: &str) {
@@ -425,6 +467,34 @@ fn voice_chat_counts_the_first_meter_reading_towards_a_short_reply() {
             );
         },
     );
+}
+
+#[test]
+fn spoken_command_needs_no_finish_and_is_withheld_if_the_mic_cannot_be_released() {
+    use fixture::*;
+    // A Computer Use turn only returns words. The separate plan request
+    // must never get a command from a capture that failed to close.
+    let levels = (LEVELS.0, 200, "question");
+    let pause = (VOICE_PAUSE.0, 200, r#"{"transcript":"Open Calculator."}"#);
+    for release in [CANCEL, (CANCEL.0, 409, "private")] {
+        with_host(&[HEALTH, CAPS, START, levels, pause, release], |dir, _| {
+            let mut child = start(dir, json!({"op":"record","autoFinish":true}));
+            wait_for_voice_exit(&mut child);
+            assert_eq!(event(&mut child)["event"], "recording");
+            assert_eq!(event(&mut child)["event"], "transcribing");
+            let result = finish(child);
+            if release == CANCEL {
+                assert_eq!(
+                    result,
+                    json!({"event":"transcript","text":"Open Calculator."})
+                );
+            } else {
+                assert_eq!(result["event"], "error");
+                assert!(!result.to_string().contains("Calculator"));
+                assert!(!result.to_string().contains("private"));
+            }
+        });
+    }
 }
 
 #[test]

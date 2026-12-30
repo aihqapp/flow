@@ -9,7 +9,7 @@ use std::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Launch(Target);
+pub(in crate::computer) struct Launch(Target);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
@@ -156,6 +156,10 @@ impl Launch {
         } else {
             arg
         };
+        installed(name, &Self::roots(name, &home)?).map(Some)
+    }
+
+    fn roots(name: &str, home: &Path) -> Result<Vec<PathBuf>> {
         let mut roots = vec![
             PathBuf::from("/Applications"),
             PathBuf::from("/Applications/Utilities"),
@@ -173,7 +177,7 @@ impl Launch {
             roots.remove(0);
             roots.push(Path::new("/System/Cryptexes/App/System/Applications").canonicalize()?);
         }
-        installed(name, &roots).map(Some)
+        Ok(roots)
     }
 
     pub(super) fn description(&self) -> String {
@@ -184,7 +188,7 @@ impl Launch {
         }
     }
 
-    fn verify(&self) -> Result<()> {
+    pub(in crate::computer) fn verify(&self) -> Result<()> {
         match &self.0 {
             Target::App(path, _) => ensure!(
                 path.canonicalize()? == *path && bundle(path.clone())? == *self,
@@ -208,7 +212,7 @@ impl Launch {
         ensure!(cfg!(target_os = "macos"), "Open requires macOS.");
         self.verify()?;
         if let Target::App(path, _) = &self.0 {
-            let pid = open_app(path)?;
+            let pid = open_app(path, || Ok(()))?;
             self.verify()?;
             return Ok(pid);
         }
@@ -228,8 +232,74 @@ impl Launch {
     }
 }
 
+#[cfg(feature = "computer-plans")]
+impl Launch {
+    // App-only resolution never delegates free-form text to Launch Services,
+    // a URL handler, a shell or the folder-opening command.
+    pub(in crate::computer) fn application(name: &str) -> Result<Self> {
+        let home = dirs::home_dir().context("Cannot locate home directory.")?;
+        let roots = Self::roots(name, &home)?;
+        Self::resolve_application(name, &roots)
+    }
+
+    fn resolve_application(name: &str, roots: &[PathBuf]) -> Result<Self> {
+        // Preserve punctuation in the name. Ignore spaces inserted by speech
+        // recognition, and allow a single extra plural s if unambiguous.
+        let key = |s: &str| crate::visual::normalized(s).replace(' ', "");
+        let mut request = key(name);
+        if request.ends_with(".app") {
+            request.truncate(request.len() - 4);
+        }
+        ensure!(!request.is_empty(), "Missing application name.");
+        let singular = request.strip_suffix('s').filter(|s| s.len() >= 3);
+        let mut exact = Vec::new();
+        let mut plural = Vec::new();
+        for root in roots {
+            let Ok(entries) = fs::read_dir(root) else {
+                continue;
+            };
+            for entry in entries {
+                let file = entry?.file_name();
+                let Some(stem) = file.to_str().and_then(|name| name.strip_suffix(".app")) else {
+                    continue;
+                };
+                let candidate = key(stem);
+                if candidate == request {
+                    exact.push(stem.to_owned());
+                } else if singular == Some(candidate.as_str()) {
+                    plural.push(stem.to_owned());
+                }
+            }
+        }
+        let matches = if exact.is_empty() { plural } else { exact };
+        let [matched] = matches.as_slice() else {
+            bail!("No unique installed app.");
+        };
+        installed(matched, roots)
+    }
+
+    pub(in crate::computer) fn application_path(&self) -> Result<&Path> {
+        let Target::App(path, _) = &self.0 else {
+            bail!("Expected an app.")
+        };
+        Ok(path)
+    }
+
+    pub(in crate::computer) fn open_reviewed(&self, check: impl Fn() -> Result<()>) -> Result<u32> {
+        self.verify()?;
+        let pid = open_app(self.application_path()?, check)?;
+        self.verify()?;
+        Ok(pid)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::computer) fn contains_executable(&self, path: &Path) -> bool {
+        matches!(&self.0, Target::App(_, pins) if pins.iter().any(|pin| pin.path == path))
+    }
+}
+
 #[cfg(target_os = "macos")]
-fn open_app(path: &Path) -> Result<u32> {
+fn open_app(path: &Path, check: impl Fn() -> Result<()>) -> Result<u32> {
     use objc2::{
         class, msg_send,
         runtime::{AnyObject, Bool},
@@ -276,11 +346,13 @@ fn open_app(path: &Path) -> Result<u32> {
             !workspace.is_null() && !url.is_null() && !config.is_null(),
             "Cannot open application."
         );
+        check()?;
         let _: () = msg_send![workspace,openApplicationAtURL:url,configuration:config,completionHandler:&*completed];
         Ok::<_, anyhow::Error>(())
     })?;
     let started = std::time::Instant::now();
     while started.elapsed() < Duration::from_secs(10) {
+        check()?;
         ensure!(!crate::interrupted(), "Cancelled");
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(Some(pid)) => return Ok(pid),
@@ -292,7 +364,7 @@ fn open_app(path: &Path) -> Result<u32> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn open_app(_: &Path) -> Result<u32> {
+fn open_app(_: &Path, _: impl Fn() -> Result<()>) -> Result<u32> {
     bail!("Open requires macOS.")
 }
 

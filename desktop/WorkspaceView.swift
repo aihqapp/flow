@@ -4,14 +4,27 @@ struct WorkspaceView: View {
     @ObservedObject var model: VoiceModel
     @ObservedObject var listener: ContinuousListener
 
+    private final class EditorChoice: ObservableObject { @Published var reviewed = false }
+    @StateObject private var editor = EditorChoice()
+    private var planning: Bool { model.mode == .computer && model.options.usesPlan }
+    private var desktopEntry: Bool {
+        planning && model.computerMode == .tasks &&
+            (model.conversationActive || (!editor.reviewed && model.idle && model.task == nil && model.text.isEmpty &&
+             !listener.active && listener.reply.isEmpty && !model.needsTarget))
+    }
+    private var showListening: Bool {
+        !model.conversationActive && model.mode == .computer && model.computerMode == .tasks &&
+            (!planning || listener.active || !listener.error.isEmpty || !listener.reply.isEmpty)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            header
+            header.disabled(model.conversationActive)
             Rectangle().fill(Color.hairline).frame(height: 1)
             if model.mode == .ask && model.grillLab && model.project != nil && !model.historyUnavailable {
                 GrillToolbar(model: model)
             }
-            if model.mode == .computer && model.computerMode == .tasks {
+            if showListening {
                 ContinuousBar(listener: listener, model: model)
                 Divider()
             }
@@ -29,19 +42,24 @@ struct WorkspaceView: View {
                         .buttonStyle(.plain).accessibilityLabel("Dismiss")
                 }.font(.system(size: 13)).padding(.horizontal, 32).padding(.vertical, 10)
             }
-            if ![.reviewing, .paused, .task].contains(model.phase) {
+            if !desktopEntry && ![.reviewing, .paused, .task].contains(model.phase) && (!planning || model.canCompose || !model.idle) {
                 Composer(model: model, listening: listener.active, holding: listener.holding).padding(.horizontal, 28).padding(.bottom, 19)
             }
         }.background(Color.paper)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onChange(of: model.mode) { model.showingTools = false }
+        .onChange(of: model.mode) { model.showingTools = false; editor.reviewed = false }
         .foregroundStyle(Color.ink).tint(Color.violet).ignoresSafeArea()
         .sheet(isPresented: $model.showTaskHistory) {
             TaskHistoryView(executable: model.flowExecutable, replay: model.replayTask)
         }
         .onChange(of: model.surface) { listener.stop(); listener.reply = "" }
         .onChange(of: model.showTaskHistory) { if model.showTaskHistory { listener.stop() } }
-        .onDisappear { listener.stop() }
+        .onDisappear {
+#if FLOW_COMPUTER_PLANS
+            if model.conversationActive { FlowWorkspace.shared.stopConversation() }
+#endif
+            listener.stop()
+        }
         .sheet(isPresented: $model.showController) { ControllerSheet(model: model) }
         .sheet(isPresented: $model.showWatches) { WatchSheet(model: model) }
         .onChange(of: model.matchedCount) {
@@ -71,20 +89,53 @@ struct WorkspaceView: View {
                             Image(systemName: "chevron.down").font(.caption2.bold())
                         }.foregroundStyle(Color.violet).font(.system(size: 13, weight: .semibold))
                     } else {
-                        Label("Task tools", systemImage: "clock.arrow.circlepath").font(.system(size: 13, weight: .medium))
+                        Label("Task tools", systemImage: planning ? "slider.horizontal.3" : "clock.arrow.circlepath")
+                            .font(.system(size: 13, weight: .medium))
                     }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(model.mode == .ask ? "Conversations" : "Task tools")
                 .accessibilityValue(model.mode == .ask ? "\(model.names.count) saved" : "")
                 .popover(isPresented: $model.showingTools, arrowEdge: .bottom) {
-                    Sidebar(model: model, showing: $model.showingTools).frame(width: model.mode == .ask ? 340 : 284, height: 500)
+                    if planning {
+                        ScrollView {
+                            if model.computerMode == .tasks && model.idle && !listener.active {
+                                HStack {
+                                    if desktopEntry {
+                                        TargetMenu(model: model, targets: model.targets, changing: true,
+                                                   pinned: { editor.reviewed = true; model.showingTools = false })
+                                            .disabled(model.connecting)
+                                    }
+                                    Spacer()
+                                    Button(editor.reviewed ? "Back to desktop" : "Reviewed task editor") {
+                                        editor.reviewed.toggle()
+                                        model.showingTools = false
+                                    }.buttonStyle(ActionStyle()).disabled(!model.text.isEmpty)
+                                }.padding(.horizontal, 16).padding(.top, 12)
+                            }
+                            Sidebar(model: model, showing: $model.showingTools, listener: listener)
+                                .lineLimit(nil)
+                        }.frame(width: 396, height: 460).background(Color.rail)
+                    } else {
+                        Sidebar(model: model, showing: $model.showingTools, listener: listener)
+                            .frame(width: model.mode == .ask ? 340 : 284, height: 500)
+                    }
                 }
                 if model.mode == .ask {
                     Text(model.project.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "No project selected")
                         .help(model.project?.path ?? "Choose a Git checkout")
+                } else if desktopEntry && !model.options.browser && model.target?.isPractice != true {
+                    Text("Computer Use")
+                } else if model.task?.options.applications == true {
+                    Text("Open apps on this Mac")
                 } else if model.options.browser {
                     Text("Private browser session")
+                } else if planning && model.autoTargets, let task = model.task, task.redo == nil {
+                    Text(verbatim: "\(task.target.name)  ·  PID \(task.target.id)")
+                } else if planning && model.autoTargets {
+                    Text("Automatic app selection")
+                } else if planning, let target = model.target, let window = model.options.windowID {
+                    Text(verbatim: "\(target.name)  ·  PID \(target.id)  ·  Window #\(window)")
                 } else {
                     Text(verbatim: model.target.map { "\($0.name)  ·  PID \($0.id)" } ?? "No app selected")
                 }
@@ -106,6 +157,12 @@ struct WorkspaceView: View {
                     Button(action: chooseProject) {
                         Label("Change project", systemImage: "folder")
                     }.buttonStyle(ActionStyle()).disabled(!model.idle || model.loading)
+                }
+            } else if planning {
+                if !desktopEntry && model.idle && !model.needsTarget && (model.computerMode == .tasks || model.ready) {
+                    TargetMenu(model: model, targets: model.targets, changing: true)
+                        .disabled(listener.active || model.connecting)
+                        .help(listener.active ? "Stop the mic before choosing an app." : "Choose a running app, try Practice or open a private browser.")
                 }
             } else {
                 Picker("Control mode", selection: Binding(get: { model.surface }, set: model.selectSurface)) {
@@ -172,10 +229,22 @@ struct WorkspaceView: View {
     }
 
     @ViewBuilder private var computerContent: some View {
+        if desktopEntry {
+#if FLOW_COMPUTER_PLANS
+            ComputerConversationEntry(model: model)
+#endif
+        } else {
+            taskContent
+        }
+    }
+
+    @ViewBuilder private var taskContent: some View {
         if let task = model.task {
-            TaskView(task: task, dismiss: model.dismissTask, listener: listener)
+            TaskView(task: task, model: model, dismiss: model.dismissTask, listener: listener)
         } else if model.phase == .reviewing || model.phase == .paused {
             SequenceView(model: model, id: model.reviewID).id(model.reviewID)
+        } else if planning && model.canCompose {
+            PlannedDraft(model: model, listener: listener)
         } else if model.options.browser {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -189,7 +258,7 @@ struct WorkspaceView: View {
                             Label("Planner · " + model.options.plannerLabel, systemImage: "slider.horizontal.3")
                         }.popover(isPresented: $model.showPlanner) { PlannerSettings(options: $model.options) }
                     }.buttonStyle(ActionStyle())
-                    BrowserHelp()
+                    BrowserHelp(usesPlan: model.options.usesPlan)
                 }.frame(maxWidth: .infinity, alignment:.leading).padding(28)
             }.disabled(!model.idle)
         } else if model.controller == nil {
@@ -199,7 +268,15 @@ struct WorkspaceView: View {
                     Label("Permissions", systemImage: "lock.shield")
                 }.buttonStyle(ActionStyle())
                 Button("Check again", action: model.connect).buttonStyle(ActionStyle(main: true))
+                if model.options.usesPlan { browserButton }
             }.disabled(model.connecting)
+        } else if model.options.usesPlan {
+            Intro(title: "Choose an app for button commands",
+                  caption: "Select a running app or try Flow Practice. Turn off Button commands only in Task tools to speak freely.") {
+                TargetMenu(model: model, targets: model.targets)
+                Button("Open practice window", action: model.practice).buttonStyle(ActionStyle())
+                browserButton
+            }.disabled(!model.idle)
         } else if model.computerMode == .tasks && model.target != nil {
             TaskSetup(model: model).disabled(!model.idle)
         } else {
@@ -211,6 +288,12 @@ struct WorkspaceView: View {
                 TargetMenu(model: model, targets: model.targets)
             }.disabled(!model.idle)
         }
+    }
+
+    private var browserButton: some View {
+        Button { model.selectSurface(.browser) } label: {
+            Label("Browser", systemImage: "globe")
+        }.buttonStyle(ActionStyle())
     }
 
     private var computerCaption: String {
@@ -228,28 +311,143 @@ struct WorkspaceView: View {
 private struct TargetMenu: View {
     @ObservedObject var model: VoiceModel
     @ObservedObject var targets: Targets
+    var changing = false
+    var pinned: (() -> Void)? = nil
     var body: some View {
         Menu {
+            if changing {
+                if !model.autoTargets {
+                    Button("Automatic app selection", action: model.useAutomaticTarget)
+                }
+                if !model.options.browser {
+                    Button("Browser") { model.selectSurface(.browser) }
+                }
+                Button("Open practice window") {
+                    if model.options.browser { model.selectSurface(.tasks) }
+                    model.practice()
+                }
+                Divider()
+            }
             ForEach(targets.apps) { app in
-                Button { model.selectTarget(app) } label: {
-                    Text("\(app.name)  ·  \(app.id)")
+                if !changing || !app.isPractice {
+                    Button {
+                        if model.options.browser { model.selectSurface(.tasks) }
+                        model.selectTarget(app)
+                        pinned?()
+                    } label: {
+                        Text("\(app.name)  ·  \(app.id)")
+                    }
                 }
             }
             Divider()
             Button("Refresh apps", action: targets.refresh)
         } label: {
-            Label("Choose app", systemImage: "macwindow")
+            Label(changing && !model.autoTargets ? "Change target" : "Choose app", systemImage: "macwindow")
         }.menuStyle(.borderlessButton).fixedSize()
         .padding(.horizontal, 14).frame(height: 36)
+        .background(model.options.usesPlan && !changing ? Color.wash : Color.clear, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.hairline).allowsHitTesting(false))
+    }
+}
+
+private struct PlannedDraft: View {
+    @ObservedObject var model: VoiceModel
+    @ObservedObject var listener: ContinuousListener
+
+    private var example: String? {
+        if model.autoTargets { return "Open Calculator" }
+        if model.options.browser { return "Open https://example.org, then read page" }
+        return model.target?.isPractice == true ? "Click Blue, then click Green" : nil
+    }
+
+    private var instruction: (title: String, hint: String) {
+        if model.phase == .recording || (listener.recording && listener.holding) {
+            return model.text.isEmpty
+                ? ("Listening", "Pause when you’re done. Flow will prepare a plan for your approval.")
+                : ("Adding to your draft", "Pause when you’re done. Check the combined text before choosing Review task.")
+        }
+        if model.phase == .inspecting {
+            return ("Checking the window", "Choose a control to add it to your draft.")
+        }
+        if model.phase == .starting || listener.state == .starting {
+            return ("Starting the microphone", "Wait for Listening, then speak your task.")
+        }
+        if model.phase == .transcribing || listener.state == .transcribing {
+            return ("Checking what you said", "You’ll see the request before Flow takes action.")
+        }
+        if model.needsTarget {
+            return ("Which app should Flow use?", listener.active
+                    ? "Stop the mic to choose a running app. Your draft will stay here."
+                    : "Choose the app you meant so Flow can prepare this request.")
+        }
+        if listener.recording && model.text.isEmpty {
+            return ("What would you like to do?", "Speak a command and pause. You’ll review the plan before it runs.")
+        }
+        if !model.text.isEmpty {
+            return ("Check your draft", "Choose Review task to prepare a plan, or press ⌘Return.")
+        }
+        if model.autoTargets {
+            return ("What would you like to do?", listener.active
+                    ? "Resume the mic to speak, or type your task below."
+                    : "Click Speak and name an app or describe your task. Pause to see the plan.")
+        }
+        let title = model.options.browser ? "What should Flow do in the browser?" :
+            "What should Flow do in " + (model.target?.name ?? "this app") + "?"
+        return (title, listener.active
+                ? "Type a task below or resume the mic to speak."
+                : "Click Speak and pause when you’re done, or type a task below.")
+    }
+
+    var body: some View {
+        let step = instruction
+        VStack(spacing: 12) {
+            Spacer(minLength: 0)
+            if model.autoTargets && model.idle && model.text.isEmpty && !listener.active && model.error.isEmpty {
+                ViewThatFits(in: .vertical) {
+                    Wave()
+                    Color.clear.frame(height: 0)
+                }
+            }
+            Text(verbatim: step.title).font(.system(size: 26, weight: .semibold, design: .rounded))
+                .lineLimit(2).accessibilityAddTraits(.isHeader)
+            Text(step.hint).font(.system(size: 14)).foregroundStyle(Color.muted)
+            if model.needsTarget {
+                TargetMenu(model: model, targets: model.targets)
+                    .disabled(listener.active || model.connecting || !model.idle)
+            } else if model.options.browser {
+                Text("Start with a public URL. Flow opens a temporary browser to prepare the task.")
+                    .foregroundStyle(Color.muted)
+            } else if model.computerMode == .buttons {
+                Text("Button commands only. Change this in Task tools.").foregroundStyle(Color.muted)
+            }
+            if let example, model.idle && model.text.isEmpty && !listener.active && !model.needsTarget {
+                Button {
+                    model.draft = example
+                    if model.autoTargets { model.submit() }
+                } label: {
+                    Label("Try “" + example + "”", systemImage: "text.badge.plus")
+                }.buttonStyle(ActionStyle()).help(model.autoTargets ? "Prepare an example for review" : "Use this example as an editable draft")
+            }
+            if model.options.localVision || model.options.requestsPlannerImage || model.options.allowSwitch {
+                Text([model.options.localVision ? "Local vision on" : nil,
+                      model.options.requestsPlannerImage ? "Masked layout on review" : nil,
+                      model.options.allowSwitch ? "App switching on approval" : nil]
+                    .compactMap { $0 }.joined(separator: " · "))
+                    .foregroundStyle(Color.violet)
+            }
+            Spacer(minLength: 0)
+        }.font(.callout).lineSpacing(3).multilineTextAlignment(.center)
+            .padding(.horizontal, 24).frame(maxWidth: .infinity)
     }
 }
 
 private struct TaskSetup: View {
     @ObservedObject var model: VoiceModel
 
-    private let examples = ["Click Blue, then click Green", "Set Note to hello", "Type hello", "Press Command+Z", "Scroll down",
-                            "Wait for Blue", "Watch for Blue then click Green", "Read window", "Undo"]
+    private var examples: [String] {
+        ["Click Blue, then click Green", "Set Note to hello", "Type hello", "Press Command+Z", "Scroll down",
+         "Wait for Blue", "Watch for Blue then click Green", "Read window", "Undo"]
+    }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -289,6 +487,48 @@ private struct TaskSetup: View {
     }
 }
 
+struct PlanOptions: View {
+    @ObservedObject var model: VoiceModel
+    private final class WindowSelection: ObservableObject { @Published var windows = [Targets.Window]() }
+    @StateObject private var menu = WindowSelection()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("Approve each action", isOn: Binding(
+                get: { model.reviewMode == .action }, set: model.setApproveEachAction))
+            Text("This setting applies to the reviewed editor. The desktop conversation only asks before risky actions.")
+                .foregroundStyle(Color.muted)
+            if !model.options.browser && model.target != nil {
+                Menu(model.options.windowID.map { "Window #\($0)" } ?? "Choose window") {
+                    Button("Only visible window") { choose(nil) }
+                    ForEach(menu.windows) { window in
+                        Button(window.label) { choose(window.id) }
+                    }
+                    Divider()
+                    Button("Refresh windows", action: refresh)
+                }.fixedSize().onChange(of: model.target, initial: true) { refresh() }
+            }
+            if model.ready && model.computerMode != .buttons {
+                Toggle("Use local vision", isOn: $model.options.localVision)
+                Text("Allow temporary captures of this target for this task when labels are missing. Captures stay on this Mac.")
+                    .foregroundStyle(Color.muted)
+                if model.options.localVision && !model.options.browser {
+                    Text("For an unlabeled rectangle tool, try “Click this” and choose the identified control.")
+                        .foregroundStyle(Color.muted)
+                }
+            }
+        }.font(.callout).toggleStyle(.checkbox)
+    }
+
+    private func refresh() {
+        menu.windows = model.target.map { model.targets.windows(for: $0) } ?? []
+    }
+
+    private func choose(_ id: UInt32?) {
+        model.options.selectWindow(id)
+    }
+}
+
 private struct PlannerSettings: View {
     @Binding var options: TaskOptions
     @Environment(\.dismiss) private var dismiss
@@ -303,7 +543,9 @@ private struct PlannerSettings: View {
             }.pickerStyle(.segmented).labelsHidden()
                 .onChange(of: options.planner) { options.vision = false }
             if options.planner == .offline {
-                Text("Use commands such as “Click Blue” or “Scroll down” without sharing window content with a model.")
+                Text(options.usesPlan
+                     ? "Use exact commands such as “Click Blue” or “Read Status” without sharing content with a model."
+                     : "Use commands such as “Click Blue” or “Scroll down” without sharing window content with a model.")
             } else if options.planner == .cli && !options.validProvider {
                 Text("\(options.cliLabel) is unavailable for planning. Choose another CLI in General → AI provider.")
                     .foregroundStyle(.orange)
@@ -311,21 +553,38 @@ private struct PlannerSettings: View {
                 if options.planner == .local {
                     TextField("Port and model, e.g. 1234/my-model", text: $options.localModel)
                         .textFieldStyle(.roundedBorder)
+                        .onChange(of: options.localModel) {
+                            if options.usesPlan { options.vision = false }
+                        }
                 }
-                Text("This model can receive the task, replies and window content. Only choose a provider you trust.")
-                if !options.browser {
-                    if options.supportsImages {
+                if options.usesPlan {
+                    Text("Exact commands stay local. When planning is needed, review the goal and control details before sharing.")
+                    if options.planner == .local {
+                        Text("A local server can forward data. Choose one you trust.").foregroundStyle(Color.muted)
+                    }
+                } else {
+                    Text("This model can receive the task, replies and window content. Only choose a provider you trust.")
+                }
+                if !options.browser && !options.buttons {
+                    if options.usesPlan && options.supportsImages {
+                        Toggle("Offer a masked layout for this task", isOn: $options.vision)
+                            .disabled(!options.validProvider)
+                        Text("After review, share at most one image showing the layout of shared controls. App pixels and local vision captures stay private.")
+                            .font(.callout).foregroundStyle(Color.muted)
+                    } else if options.supportsImages {
                         Toggle("Include window screenshots", isOn: $options.vision)
                     } else {
                         Text("\(options.cliLabel) receives text only. Screenshots are off.").foregroundStyle(Color.muted)
                     }
                 }
             }
-            if !options.browser {
+            if !options.browser && !options.buttons {
                 Divider()
                 Toggle("Allow switching apps after approval", isOn: $options.allowSwitch)
-                Text("Use “Focus” followed by the running app’s name to request a switch.")
-                    .foregroundStyle(Color.muted)
+                Text(options.usesPlan
+                     ? "For this task, use “Switch to” followed by a running app’s name. Confirm the switch and review actions in the new window."
+                     : "Use “Focus” followed by the running app’s name to request a switch.")
+                    .font(.callout).foregroundStyle(Color.muted)
             }
             HStack { Spacer(); Button("Done") { dismiss() }.buttonStyle(ActionStyle(main: true)) }
         }.frame(width: 340).fixedSize(horizontal: false, vertical: true).padding(20)
@@ -379,7 +638,9 @@ private struct ControllerSheet: View {
             Text("Computer Use permissions").font(.title2.weight(.semibold))
             Text("Enable Flow Voice in System Settings under Privacy & Security → Accessibility. If prompted, allow its bundled flow-control helper. Then check again.")
             Link("Open Accessibility settings", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-            Text("Screen Recording is only needed to include window screenshots in model requests.")
+            Text(model.options.usesPlan
+                 ? "Screen Recording allows optional local vision to check the selected window. Those captures stay on this Mac."
+                 : "Screen Recording is only needed to include window screenshots in model requests.")
             Link("Open Screen Recording settings", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
             HStack {
                 Spacer()

@@ -49,8 +49,9 @@ The shared sidebar stays visible across these panes, settings, Labs and
 Meetings. The former second workspace window is superseded. Flow Practice
 is a separate, opt-in test target. Helpers provide the Rust task engine
 and native controller. By default, voice input produces a draft for
-review. Only an explicitly started hands-free session in Ask can send
-speech automatically. Computer Use retains its separate approvals.
+review. Ask hands-free and the personal Computer Use desktop conversation
+are explicitly started sessions that accept speech automatically. Each has
+its own microphone lifetime and interruption rules.
 
 - Every pane has an appearance switch, a bell for current issues and
   access to the existing Google sync sheet. The switch uses Labs → Appearance.
@@ -91,7 +92,11 @@ speech automatically. Computer Use retains its separate approvals.
   a pinned app and window, one approval per step and no automatic retry.
   Flow Practice reports count and order. Pause and replan affect pending
   steps only.
-- Desktop Flow Tasks uses Rust for local commands, planning, control,
+- The personal Computer Use build tries local commands first. It offers
+  the default CLI when a proposal is needed and asks before sharing.
+  Save a loopback model or an HTTPS API provider in **Task tools → AI settings**
+  or keep AI off. This choice applies only to Computer Use on this Mac.
+- Standard desktop Flow Tasks uses Rust for local commands, planning, control,
   verification, clarification, approvals and recovery. Choose offline,
   the default CLI or an OpenAI-compatible loopback model. Native actions start with a selected window. Browser sessions use a fresh Chromium profile. A switch requires opt-in and step approval.
   Numbered controls and local background watches are available. No
@@ -104,6 +109,61 @@ speech automatically. Computer Use retains its separate approvals.
   with continuous listening, and opt-in local task history. Native undo
   spans tasks, with a separate persistence option. Browser undo ends with
   the session. Neither can reverse arbitrary website or app side effects.
+
+### Internal Computer Use build
+
+Read [ADR 0002](adr/0002-floating-conversation.md) for the floating
+conversation decisions and implementation plan, then resume at the
+[current checkpoint](skydive.md#current-checkpoint).
+The 30 December test carried synthesized speech through follow-up actions,
+verified results and audio playback in real apps. The physical microphone,
+takeover, provider-dependent goals and a matched manual comparison remain
+open. Keep the missed arrow and interrupted utterance in the evaluation.
+
+The user chose a floating mark and status pill for a separate Mac test
+build. The [desktop conversation](computer-use.md#desktop-conversation)
+must handle routine requests without approval. Only a step that poses a
+critical risk should require approval. It must stay
+interruptible across corrections, leave the underlying app usable and
+place temporary guidance on the verified target. The existing installed app
+stays in place during evaluation.
+
+The [earlier measurements](computer-use-results.md) cover the reviewed
+editor and disposable fixtures. They do not establish the live performance
+of the desktop conversation.
+
+The floating conversation resolves supported actions locally, including
+named pointer movement, selection, window sizing and visible value changes.
+It rechecks a reference against the current window before acting. A
+plan in the reviewed editor can span verified panel changes and exact, pre-reviewed
+same-origin destinations. Unseen destinations need review. It supports
+separately reviewed window changes, a masked planning layout, same-document
+browser resume, private drafts, confirmed single-field submissions and a
+guarded drag in compatible vector and bitmap editors. A read can use a
+locally reviewed single-tab route or ask for a compact navigation plan.
+The earlier plan and individual review modes remain available in the
+reviewed editor. The personal build has no Classic fallback. The standard
+build retains its previous behavior.
+
+General application coverage, first-use recognition time and comparison
+with manual work remain open.
+
+### Computer Use follow-up work
+
+The user deferred these improvements to future updates.
+
+- Reduce cold recognition startup and AI planning time further.
+- Improve browser completion rates with takeover detection active. Count
+  interruptions separately and include them in the total attempts.
+- Extend drawing to opaque canvases in arbitrary apps without hardcoding
+  flows or weakening accuracy. Require evidence of the tool and its effect
+  before input and verify the entire result afterward.
+
+After changes, rerun all [27 acceptance groups](computer-use-acceptance.md)
+and the live Codex tests in disposable native and browser windows. Compare
+clicking, drawing and settings reads with the [recorded baseline](computer-use-results.md).
+Include planning and visual verification time, separate cold and warm
+starts, and report wrong actions, false successes and stops.
 
 ## Feature ownership and remaining differences
 

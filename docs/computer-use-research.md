@@ -1,5 +1,9 @@
 # Improving Computer Use in Flow Voice
 
+**Start with the [Skydive interaction reference](skydive.md).** It records the intended experience and the user's 29 December demonstration. The earlier study below examined source code and tested Flow in isolation. It did not measure the experience of giving a request, watching the work and changing direction mid-task.
+
+The projects’ own examples show how this can feel. [Freefall](https://github.com/walidboulanouar/freefall/blob/9c899c04a16f013cac4e5ec325580dcf4c4253e4/README.md#L36) accepts a spoken request from any app. [ThinkFlowLab’s openSkydive](https://github.com/ThinkFlowLab/openSkydive/blob/b7eea9de7eb18841630e300ae3ed9477ae3e1935/README.md#L272-L273) shows a shortcut opening the command bar and a review just before form submission. [BUADive](https://github.com/AliSharjeell/BUADive/blob/fca26c6c54c5edee82b6a425a6e28b1ae357288e/README.md#L60-L64) describes interrupting a drawing to open Calculator, then checking the screen before resuming.
+
 **Initial research · 28 December 2026**
 
 > [ADR 0001](adr/0001-computer-use-plans.md) updates the recommendation below. It prioritizes local verification and one approval for routine actions. The trials and source comparisons here document the starting point.

@@ -71,8 +71,16 @@ struct SequenceView: View {
 
 struct TaskView: View {
     @ObservedObject var task: FlowTask
+    @ObservedObject var model: VoiceModel
     let dismiss: () -> Void
     @ObservedObject var listener: ContinuousListener
+    private final class Edit: ObservableObject {
+        @Published var prompt: UUID?
+        @Published var draft = ""
+    }
+    @StateObject private var edit = Edit()
+    private var editing: Bool { edit.prompt == task.promptID }
+    private var speechPending: Bool { listener.holding || !listener.reply.isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -80,8 +88,15 @@ struct TaskView: View {
                 if task.stage == .working || task.stage == .stopping {
                     ProgressView().controlSize(.small)
                 }
-                Text(task.stage.rawValue).font(.system(size: 21, weight: .semibold)).foregroundStyle(Color.violet)
+                Text(task.title).font(.system(size: 21, weight: .semibold)).foregroundStyle(Color.violet)
                 Spacer()
+                if task.plan != nil && ![.stopping, .finished, .failed].contains(task.stage) {
+                    Toggle("Approve each action", isOn: Binding(
+                        get: { model.reviewMode == .action }, set: model.setApproveEachAction))
+                        .toggleStyle(.checkbox).font(.callout)
+                        .disabled(speechPending || !task.canChangeReviewMode)
+                        .help("Changing review mode pauses this task. Resume to review the remaining work again.")
+                }
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -116,8 +131,44 @@ struct TaskView: View {
                         Text("Review each step before it runs. Stopping cannot undo a completed action.")
                             .foregroundStyle(Color.muted)
                     } else {
-                        Text(verbatim: task.status).font(.system(size: 15, weight: .medium))
-                        if task.stage == .approval {
+                        if task.plan?.review == nil || task.status != task.goal {
+                            Text(verbatim: task.status).font(.system(size: 15, weight: .medium))
+                        }
+                        if let plan = task.plan {
+                            if let warning = task.cleanupWarning {
+                                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                            }
+                            if task.stage == .failed && plan.pendingMode != nil {
+                                Text("Flow couldn’t continue after the mode change. Check the target and request only the remaining work.")
+                                    .foregroundStyle(Color.muted)
+                            }
+                            if let review = plan.review {
+                                PlanReviewView(task: task, review: review)
+                            }
+                            if ![.stopping, .finished, .failed].contains(task.stage) {
+                                if task.options.localVision {
+                                    Button("Stop and turn off local vision", action: model.disableLocalVision)
+                                }
+                                if task.sharedWithPlanner {
+                                    Button("Stop and revoke planner sharing", action: model.stopSharing)
+                                        .help("Prevent further sharing for this task. Information already sent cannot be recalled.")
+                                }
+                            }
+                            if !plan.receipts.isEmpty {
+                                Text("Recorded steps").font(.headline)
+                                ForEach(plan.receipts, id: \.ordinal) { receipt in
+                                    let row = plan.reviewed[receipt.ordinal]
+                                    let target = row.map { $0.target + " · " } ?? ""
+                                    Text(verbatim: "\(receipt.ordinal). " + target + receipt.outcome.replacingOccurrences(of: "_", with: " "))
+                                        .foregroundStyle(Color.muted)
+                                }
+                            }
+                            if task.stage == .failed && plan.receipts.count < plan.total {
+                                Text("\(plan.total - plan.receipts.count) remaining steps have no receipt. Check the target before retrying.")
+                                    .foregroundStyle(Color.muted)
+                            }
+                        } else if task.stage == .approval {
                             ForEach(task.actions.indices, id: \.self) { index in
                                 let action = task.actions[index]
                                 VStack(alignment: .leading, spacing: 6) {
@@ -152,13 +203,34 @@ struct TaskView: View {
                     Spacer()
                     ApprovalButton(title: task.redo == nil ? "Start task" : "Review action", action: task.start).disabled(listener.holding)
                 case .finished, .failed:
+                    if let step = task.undoableStep {
+                        Button("Review Undo for step \(step)…") { model.reviewUndo(for: task) }
+                    }
+                    if task.stage == .failed && task.options.applications
+                        && task.receipts.isEmpty && task.cleanupWarning == nil {
+                        Button("Edit command", action: model.editFailedCommand).disabled(speechPending)
+                        if let name = model.suggestedApplication(for: task) {
+                            Button { model.reviewSuggestedApplication(name) } label: {
+                                Text(verbatim: "Review opening " + name + " instead")
+                            }.disabled(speechPending)
+                        }
+                    }
                     Spacer()
+                    if task.stage == .finished && task.plan != nil && !listener.active {
+                        Button {
+                            dismiss()
+                            if model.canCompose { model.record() }
+                        } label: {
+                            Label("Speak next", systemImage: "mic.fill")
+                        }
+                        .keyboardShortcut("r", modifiers: [.command, .shift])
+                    }
                     Button("Done", action: dismiss).buttonStyle(ActionStyle(main: true))
                 default:
-                    Button("Stop task", action: task.stop).keyboardShortcut(.cancelAction)
+                    Button(task.plan?.review == nil ? "Stop task" : "Cancel", action: task.stop).keyboardShortcut(.cancelAction)
                         .disabled(task.stage == .stopping)
                     Spacer()
-                    if task.redo == nil && task.stage == .working {
+                    if task.redo == nil && task.stage == .working && task.plan?.interruptPending != true {
                         Button("Pause") { task.respond(.pause) }
                     } else if task.redo == nil && (task.stage == .approval || task.stage == .question) {
                         let id = task.promptID
@@ -166,8 +238,19 @@ struct TaskView: View {
                     }
                     if task.stage == .approval {
                         let id = task.promptID
-                        Button("Skip step") { task.respond(.deny, prompt: id) }
-                        ApprovalButton(title: "Approve once") { task.respond(.approve, prompt: id) }.id(id).disabled(listener.holding)
+                        if task.plan != nil {
+                            Button(editing ? "Discard edit" : "Edit") {
+                                edit.draft = task.receipts.isEmpty ? task.goal : ""
+                                edit.prompt = editing ? nil : id
+                            }.disabled(speechPending)
+                            Button("Deny") { task.respond(.deny, prompt: id) }
+                                .help("Decline this request and discard the remaining steps.")
+                        } else { Button("Skip step") { task.respond(.deny, prompt: id) } }
+                        if !editing {
+                            ApprovalButton(title: task.plan?.review?.kind.button ?? "Approve once") {
+                                task.respond(.approve, prompt: id)
+                            }.id(id).disabled(listener.holding || (task.plan != nil && !listener.reply.isEmpty))
+                        }
                     }
                 }
             }.buttonStyle(ActionStyle())
@@ -176,9 +259,28 @@ struct TaskView: View {
 
     @ViewBuilder private var responses: some View {
         switch task.stage {
+        case .approval:
+            if editing {
+                let id = task.promptID
+                HStack {
+                    TextField("New instructions for the remaining work…", text: $edit.draft, axis: .vertical)
+                        .lineLimit(1...4).textFieldStyle(.roundedBorder)
+                    Button("Replan") { task.respond(.replan, text: edit.draft, prompt: id) }
+                        .buttonStyle(ActionStyle(main: true)).disabled(!FlowTask.accepts(edit.draft))
+                }.disabled(speechPending)
+            }
         case .question:
             let id = task.promptID
-            let followup = task.options.browser && task.status.hasPrefix("Browser session")
+            let followup = task.plan == nil && task.options.browser && task.status.hasPrefix("Browser session")
+            if let choices = task.plan?.review?.choices, !choices.isEmpty {
+                Menu("Choose an option") {
+                    ForEach(choices.indices, id: \.self) { index in
+                        Button { task.respond(.answer, text: String(index + 1), prompt: id) } label: {
+                            Text(verbatim: choices[index])
+                        }
+                    }
+                }.id(id).disabled(speechPending)
+            }
             if followup {
                 HStack {
                     ForEach(["Undo last", "Redo", "Finish"], id: \.self) { label in
@@ -189,16 +291,31 @@ struct TaskView: View {
             ReplyBox(hint: followup ? "Next browser command…" : "Answer Flow’s question…",
                      submit: followup ? "Continue" : "Answer", listening: listener.active) {
                 task.respond(.answer, text: $0, prompt: id)
-            }.id(id)
+            }.id(id).disabled(task.plan != nil && speechPending)
         case .working:
-            if task.redo == nil {
+            if task.redo == nil && task.plan == nil {
                 ReplyBox(hint: "Change the plan…", submit: "Replan", listening: listener.active) { task.respond(.replan, text: $0) }
+            } else if task.plan?.binding != nil && task.plan?.interruptPending == false {
+                ReplyBox(hint: "Replace the remaining work…", submit: "Replan", listening: listener.active,
+                         allowRecording: false) { task.respond(.replan, text: $0) }
+                    .disabled(speechPending)
             }
         case .paused:
-            Text("You can take over now. Check the window before resuming or replace the remaining plan.")
-                .foregroundStyle(Color.muted)
+            if task.options.applications {
+                Text("Resume to review the remaining apps, or replace them with a new Open command.")
+                    .foregroundStyle(Color.muted)
+            } else if task.plan != nil && task.options.browser {
+                Text("Flow will recheck the same tab and document. Resume to review the remaining actions again, or replace those steps.")
+                    .foregroundStyle(Color.muted)
+            } else {
+                Text(task.plan == nil
+                     ? "You can take over now. Check the window before resuming or replace the remaining plan."
+                     : "Check the target. Resume to review the remaining work again, or enter new instructions for just those steps.")
+                    .foregroundStyle(Color.muted)
+            }
             ReplyBox(hint: "New instructions or commands…", submit: "Replan & resume",
-                     whenEmpty: "Resume", listening: listener.active) { task.respond(.resume, text: $0) }.disabled(listener.holding)
+                     whenEmpty: "Resume", listening: listener.active) { task.respond(.resume, text: $0) }
+                .disabled(listener.holding || (task.plan != nil && !listener.reply.isEmpty))
         default: EmptyView()
         }
     }
@@ -210,6 +327,7 @@ private struct ReplyBox: View {
     let submit: String
     var whenEmpty: String?
     let listening: Bool
+    var allowRecording = true
     let send: (String) -> Void
     @StateObject private var voice = VoiceModel()
     private var text: String { voice.text }
@@ -222,7 +340,11 @@ private struct ReplyBox: View {
             }
             HStack {
                 if voice.idle {
-                    Button { voice.recordReply() } label: { Label("Record", systemImage: "mic.fill") }.disabled(listening)
+                    if allowRecording {
+                        Button { voice.recordReply(autoFinish: TaskOptions.plansEnabled) } label: {
+                            Label(TaskOptions.plansEnabled ? "Speak" : "Record", systemImage: "mic.fill")
+                        }.disabled(listening)
+                    }
                     Spacer()
                     Button(text.isEmpty ? (whenEmpty ?? submit) : submit) {
                         send(text)
@@ -234,7 +356,8 @@ private struct ReplyBox: View {
                     Text(voice.phase.label)
                     Spacer()
                     if voice.phase == .recording {
-                        Button("Finish recording", action: voice.finish).buttonStyle(ActionStyle(main: true))
+                        Button(TaskOptions.plansEnabled ? "Finish now" : "Finish recording", action: voice.finish)
+                            .buttonStyle(ActionStyle(main: !TaskOptions.plansEnabled))
                     }
                 }
             }.buttonStyle(ActionStyle())

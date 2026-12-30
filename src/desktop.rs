@@ -35,6 +35,13 @@ pub fn disconnected() -> bool {
 enum Request {
     Status,
     Providers(crate::providers::Request),
+    #[cfg(feature = "computer-plans")]
+    Byok {
+        host: String,
+        model: String,
+        action: String,
+        key: Option<String>,
+    },
     Rewrite {
         meeting: Option<MeetingOutput>,
         provider: Option<String>,
@@ -196,7 +203,7 @@ fn words(text: &str) -> Result<&str> {
     Ok(text)
 }
 
-fn controller_identity(
+pub(crate) fn controller_identity(
     path: &std::path::Path,
     expected: Option<&str>,
 ) -> Result<(PathBuf, String)> {
@@ -400,6 +407,16 @@ fn handle(request: Request) -> Result<Value> {
         Request::Listen => listen::run(),
         Request::Browser { text, provider } => browser::run(words(&text)?, &provider),
         Request::Providers(request) => request.settings(),
+        #[cfg(feature = "computer-plans")]
+        Request::Byok {
+            host,
+            model,
+            action,
+            key,
+        } => {
+            let present = crate::computer::byok::configure(&host, &model, &action, key.as_deref())?;
+            Ok(json!({"event":"byok", "keyPresent":present}))
+        }
         Request::Rewrite {
             meeting,
             provider,
@@ -662,9 +679,22 @@ fn handle(request: Request) -> Result<Value> {
     }
 }
 
-pub fn run() -> Result<()> {
+pub fn run(plans_only: bool) -> Result<()> {
     PARENT.get_or_init(parent_pid);
-    let result = read().and_then(handle);
+    let result = input::next_line(MAX_LINE, || Ok(())).and_then(|line| {
+        // The planned app selects its decoder at launch. Missing fields or
+        // a mismatched helper must never send a task to the legacy handler.
+        #[cfg(feature = "computer-plans")]
+        if let Some(raw) = line.as_deref()
+            && raw.ends_with('\n')
+            && (plans_only
+                || serde_json::from_str::<Value>(raw).is_ok_and(|v| v.get("protocol").is_some()))
+        {
+            return crate::computer::plan::run(raw);
+        }
+        ensure!(!plans_only, "A matching planned task is required.");
+        parse(line).and_then(handle)
+    });
     if interrupted() {
         return send(json!({"event":"cancelled"}));
     }

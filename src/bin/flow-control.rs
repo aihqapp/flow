@@ -13,6 +13,9 @@ mod shortcut;
 #[cfg(target_os = "macos")]
 #[path = "../takeover.rs"]
 mod takeover;
+#[cfg(all(target_os = "macos", feature = "computer-plans"))]
+#[path = "../visual.rs"]
+mod visual;
 #[cfg(target_os = "macos")]
 use control::Session;
 
@@ -61,7 +64,57 @@ fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
     }
 }
 
+#[cfg(all(target_os = "macos", feature = "computer-plans"))]
+fn serve_interruptible(fd: i32) -> io::Result<()> {
+    use std::{
+        sync::mpsc::{self, RecvTimeoutError},
+        time::Duration,
+    };
+    let mut session = Session::interruptible(fd)?;
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("controller-requests".into())
+        .spawn(move || {
+            let mut reader = io::stdin().lock();
+            loop {
+                let mut line = Vec::new();
+                if reader
+                    .by_ref()
+                    .take(65536)
+                    .read_until(b'\n', &mut line)
+                    .is_err()
+                    || line.last() != Some(&b'\n')
+                    || tx.send(line).is_err()
+                {
+                    return;
+                }
+            }
+        })?;
+    let mut output = io::stdout().lock();
+    loop {
+        session.pump().map_err(io::Error::other)?;
+        match rx.recv_timeout(Duration::from_millis(10)) {
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Ok(line) => {
+                serde_json::to_writer(&mut output, &reply(&mut session, &line))?;
+                output.write_all(b"\n")?;
+                output.flush()?;
+            }
+        }
+    }
+}
+
 fn main() -> io::Result<()> {
+    #[cfg(all(target_os = "macos", feature = "computer-plans"))]
+    if std::env::args().nth(1).as_deref() == Some("--interrupt-fd") {
+        return serve_interruptible(
+            std::env::args()
+                .nth(2)
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| io::Error::other("Missing revocation channel"))?,
+        );
+    }
     serve(io::stdin().lock(), io::stdout().lock())
 }
 

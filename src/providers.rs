@@ -132,15 +132,78 @@ pub fn reviewed(id: Option<&str>) -> Result<Cli> {
     Ok(cli)
 }
 
-pub fn check_planner(id: &str, vision: bool) -> Result<()> {
-    if id == "offline" || id.starts_with("local:") {
-        return Ok(());
+/// Decode the same destination for disclosure, preflight and dispatch.
+/// No executable, credential or network access is needed to display a label.
+pub(crate) enum Planner<'a> {
+    Offline,
+    Cli(&'a str),
+    Local(&'a str),
+    #[cfg(feature = "computer-plans")]
+    Byok(&'a str),
+}
+
+impl<'a> Planner<'a> {
+    pub(crate) fn decode(id: &'a str) -> Self {
+        match id.split_once(':') {
+            None if id == "offline" => Self::Offline,
+            Some(("local", endpoint)) => Self::Local(endpoint),
+            #[cfg(feature = "computer-plans")]
+            Some(("byok", endpoint)) => Self::Byok(endpoint),
+            _ => Self::Cli(id),
+        }
     }
-    let cli = reviewed(Some(id))?;
-    ensure!(
-        !vision || cli == Cli::Codex,
-        "This CLI supports text-only tasks. Turn off screenshots."
-    );
-    cli.executable()?;
-    Ok(())
+
+    pub(crate) fn checked(id: &'a str, vision: bool) -> Result<Self> {
+        let destination = Self::decode(id);
+        match destination {
+            Self::Offline => {}
+            Self::Local(endpoint) => {
+                crate::computer::planner::parse_local(endpoint)?;
+            }
+            #[cfg(feature = "computer-plans")]
+            Self::Byok(endpoint) => {
+                crate::computer::byok::Endpoint::parse(endpoint)?;
+                ensure!(
+                    !vision,
+                    "API key planning is text only. Turn off the masked layout."
+                );
+                ensure!(
+                    cfg!(target_os = "macos"),
+                    "Computer Use API keys require macOS Keychain."
+                );
+            }
+            Self::Cli(id) => {
+                let cli = reviewed(Some(id))?;
+                let option = if cfg!(feature = "computer-plans") {
+                    "the masked layout"
+                } else {
+                    "screenshots"
+                };
+                ensure!(
+                    !vision || cli == Cli::Codex,
+                    "This CLI supports text-only tasks. Turn off {option}."
+                );
+                cli.executable()?;
+            }
+        }
+        Ok(destination)
+    }
+}
+
+pub fn check_planner(id: &str, vision: bool) -> Result<()> {
+    Planner::checked(id, vision).map(|_| ())
+}
+
+#[cfg(feature = "computer-plans")]
+pub(crate) fn planner_label(id: &str) -> String {
+    match Planner::decode(id) {
+        Planner::Offline => "offline".into(),
+        Planner::Cli(id) => Cli::parse(id).map_or("offline", Cli::label).into(),
+        Planner::Local(endpoint) => crate::computer::planner::parse_local(endpoint)
+            .map(|(port, model)| format!("local model {model} on port {port}"))
+            .unwrap_or_else(|_| "invalid local provider".into()),
+        Planner::Byok(endpoint) => crate::computer::byok::Endpoint::parse(endpoint)
+            .map(|api| api.label())
+            .unwrap_or_else(|_| "invalid API provider".into()),
+    }
 }

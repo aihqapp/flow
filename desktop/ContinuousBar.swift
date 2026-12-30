@@ -14,13 +14,16 @@ struct ContinuousBar: View {
                     if listener.state == .paused {
                         Button("Resume mic", action: listener.resume)
                     } else {
-                        if listener.recording { Button("End turn", action: listener.finishTurn) }
+                        if listener.recording {
+                            Button("End turn", action: listener.finishTurn)
+                                .help("Transcribe this turn and keep the mic on.")
+                        }
                         Button("Pause mic", action: listener.pause)
                             .disabled(!listener.recording && listener.state != .transcribing)
                     }
                     Button("Stop mic", action: listener.stop)
                     if model.task != nil { Button("Stop both", action: listener.stopAll) }
-                } else {
+                } else if !model.options.usesPlan {
                     Button { listener.start(model) } label: {
                         Label("Listen continuously", systemImage: "mic")
                     }.disabled(!model.idle && model.phase != .task)
@@ -30,7 +33,7 @@ struct ContinuousBar: View {
                 }
             }
             if listener.active {
-                Text("Say “pause task”, “stop listening” or “stop” for both. Review all other speech.")
+                Text(listeningHint)
                     .foregroundStyle(.secondary)
             }
             if !listener.error.isEmpty { Text(listener.error).foregroundStyle(.orange) }
@@ -53,6 +56,19 @@ struct ContinuousBar: View {
                 listener.stop()
                 listener.reply = ""
             }
+            .onChange(of: model.task.map(ObjectIdentifier.init)) { if TaskOptions.plansEnabled { listener.reply = "" } }
+    }
+
+    private var listeningHint: String {
+        if model.options.usesPlan && model.task == nil {
+            return listener.state == .paused
+                ? "Resume the mic to speak or type a task below."
+                : "Pause after a new command to prepare a plan. The mic stays on until you stop it."
+        }
+        if model.task?.plan != nil {
+            return "Speech pauses the task. Review the draft to change the plan. Say “stop” to stop both."
+        }
+        return "Say “pause task”, “stop listening” or “stop” for both. Review all other speech."
     }
 }
 
@@ -66,7 +82,10 @@ private struct ReviewedReply: View {
         Group {
             switch task.stage {
             case .question: Button("Answer") { listener.submit(.answer, id, text) }
-            case .working: Button("Replan") { listener.submit(.replan, id, text) }
+            case .working:
+                if task.plan == nil || (task.plan?.binding != nil && task.plan?.interruptPending == false) {
+                    Button("Replan") { listener.submit(.replan, id, text) }
+                }
             case .paused: Button("Replan & resume") { listener.submit(.resume, id, text) }
             case .approval: Button("Pause to edit") { task.respond(.pause, prompt: id) }
             default: EmptyView()

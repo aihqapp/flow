@@ -1,0 +1,293 @@
+# What “like Skydive” means for Flow
+
+**Interaction reference · 29 December 2026 · Computer Use**
+
+**Read [ADR 0002](adr/0002-floating-conversation.md) first for the floating
+conversation decisions, architecture and implementation plan.** Resume at
+the [current checkpoint](#current-checkpoint).
+The user accepted design A. Keep the tiny mark, status pill, Stop and expandable
+composer. The open problem is what happens **after the app opens**.
+
+Start on the desktop where the person is already working. They can say or type what they want, watch the assistant work in the actual app, and change their mind mid-task. The assistant can answer, point something out, or act. It checks what happened on screen before continuing. The person can take over at any time.
+
+The user's example was a **single request** to describe Skydive in the chat, demonstrate its capabilities, make a video and take screenshots. They reported getting the whole result in **about 20 seconds**. The important part is how much the person could ask for in their own words while staying in the same session. A fast click inside a preselected test window measures only a small part of that experience.
+
+## Start with the demonstration
+
+On the demonstration Mac, search for `skydive-description.txt` to find the private **Skydive** research folder. Open `index.html` for the [Calculator excerpt](#what-the-recording-shows), `multi-app.html` for the [spoken requests across apps](#a-second-demonstration-across-apps) or `README.md` for research notes. Keep the recordings, screenshots and full transcript local and outside Git. The observations and supplied description below stand on their own.
+
+### What the recording shows
+
+The user supplied a silent **8.02-second excerpt**. The first frame already says **Working**. Times below are approximate offsets from that frame.
+
+| Time in clip | Visible evidence |
+| --- | --- |
+| 0.00 s | Calculator shows 0 over a Finder window. An animated blue blossom floats above a dark **Working** pill with a visible stop square. |
+| 2.10–2.50 s | The pointer moves across 7, ×, 8 and =. Calculator updates through the expression to **7 × 8 = 56**. The app stays visible. |
+| 5.55 s | A shield and “Checking this action for safety…” appear briefly as a blue arrow and label start to form beside the answer. |
+| 6.20 s | The arrow points directly to **56** with the word **Calculated**. The assistant shows the user where to look. |
+| 7.20–8.02 s | The annotation disappears. Finder comes forward with a row selected. **Working** and Stop remain visible as the scene changes. |
+
+No target picker or per-click review is visible during the excerpt. The safety message shows a status. It does not establish what was checked, how consent worked, or whether there was a timed review. The clip starts after the request and ends during work. It cannot establish voice behavior, total latency, completion of all deliverables, or which internal tools Skydive used.
+
+### What the three screenshots add
+
+| Capture | What to look for |
+| --- | --- |
+| 04.09.21 · `calculator.png` | The equation and result remain readable in Calculator beneath the compact overlay. |
+| 04.09.51 · `working-context.png` | The same status floats over a different workspace. Part of Flow Practice is visible. The image alone cannot tell us who opened or controlled it. |
+| 04.09.58 · `working-closeup.png` | Close view of the blossom, **Working** and the stop control. The compact view communicates both activity and how to intervene. |
+
+## A second demonstration across apps
+
+**29 December 2026** · Flow Annotate saved a 74.23-second video and a separate microphone track. The requests below come from its automatic transcript. Times are approximate offsets in the video. The timer and recording controls belong to Annotate.
+
+| Time | What appears on screen or in the transcript |
+| --- | --- |
+| 0–6 s | **Connecting…** changes to **Listening** beside the blossom and Stop. |
+| 7–12 s | “Show me visually some of the operations with the applications that you can do.” The speaker names no apps. |
+| 16–21 s | The pill reads **Demonstrate app operations**. Calendar comes forward, **Today** is selected and the date changes. An arrow says **Jump to today**. |
+| 23–31 s | Calculator appears over Calendar and shows **125 × 8 = 1,000** by 26 s. As **Listening** returns, blue arrows point to Calculator (**Run a calculation**) and Calendar (**Navigate dates**). |
+| 35–43 s | The speaker asks about settings and another unfamiliar app. One word in the transcript is unclear. |
+| 40–51 s | **Working** appears. A search for Skydive in **ChatGPT → Settings** opens its pane. The hotkey, model and mouse speed are visible. No setting visibly changes. |
+| 51–64 s | **Demonstrate Mail** appears. A search in Mail leads to a selected result and an open conversation. Arrows say **Search messages** and **Open a thread**. **Listening** returns. No composing, sending or deleting is visible. |
+| 70–73 s | The pointer rests on **Stop Skydive**. A small **Control computer** field with a microphone replaces the blossom. Dismissing it with × clears the marks and leaves Mail open. |
+
+No target picker, **Finish recording**, manual submission or per-click approval appears between requests. The recording cannot establish who made each click or what permission was granted. Mail shows private content.
+
+**What this adds.** An open-ended request led to a choice of examples, real navigation and explanations in place. At about 32 seconds, the person could still see both explanations while Skydive listened for the next request. The follow-up changed the direction of the same session. A request to “only point, don’t click” would set a different boundary. For Flow, a broad invitation to demonstrate should favor examples that avoid exposing private content.
+
+## Skydive’s own description
+
+The original account is stored with the private recordings. It describes
+a voice and text session that stays on the desktop. The assistant observes
+the current screen, identifies an object, acts, checks the result and
+adjusts to new evidence. It can guide with temporary annotations, operate
+the pointer and keyboard, work across apps and pause for a correction.
+It checks focus and entered text before committing. Consequential actions
+can require a handoff. These observations do not identify the underlying
+model or implementation.
+
+## What the user wants from Flow
+
+These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which governs the floating conversation. The checkpoint below records what Flow has demonstrated.
+
+- **Start anywhere.** “Open Notes”, “open Calculator” or “check this setting” should work from the desktop. Let the person speak freely or type in one small composer. Detect the end of speech, show what is happening and keep Stop available. The earlier path through provider and target selection, **Finish recording**, **Review task** and repeated click approvals made ordinary work harder for the user.
+- **Understand the kind of help requested.** “Show me where to click” calls for a temporary mark that clears when the view changes. “Click it” calls for action on the current, unambiguous target. “Check that setting” means read and report its state without toggling it. “Draw a square in this document” should leave a real square in the document. A temporary overlay cannot prove an edit.
+- **Stay with the person across apps.** Keep the goal and verified progress when the window changes. On “wait, the other one” or physical takeover, stop pending input, look again and resolve the correction. If two controls still match, point to the candidates and ask the smallest useful question. Never replay an action whose effect is uncertain.
+- **Only critical risk requires approval.** Confirm the specific critical effect immediately before it occurs. Reobserve unexpected changes and clarify unresolved ambiguity without requesting routine approval. The separate reviewed editor has its own policy.
+- **Keep setup out of the conversation.** Use local capabilities where reliable. When AI is needed, use the person’s configured CLI, own API key or local model within their sharing choices. Avoid silently expanding access or sending a screen to another provider.
+
+## Current checkpoint
+
+**30 December · Follow-up on the 6.74 s click.** The first investigation
+found 293 of 319 main-thread samples in native outline reads. A warm
+five-pair comparison in Notes reduced median read time from 611 to 125 ms
+for the same 304 nodes. Semantic fields matched. Virtualized bounds
+sometimes varied on both builds. A local click now uses one observation
+for initial binding, another immediately before dispatch and a separate
+readback. Replacing the object still prevents input.
+
+In a single real-app session with synthetic speech, the first activation
+stopped before input as the tree changed from 303 to 304 objects. A repeat
+took 2.09 s from detected speech onset, including 885 ms after recognition.
+The independent observer found a newly focused empty editor, a disabled
+trigger and two additional rows including the date heading. Leaving the
+empty item restored the original 34 rows. The spoken correction interrupted
+a pending wait in 13 ms without dispatch. Clock pointer movement, Dictionary
+resize, audible responses and spoken Stop worked. The first video export
+outlasted its arrow. A repeat produced two control images and a silent clip.
+The earlier run below remains the comparison point. Recheck first-attempt
+success after suppressing inert layout leaves, tightening editor proof and
+screening media before and after capture. A human microphone and manual
+speed comparison remain open.
+
+**30 December 2026 · Separate ADR 0002 build, adoption pending.** Resume
+with the [real session acceptance criteria](adr/0002-floating-conversation.md#real-session-acceptance).
+The next missing proof is a person speaking into the physical microphone
+in the uninstrumented build, including correction during speech playback
+and physical takeover. Preserve the installed copy and the previous test
+app. The tests below establish real desktop effects with a controlled audio
+source. They do not establish room acoustics or human recognition accuracy.
+
+**30 December · Final continuous session in real macOS apps**
+
+The final signed harness (`8bd588e79348`) used the same speech path
+described below, with no restart, typed commands, manual target selection
+or routine approvals. It spoke the verified results. The input source was
+synthesized speech, not a person at the microphone. Times start at detected
+speech onset, include the remaining utterance, and are individual samples.
+
+| Request | First verified result or arrow | Spoken reply finished |
+|---|---:|---:|
+| Open Calculator and calculate 125 × 8 | 5.99 s | 7.97 s |
+| Clear calc values | 2.33 s | 3.70 s |
+| Open Notes | 1.64 s | 2.86 s |
+| Maximize Notes | 2.22 s | 3.97 s |
+| Where do I create a new note? | 4.39 s | 5.31 s |
+| Same question after the reference expired | 4.22 s | 5.12 s |
+| Click it | 6.74 s | 8.38 s |
+| Actually open Clock, interrupting a wait | 2.63 s | 3.83 s |
+
+An independent observer checked the expression, 1,000 → 0, the same Notes
+window filling the visible frame to within one point at the bottom, two
+arrows without edits and one newly focused blank editor. The status pill
+previously overlapped the arrow. The panel now keeps the result card out
+of the way, tries the other side and repeats a transient hit test once.
+Window Server showed disjoint frames on the first attempt. Both arrows
+missed 150 ms. The final click took 5.48 s after recognition. Investigate
+readback and identity validation in large native windows before optimizing
+speech alone. Restore checks confirmed the original geometry and list size.
+
+When speech interrupted a pending wait, it paused after 12 ms with zero
+receipts. The correction opened Clock. A second interruption cut off the
+spoken summary, a repeat spoke the verified history and “Stop Flow” ended
+the session. The uninstrumented signed build (`bebce48f0eb2`) has matching
+CLI and controller signatures. It passed a separate isolated launch and
+normal quit. All 12 recorded binary hashes for the previous four app
+copies matched. No installation was changed.
+
+**30 December · Earlier continuous run and failures**
+
+The instrumented, signed test build (CDHash prefix `b30138a870b7`) used
+the floating panel, local planning, integrated Silero VAD and the available
+Parakeet Unified model. A test source delivered synthesized speech in real
+time before VAD. No transcript, target or action was injected. A previous
+physical-input attempt did not recognize the Mac's own speaker playback.
+The output check combined spoken ranges and a nonzero meter on app audio.
+It cannot establish what a human listener heard. There were zero approval
+prompts for routine steps. No critical effect was requested live.
+
+Times in seconds start at the listener's speech onset, including the rest
+of the utterance. Each row is a single observation. The middle column is
+the time to verified completion or the visible arrow. The last column
+includes the spoken response. These are neither percentiles nor a manual
+speed comparison.
+
+| Spoken request and independent observation | Result | Speech ended |
+|---|---:|---:|
+| Open Calculator and compute 125 × 8. The displayed expression and value were 125 × 8 and 1,000. | 5.90 | 7.89 |
+| Clear calc values. Same display changed from 1,000 to 0. | 2.21 | 3.58 |
+| Open Notes. The requested process came forward. | 1.62 | 2.84 |
+| Maximize Notes. Same window changed from (0,61,1147,629) to (0,34,1147,655). Usable height was 656. | 2.23 | 3.98 |
+| Where do I create a new note? The first lookup succeeded but the arrow failed. A repeated request showed the arrow without editing. | 4.18 on repeat | 5.10 on repeat |
+| Click it. One new blank editor gained focus and the creation control became disabled. | 5.66 | 7.30 |
+| Actually open Clock, during a pending wait. The old job paused in 15 ms with zero receipts. Clock came forward. | 2.61 | 3.81 |
+
+The first “click it” overlapped the spoken blocker. It interrupted speech
+and Flow asked for a repeat. A subsequent attempt to refer to the missing
+arrow failed safely. The successful point and activation above happened
+later in the same session. Leaving the empty editor removed the temporary
+note and date heading. The list returned from 36 to 34 rows. Notes and
+Dictionary were restored to their original sizes and positions.
+
+- Asking for a demonstration, screenshots and a video in Clock produced a
+  visible mark, two PNGs and a playable 1.7 s silent H.264 clip of the
+  **overlay only**. Flow disclosed that the requested app recording was
+  incomplete. This does not satisfy the open-ended capture requirement.
+- A progress summary described verified work. Interrupting the summary
+  stopped speech, the next request got another summary and “Stop Flow”
+  ended listening and the conversation. No input followed cancellation.
+- Two further failures were reproduced separately. A named move to a menu
+  button had no pointer evidence. The controller now recognizes this role
+  and missing evidence stops before dispatch. On Clock the observed state
+  changed from off to on the named control, with no click. Dictionary
+  applied a resize despite an AX setter error. Flow now checks the retained
+  AX window and the same Window Server ID before claiming success, without
+  sending the write again. Both apps ended one point short at the bottom.
+  No other geometry difference is accepted.
+- Three diagnostic runs raised a macOS crash report on test teardown.
+  The test driver called process exit inside the embedded event loop.
+  After removing that call, normal app termination returned status zero
+  without a further report. The production build contains no test driver.
+
+**Remaining coverage.** Test the selected provider on a goal needing AI,
+a previously unseen site, read-only settings, persistent drawing, physical
+takeover and a matched human baseline. First-use latency, sub-150 ms
+highlight accuracy, arbitrary opaque canvases and full app capture remain
+unproven. Keep automated and simulated browser results separate.
+
+**Earlier diagnostic evidence · 29 December**
+
+- **29 December, 19:37 · Real Calculator, partial session.** The driver
+  used the floating Swift panel, locally synthesized audio through Silero,
+  and the signed Conversation Update speech host and helpers. Planning was
+  offline. The last verified effect was bringing the existing Calculator
+  window forward. A separate observer confirmed its display was nonzero.
+  For “clear calc values” Flow produced “Clear value” and located **All
+  Clear**. The [button policy](../src/computer/plan/policy.rs) classified
+  it as sensitive and asked for confirmation. This is the first failure
+  against [D16](adr/0002-floating-conversation.md#applying-d16). No input
+  was dispatched for the clear and the display remained nonzero.
+  “Pause task” paused the pending review with zero actions recorded.
+  Playback callbacks logged the launch, confirmation and pause messages.
+  The run ended before Notes. It did not prove physical microphone input,
+  audibility, interruption during dispatch or a successful correction.
+  Resume at the approval decision, then verify the actual effect and
+  continue across apps in the same session.
+- The separate floating build uses the selected local recognizer and a
+  500 ms quiet interval. The lab's streaming recognizer, Smart Turn and
+  continuous OCR pipeline are separate. Earlier fixture and bridge checks
+  do not establish live conversation behavior.
+- A development run against real TextEdit passed **open → point to
+  Document Actions → Stop Flow** in one floating session. Flow identified
+  the disposable document, generated “The app is open” and “I found it”,
+  showed a separate non-interactive floating panel and returned to listening.
+  Spoken Stop ended the session. The replies produced 101 and 77 non-silent
+  buffers, respectively. Audio was synthesized locally and passed through
+  Silero and the test copy's local recognizer. The running panel used working
+  tree Swift and development helpers. No human microphone, audible output,
+  paid planner or new signed app was exercised by that run.
+- Earlier in the same check, a missing optional description on a document
+  body had stopped a read-only lookup. An unrelated unresolved button
+  subrole had blocked an entire native outline. A later successful lookup
+  still produced no arrow because two system layers spanned the display.
+  Keep the read-only evidence isolated from input. A visible arrow needs
+  its own check, independent of a successful lookup.
+- **Pending TextEdit resize diagnostic.** On the same temporary TextEdit
+  document, the app accepted the requested origin and width and ended one
+  logical point short of the usable height. The first controller stopped
+  after a move as the two geometry sources updated at different times.
+  The subsequent run rejected the final height. The original geometry was
+  restored. The latest change requires both observations to agree and allows
+  only that inward one-point difference at the bottom. Verify it on the
+  unlocked Mac before treating resize as working.
+- The separate signed update passed build, signature and rebuild checks.
+  For the TextEdit diagnostic on the original Mac, use `target/Conversation Update/Verification/verify`
+  from the project directory, quoting the path. This local command needs the
+  unlocked desktop and the existing test copy's speech host. Its companion
+  `Verification.md` records what is exercised. Run the smallest unresolved
+  check and inspect the visible result. The final asynchronous arrow identity
+  check also needs live confirmation. Neither app installation was replaced.
+
+### What the experiments settled
+
+The private Mac reports are outside Git. Identify them by experiment.
+Keep recordings, models and personal window content local.
+
+| Evidence | Carry forward |
+| --- | --- |
+| Mirage visual replay prototype | Continuous native OCR on changes, selective second opinions for ambiguous regions and independent verification. Across three replays 24/24 timed changes arrived within 150 ms. The difficult symbol was outside that set and took 312–339 ms to verify. Disabling Mirage left 30/31 localizations. This is replay evidence. Skydive's use of Mirage is unknown. |
+| Voice architecture study and Ultra turn timing prototype | Separate listening, interpretation, reversible feedback, execution and speech output. Parakeet Ultra with immediate interruption halted 80/80 separate Stop clips, 73 within 150 ms. It passed 78/80 scenarios with 23/44 clean fast highlights. Adding Smart Turn produced 25/44 clean fast highlights and increased conflicting previews from 2 to 11. Neither a prediction nor an end-of-turn score grants permission to act. |
+| `target/Conversation/Verification.md` and `Review.md` when available locally | The earlier signed build proved limited pieces. Keep its interruption and identity checks. The live complaints above take precedence over any inference from fixture results. |
+
+## How to use the earlier research
+
+The [13-project source study](computer-use-research.md) documents possible techniques. Its initial trials used isolated Flow fixtures. The [plan approval ADR](adr/0001-computer-use-plans.md) and [acceptance tests](computer-use-acceptance.md) cover execution and safeguards. They leave a separate question open. Can a person simply ask for help, see the right thing happen, and steer it as it happens?
+
+| Study | Lesson to carry forward |
+| --- | --- |
+| Freefall and Dive Makeup | Summon help where the person is working. Point without changing the app. Remove stale marks. |
+| BUADive | Group predictable work, wait locally for a specific effect and let an interruption cancel queued actions. Preserve enough progress to resume safely. |
+| ThinkFlowLab openSkydive | Describe expected outcomes for multiple steps. Recheck the target when the view changes. |
+| OpenSkydive variants and Opensky | Resolve clear targets and numbered choices locally where possible. Keep guidance separate from clicks and reject stale choices. The projects have distinct implementations. |
+| localdive | Where Accessibility is sparse, use fresh local visual evidence to locate and verify the specific target. Unrelated pixel changes or a stable screen cannot establish success. |
+| Flow | Preserve scope, privacy, approvals and recovery. Plan once when useful, execute and verify locally while expectations hold, and ask AI for help with genuine uncertainty. |
+
+The user identified [NVIDIA NOCA](https://github.com/NVIDIA/NOCA) as part of Flow’s history. [Flow’s controller history](https://github.com/aihqapp/flow/commit/135cd4d) and model routing are engineering context. The experience above should work across unfamiliar apps without a script for each example. Nothing here establishes Skydive’s architecture or authorizes a change to Flow.
+
+## How to judge a future comparison
+
+Start both the person and Flow in the same ordinary workspace. Time the request through the verified outcome, including speaking or typing, app discovery, planning, human decisions, waiting, visual checks and reporting. Also record the first useful response, how many times the person intervenes, and how quickly a correction stops further input. Compare with a person doing the same work by hand. Count wrong targets, extra edits and unverified results even on fast runs.
+
+Try an unfamiliar app, a changed layout, a mid-task correction and a request that crosses apps. For “only point”, check that the app stayed unchanged. For a demonstration, verify both the actions and the labels. For “do it”, inspect the actual result after the overlay clears. The earlier native timing started after target selection and excluded speech and human review time. Neither those trials nor the reported 20 seconds establish a general speed advantage.

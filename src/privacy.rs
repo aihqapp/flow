@@ -1,6 +1,18 @@
 //! Local checks shared by the native observer and the task runtime.
 //! Run them on complete fields before shortening anything for display or a model.
 
+// A Window Server title can identify only the owner, while Accessibility
+// appends live context (for example, a document count). Never equate two
+// different document titles or accept a common application name prefix.
+#[cfg(feature = "computer-plans")]
+pub(crate) fn owner_title(owner: &str, server: &str, ax: &str) -> bool {
+    !owner.is_empty()
+        && server == owner
+        && ax.strip_prefix(owner).is_some_and(|suffix| {
+            suffix.starts_with([' ', '–', '—', ':', '(', '[']) && !suffix.trim().is_empty()
+        })
+}
+
 pub(crate) fn blocked(app_name: &str, bundle_id: &str, title: &str) -> bool {
     if app_name.trim().is_empty() && bundle_id.trim().is_empty() {
         return true;
