@@ -1,7 +1,13 @@
 //! Reviewed, task-scoped browser automation for public pages.
 mod command;
+#[cfg(feature = "computer-plans")]
+mod lifecycle;
 mod page;
 mod pipe;
+#[cfg(feature = "computer-plans")]
+mod planned;
+#[cfg(feature = "computer-plans")]
+pub(crate) use planned::Planned;
 
 use super::{
     planner,
@@ -20,7 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn valid_url(url: &str) -> bool {
+pub(crate) fn valid_url(url: &str) -> bool {
     let Ok(uri) = url.parse::<ureq::http::Uri>() else {
         return false;
     };

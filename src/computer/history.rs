@@ -161,6 +161,12 @@ pub(crate) fn input(line: &str) -> Result<()> {
     };
     let label = match op {
         "approve" => "Approval submitted",
+        "decide" if request["decision"] == "approve" => "Review accepted",
+        "decide" if request["decision"] == "routine" => "Routine action requested",
+        "decide" if request["decision"] == "authorized_text" => {
+            "Authorized text planning requested"
+        }
+        "decide" => "Review denied",
         "deny" => "Skip requested",
         "pause" => "Pause requested",
         "resume" => "Resume requested",
@@ -291,7 +297,26 @@ fn record(value: &Value) -> Result<()> {
             log.steps += 1;
         }
     }
+    // Protocol 2 receipts are projected onto fixed labels. Never persist
+    // the decision token, review rows, arguments, readout or evidence.
+    if let Some(receipts) = value["receipts"].as_array() {
+        for entry in receipts.iter().take(32).skip(log.steps) {
+            if entry["ordinal"] != log.steps + 1 {
+                break;
+            }
+            let label = match entry["outcome"].as_str() {
+                Some("verified") => "Verified result",
+                Some("satisfied") => "Already satisfied",
+                Some("sent") => "Sent to app",
+                Some("uncertain") => "Action unconfirmed",
+                _ => "Stopped",
+            };
+            log.append("step", &format!("Step {} · {label}", log.steps + 1))?;
+            log.steps += 1;
+        }
+    }
     let message = match kind {
+        "review" => "Review requested",
         "approval" => review(value),
         "question" => "Clarification requested",
         "preview" => "Button review requested",

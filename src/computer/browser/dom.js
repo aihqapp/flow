@@ -1,5 +1,5 @@
 // Runs in an isolated world. Dispatch repeats the snapshot in one JS turn.
-(request => {
+((request, plan, forms, clip, vector) => {
     const state = globalThis.__flow ??= { ids: new WeakMap(), next: 0 };
     const controls = [];
     const outline = [];
@@ -31,7 +31,9 @@
     if (!document.body || document.readyState === "loading") return {loading:true};
     if (document.querySelector('input[type=password],input[autocomplete^="cc-"],input[autocomplete="one-time-code"]'))
         return {blocked:true};
-    for (const el of document.querySelectorAll('a[href],button,input,textarea,select,[role=button],[role=tab],[role=link],[contenteditable=true]')) {
+    const fields = 'a[href],button,input,textarea,select,[role=button],[role=tab],[role=link],[contenteditable=true]';
+    const extra = plan ? ',[role=switch],[role=checkbox],[role=radio]' : '';
+    for (const el of document.querySelectorAll(fields + extra)) {
         if (!visible(el) || el.closest('[inert],[aria-hidden=true]')) continue;
         if (el instanceof HTMLInputElement && !["button","submit","reset","radio","checkbox","text","search","email","url","number","tel"].includes(el.type)) continue;
         if (!(el instanceof HTMLElement)) continue;
@@ -60,9 +62,11 @@
     // the display limits after inspection, before any text reaches a planner.
     const text = publicText(document.body);
     const snap = {url:location.href, title:document.title, visible:!document.hidden,
-        text, selection:String(getSelection()),
-        tables:Array.from(document.querySelectorAll("table")).filter(visible).map(publicText).join("\n\n"),
+        text, selection:plan ? "" : String(getSelection()),
+        tables:plan ? "" : Array.from(document.querySelectorAll("table")).filter(visible).map(publicText).join("\n\n"),
         outline, scroll:scrollY};
+    // Protocol 2 never enters the unrestricted legacy action vocabulary.
+    if (plan) return plan(request, snap, controls, {clean, visible, publicText, forms, clip, vector});
     if (!request) {
         state.last = JSON.stringify(snap);
         return snap;

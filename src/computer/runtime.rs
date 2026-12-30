@@ -1,7 +1,7 @@
 //! One reviewed task per desktop process. Planners never own the controller.
 mod action;
 pub(super) mod inbox;
-mod launch;
+pub(super) mod launch;
 mod target;
 pub(crate) mod undo;
 

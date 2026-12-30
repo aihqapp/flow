@@ -25,12 +25,22 @@ jobs:
           - os: macos-26
             check: macOS desktop
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 65
+    timeout-minutes: ${{ matrix.os == 'macos-26' && 110 || 65 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Verify hosted code signing before compiling the desktop
+        if: runner.os == 'macOS'
+        run: |
+          /usr/bin/python3 -B desktop/tests/signing_test.py
+          stage=$(mktemp -d "$RUNNER_TEMP/signing.XXXXXXXX")
+          trap 'rm -r "$stage"' EXIT
+          mkdir -p "$stage/Contents/MacOS"
+          printf 'int main(void) { return 0; }\n' | xcrun clang -x c - -o "$stage/Contents/MacOS/flow"
+          /usr/bin/python3 desktop/sign.py --check-cli "$stage"
+          /usr/bin/python3 -B desktop/tests/sign_fixture.py --probe "$stage/other-signer" "$stage"
       - name: Check the source pin and commit gate
         if: runner.os == 'Linux'
         run: |
@@ -39,15 +49,33 @@ jobs:
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked
+      - name: Check Computer Use plans
+        run: |
+          cargo +stable clippy --locked --all-targets --features computer-plans -- -D warnings
+          cargo +stable test --locked --features computer-plans
       - name: Build Linux helpers
         if: runner.os == 'Linux'
         run: cargo +stable build --locked --release
+      - name: Test the floating conversation before compiling both release builds
+        if: runner.os == 'macOS'
+        env:
+          FLOW_COMPUTER_PLANS: '1'
+        run: desktop/test.sh
       - name: Build, sign locally and check upgrade identity
         if: runner.os == 'macOS'
         run: |
           desktop/test.sh
           desktop/build.sh
           desktop/tests/rebuild.sh
+      - name: Check the matched floating conversation build
+        if: runner.os == 'macOS'
+        env:
+          FLOW_COMPUTER_PLANS: '1'
+        run: |
+          integration/test.sh
+          desktop/build.sh
+          desktop/tests/rebuild.sh
+          python3 scripts/plan-acceptance.py
 
   windows:
     name: Windows portable tests

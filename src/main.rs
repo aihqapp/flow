@@ -13,6 +13,8 @@ mod provider;
 mod providers;
 mod shortcut;
 mod takeover;
+#[cfg(feature = "computer-plans")]
+mod visual;
 
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
@@ -43,7 +45,11 @@ struct Cli {
 enum Action {
     /// Serve one request from the native Flow app over JSON lines.
     #[command(hide = true)]
-    Desktop,
+    Desktop {
+        /// Require a planned task even if its protocol field is absent.
+        #[arg(long, hide = true)]
+        plans_only: bool,
+    },
     /// Check the Flow Voice engine without recording.
     Doctor {
         /// Emit a machine-readable compatibility report.
@@ -93,7 +99,7 @@ fn main() -> Result<()> {
     let args = Cli::parse();
     ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::SeqCst))?;
     match args.command {
-        Action::Desktop => desktop::run()?,
+        Action::Desktop { plans_only } => desktop::run(plans_only)?,
         Action::Doctor { json, controller } => {
             let status = hex::Hex::discover()?.status()?;
             let cli = hex::cli::check(&status.version);

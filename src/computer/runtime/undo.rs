@@ -97,11 +97,26 @@ pub(super) fn record(
         Kind::Move => return Ok(()),
         _ => return invalidate_redo(event),
     };
+    save(&after.window, change, event)
+}
+
+/// Plan mode reuses the private undo stack. The standalone Undo workflow
+/// rebinds to the original window and requests a separate decision.
+#[cfg(feature = "computer-plans")]
+pub(crate) fn planned_focus(from: &Window, to: &Window, event: &mut Value) -> Result<()> {
+    ensure!(
+        from != to && from.launched > 0 && to.launched > 0,
+        "Missing verified focus change."
+    );
+    save(to, Change::Focus { from: from.clone() }, event)
+}
+
+fn save(window: &Window, change: Change, event: &mut Value) -> Result<()> {
     let entry = Entry {
         id: nonce()?,
         task: history::current_id(),
         created: now(),
-        window: after.window.clone(),
+        window: window.clone(),
         change,
     };
     if entry.task.is_some() && history::remember_undo()? {
@@ -114,7 +129,7 @@ pub(super) fn record(
     Ok(())
 }
 
-fn invalidate_redo(event: &mut Value) -> Result<()> {
+pub(crate) fn invalidate_redo(event: &mut Value) -> Result<()> {
     event["undoChange"] = json!("invalidate");
     if history::current_id().is_some() && history::remember_undo()? {
         store::clear_redo()?;

@@ -13,7 +13,7 @@ struct InterruptionAudio {
     private var quiet = 0
     private(set) var rate = 0
 
-    mutating func append(_ audio: [Float], rate: Int, speech: Bool) -> Bool {
+    mutating func append(_ audio: [Float], rate: Int, speech: Bool, pauseMS: Int? = nil) -> Bool {
         guard rate > 0, !audio.isEmpty else { return false }
         self.rate = rate
         samples.append(contentsOf: audio.prefix(max(0, rate * 40 - samples.count)))
@@ -32,7 +32,7 @@ struct InterruptionAudio {
             if samples.count > rate / 2 { samples.removeFirst(samples.count - rate / 2) }
             triggered = voiced >= rate * 12 / 100
         }
-        let pause = voiced < rate ? 640 : 960
+        let pause = pauseMS ?? (voiced < rate ? 640 : 960)
         return samples.count >= rate * 40 || quiet >= rate * pause / 1000
     }
 
@@ -94,22 +94,15 @@ final class ConversationMic: ConversationInput {
 
     func start(device: String?, avoidBluetooth: Bool, receive: @escaping (Event) -> Void) -> Bool {
         #if FLOW_VOICE_INPUT
-        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return false }
-        let inputs = AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone], mediaType: .audio, position: .unspecified).devices
-        var mic = AVCaptureDevice.default(for: .audio)
-        if let device {
-            mic = inputs.first { $0.localizedName == device || $0.uniqueID == device }
-        } else if avoidBluetooth, let current = mic,
-                  [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE].contains(UInt32(current.transportType)) {
-            mic = inputs.first { UInt32($0.transportType) == kAudioDeviceTransportTypeBuiltIn }
-        }
-        guard let mic else { return false }
+        guard let uid = VoiceCapture.deviceID(device, avoidBluetooth: avoidBluetooth) else { return false }
         self.receive = receive
-        let capture = VoiceCapture(owner: self)
+        let capture = VoiceCapture(frame: { [weak self] block, rate, speech in
+            self?.push(block, rate: rate, speech: speech)
+        }, failure: { [weak self] in self?.complete(.unavailable) })
         self.capture = capture
         // A device may open successfully but never deliver a usable tap.
         armTimeout(seconds: 8, event: .unavailable)
-        capture.open(mic.uniqueID)
+        capture.open(uid)
         return true
         #else
         return false
@@ -202,15 +195,36 @@ final class ConversationMic: ConversationInput {
 // Opening a duplex device can block while Core Audio configures its streams.
 // Serialize graph lifetimes off the main thread, including quick pause/resume.
 // The queued close retains the callback context until the tap gate is shut.
-private final class VoiceCapture: @unchecked Sendable {
+final class VoiceCapture: @unchecked Sendable {
     private static let queue = DispatchQueue(label: "app.aihq.flow.voice.playback-input", qos: .userInitiated)
     private let cancelled = OSAllocatedUnfairLock(initialState: false)
     private var handle: UnsafeMutableRawPointer?
     private var detector: UnsafeMutableRawPointer?
     private var pending = [Float]()
-    private weak var owner: ConversationMic?
+    private let tap: (@MainActor ([Float], Int) -> Void)?
+    private let frame: @MainActor ([Float], Int, Bool) -> Void
+    private let failure: @MainActor () -> Void
 
-    init(owner: ConversationMic) { self.owner = owner }
+    init(tap: (@MainActor ([Float], Int) -> Void)? = nil,
+         frame: @escaping @MainActor ([Float], Int, Bool) -> Void,
+         failure: @escaping @MainActor () -> Void) {
+        self.tap = tap
+        self.frame = frame
+        self.failure = failure
+    }
+
+    @MainActor static func deviceID(_ device: String?, avoidBluetooth: Bool) -> String? {
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return nil }
+        let inputs = AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone], mediaType: .audio, position: .unspecified).devices
+        var mic = AVCaptureDevice.default(for: .audio)
+        if let device {
+            mic = inputs.first { $0.localizedName == device || $0.uniqueID == device }
+        } else if avoidBluetooth, let current = mic,
+                  [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE].contains(UInt32(current.transportType)) {
+            mic = inputs.first { UInt32($0.transportType) == kAudioDeviceTransportTypeBuiltIn }
+        }
+        return mic?.uniqueID
+    }
 
     func open(_ uid: String) {
         Self.queue.async { [self] in
@@ -244,6 +258,8 @@ private final class VoiceCapture: @unchecked Sendable {
     private func deliver(_ block: [Float], rate: Int) {
         Self.queue.async { [self] in
             guard handle != nil, let detector, !cancelled.withLock({ $0 }) else { return }
+            // Computer Use may pause an action before a full VAD frame is available.
+            if let tap { DispatchQueue.main.async { tap(block, rate) } }
             // A hardware tap can span several Silero frames. Keep every
             // source sample, including partial frames, until it is scored.
             for start in stride(from: 0, to: block.count, by: 512) {
@@ -257,7 +273,7 @@ private final class VoiceCapture: @unchecked Sendable {
                 guard score == 0 || score == 1 else { failed(); return }
                 let frame = pending
                 pending = []
-                DispatchQueue.main.async { [weak owner] in owner?.push(frame, rate: rate, speech: score == 1) }
+                DispatchQueue.main.async { [frameHandler = self.frame] in frameHandler(frame, rate, score == 1) }
             }
         }
     }
@@ -266,7 +282,7 @@ private final class VoiceCapture: @unchecked Sendable {
         // A failed detector cannot accept another feed while the main
         // actor is handling the error and scheduling teardown.
         cancelled.withLock { $0 = true }
-        DispatchQueue.main.async { [weak owner] in owner?.complete(.unavailable) }
+        DispatchQueue.main.async { [failure] in failure() }
     }
 
     func close() {

@@ -130,7 +130,7 @@ impl Detector {
     }
 }
 
-// Decide when to finish a Voice chat turn. Filtering individual meter
+// Decide when to finish a Voice chat or single Computer Use turn. Filtering meter
 // events here does not remove audio from the recording sent for recognition.
 // Manual recordings and the Computer Use listener retain their own controls.
 #[derive(Default)]
@@ -258,7 +258,7 @@ pub(crate) fn recording_line(
             );
             ensure!(
                 detector.last_voice.is_some() || started.elapsed() < Duration::from_secs(15),
-                "No speech detected. Voice chat stopped."
+                "No speech detected. Try recording again."
             );
         }
         Ok(false)

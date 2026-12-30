@@ -284,6 +284,27 @@ installation, checkout, Python environment, or model is needed for offline
 commands. Grant macOS Accessibility access when requested. The optional
 window capture feature also needs Screen Recording access.
 
+In the [personal build](docs/computer-use.md#internal-plan-build), choose
+**Computer Use → Start on desktop**. Keep the Computer Use pane open.
+Type in the floating bar or turn on its microphone and speak. Pause briefly
+when you finish. Click the floating mark to type again. The square ends the
+session and turns off listening.
+
+Try “Open Calculator”. With an app in front, ask “Point to” followed by a
+visible control name. A temporary arrow can identify a verified native
+target. Routine commands run without plan approval. Only critical effects
+require action approval. Sharing with a planner is separate. Flow uses
+existing text-sharing permission for the selected app and provider or
+asks before sharing. It can ask which control you mean or stop if it
+cannot verify the target.
+
+**Task tools → AI settings** chooses the default CLI, a local server, an API
+provider or offline operation. **Task tools → Reviewed task editor** keeps
+the manual draft and review controls available. The personal build uses
+the same plan engine throughout and has no Classic fallback.
+
+#### Standard build
+
 1. Choose **Computer Use → Flow Tasks → Open practice window**.
 2. Record “Click Blue, then click Green” or type it. Review the draft,
    window and sharing settings. Start the task, then approve each step.
@@ -330,7 +351,9 @@ remaining steps. Press ⇧⌘R to dictate a new draft.
 ## Build the Mac app
 
 Install stable Rust, Git, CMake, Python 3 and recent Xcode or Apple Command
-Line Tools. Run `desktop/build.sh`. The first build fetches the locked Rust
+Line Tools. Run `desktop/build.sh` for the standard app. For the personal
+build, use `FLOW_COMPUTER_PLANS=1 desktop/build.sh` on every rebuild.
+The first build fetches the locked Rust
 and native dependencies. Full Xcode enables
 Apple Intelligence on supported systems. The Command Line Tools build
 uses the existing unavailable-framework fallback.
@@ -499,6 +522,28 @@ integration/test.sh
 desktop/build.sh
 desktop/tests/rebuild.sh
 ```
+
+For the internal [Computer Use plan build](docs/computer-use-results.md),
+run the following additional checks on macOS. The flag must match across the
+Swift interface, task helper and controller. Omit it for the released path.
+
+```sh
+cargo clippy --locked --all-targets --features computer-plans -- -D warnings
+cargo test --locked --features computer-plans
+python3 scripts/plan-acceptance.py
+python3 scripts/plan-browser-benchmark.py --paired-only --runs 1000
+FLOW_COMPUTER_PLANS=1 desktop/test.sh
+FLOW_COMPUTER_PLANS=1 integration/test.sh
+FLOW_COMPUTER_PLANS=1 desktop/build.sh
+desktop/tests/rebuild.sh
+```
+
+The acceptance runner includes the isolated JavaScript guards. The paired
+browser check builds a release helper offline, uses a simulated browser
+and runs 1,000 trials per setting and sequence length. Run it without other
+builds competing for CPU time. It fails on an incorrect result, a changed
+command sequence or an increase of 5% or more in median or p95 time from
+approval to verified completion. It does not time OCR, rendering or people.
 
 The default suite uses fixtures and a loopback test server. For real
 Flow Voice, Codex and controller trials using synthetic speech, follow the

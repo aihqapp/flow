@@ -140,10 +140,23 @@ final class VoiceModel: ObservableObject {
     var controller: URL? { helper?.url }
     @Published private(set) var connecting = false
     @Published private(set) var target: TargetApp?
+    @Published private(set) var needsTarget = false
+    private struct TextGrant {
+        let app: TargetApp
+        let provider: String
+        let cli: AIProvider?
+    }
+    @Published private var textGrant: TextGrant?
     @Published private(set) var preview = ""
     @Published private(set) var result = ""
     @Published private(set) var computerMode = ComputerMode.tasks
     @Published var options = TaskOptions()
+#if FLOW_COMPUTER_PLANS
+    @Published private(set) var savingAI = false
+    var computerAI: ComputerAI { options.ai }
+    private let keyStore: Bridge
+#endif
+    @Published private(set) var reviewMode: ReviewMode
     let providers: AIProviderStore
     private var providerObserver: AnyCancellable?
     @Published private var catalog: AIProviderStore.Catalog?
@@ -332,6 +345,7 @@ final class VoiceModel: ObservableObject {
     @Published var draft = "" {
         didSet {
             if oldValue != draft {
+                needsTarget = false
                 retryTake = nil
                 if !updatingSpeechDraft {
                     if handsFree && (mic != nil || speakingID != nil) { endVoiceChat() }
@@ -414,10 +428,17 @@ final class VoiceModel: ObservableObject {
         providers = executable.map { AIProviderStore(executable: $0) } ?? .shared
         self.targets = targets ?? Targets()
         self.defaults = defaults
+        reviewMode = ReviewMode.load(from: defaults)
+#if FLOW_COMPUTER_PLANS
+        keyStore = Bridge(executable: executable)
+#endif
         operation = Bridge(executable: executable)
         discovery = Bridge(executable: executable)
         projects = Bridge(executable: executable)
         controllers = Bridge(executable: executable)
+#if FLOW_COMPUTER_PLANS
+        options.ai = ComputerAI.load(from: defaults)
+#endif
         self.speaker.onPosition = { [weak self] line, paused in
             self?.readingLine = line
             self?.paused = paused
@@ -433,19 +454,59 @@ final class VoiceModel: ObservableObject {
                 self.saveLocally = false
                 if self.conversation == nil { self.interview = GrillInterview() }
             }
-            if self.options.planner == .cli && self.options.cli?.id != next?.selected?.id {
+            if self.options.planner == .cli && self.options.cli != next?.selected {
+                self.textGrant = nil
                 self.options.vision = false
+            }
+            // An exact task submitted during initial discovery has no AI
+            // destination. It cannot share and must not be interrupted by
+            // the arrival of the catalog.
+            if let task = self.task, task.plan != nil, !task.options.buttons,
+               task.options.planner == .cli, task.options.validProvider,
+               task.options.cli?.id != next?.selected?.id {
+                task.stop()
             }
             self.options.cli = next?.selected
             self.catalog = next
         }
     }
 
-    var idle: Bool { phase == .idle }
+    var idle: Bool {
+#if FLOW_COMPUTER_PLANS
+        if savingAI { return false }
+#endif
+        return phase == .idle
+    }
     var ready: Bool {
         if mode == .ask { return workspace != nil && !loading && !historyUnavailable }
         if computerMode == .tasks && options.browser { return true }
         return controller != nil && target != nil && !connecting
+    }
+    var canCompose: Bool { ready || (options.usesPlan && mode == .computer && surface == .tasks) }
+    var autoTargets: Bool { options.usesPlan && mode == .computer && surface == .tasks && target == nil }
+    var canAllowTextPlanning: Bool {
+        options.usesPlan && mode == .computer && surface == .tasks && ready &&
+            options.planner != .offline && options.validProvider
+    }
+    var automaticTextPlanning: Bool {
+        guard let grant = textGrant, canAllowTextPlanning else { return false }
+        return target == grant.app && options.provider == grant.provider &&
+            (options.planner != .cli || grant.cli == options.cli)
+    }
+
+    func setAutomaticTextPlanning(_ enabled: Bool) {
+        guard enabled else { textGrant = nil; return }
+        guard idle, canAllowTextPlanning, let target, targets.isCurrent(target) else { return }
+        textGrant = TextGrant(app: target, provider: options.provider, cli: options.cli)
+    }
+
+    private func permitsTextProposal(_ request: FlowTask, inConversation: Bool = false) -> Bool {
+        guard task === request, automaticTextPlanning, target == request.target,
+              inConversation ? targets.foreground() == request.target : appIsActive(),
+              request.options.provider == options.provider, !request.options.requestsPlannerImage,
+              !request.options.applications, !request.options.allowSwitch, !request.options.browser,
+              !request.options.buttons, targets.isCurrent(request.target) else { return false }
+        return true
     }
     var text: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -623,6 +684,7 @@ final class VoiceModel: ObservableObject {
         guard idle, !loading, !connecting, mode != next else { return }
         if mode == .ask { endVoiceChat(); drafts[conversation] = draft }
         mode = next
+        textGrant = nil
         options.browser = false
         draft = next == .ask ? drafts[conversation] ?? "" : ""
         error = ""
@@ -636,14 +698,34 @@ final class VoiceModel: ObservableObject {
 
     private func resetSharing() {
         watchText = ""
-        options.vision = false
-        options.allowSwitch = false
+        options.resetPermissions()
+        options.windowID = nil
         controls = []
         showControls = false
     }
 
+    func setApproveEachAction(_ enabled: Bool) {
+        let mode: ReviewMode = enabled ? .action : .plan
+        guard !conversationActive, options.usesPlan, mode != reviewMode, task?.canChangeReviewMode != false else { return }
+        task?.changeReviewMode(mode)
+        reviewMode = mode
+        mode.save(to: defaults)
+    }
+
+    func disableLocalVision() {
+        options.localVision = false
+        if task?.plan != nil { task?.stop() }
+    }
+
+    func stopSharing() {
+        textGrant = nil
+        options.vision = false
+        if task?.plan != nil { task?.stop() }
+    }
+
     func selectComputerMode(_ next: ComputerMode) {
         guard idle, !connecting, mode == .computer, computerMode != next else { return }
+        textGrant = nil
         resetSharing()
         options.browser = false
         computerMode = next
@@ -660,6 +742,7 @@ final class VoiceModel: ObservableObject {
 
     func selectSurface(_ next: Surface) {
         guard idle, mode == .computer, !connecting, next != surface else { return }
+        textGrant = nil
         selectComputerMode(next == .buttons ? .buttons : .tasks)
         options.browser = next == .browser
         resetSharing()
@@ -673,11 +756,18 @@ final class VoiceModel: ObservableObject {
         guard mode == .computer, idle, !connecting else { return }
         selectSurface(kind == "browser" ? .browser : kind == "computer" ? .buttons : .tasks)
         resetSharing()
-        options.planner = .offline
+        if !options.usesPlan { options.planner = .offline }
         if kind == "watch" {
             watchText = goal
             showWatches = true
         } else { draft = goal }
+    }
+
+    // Open a separate inverse-action review only from the receipt still on screen.
+    func reviewUndo(for completed: FlowTask) {
+        guard completed === task, completed.undoableStep != nil, helper != nil, !connecting else { return }
+        dismissTask()
+        undoLast(redo: false)
     }
 
     func undoLast(redo: Bool) {
@@ -694,8 +784,17 @@ final class VoiceModel: ObservableObject {
     func dismissTask() {
         guard let task, [.review, .finished, .failed].contains(task.stage) else { return }
         if task.stage != .review {
+            desktopConversation?.remember(task)
             if task.redo == nil { draft = "" }
             resetSharing()
+        }
+        if task.options.applications {
+            if task.stage == .finished {
+                target = task.openedApplication.flatMap { targets.isCurrent($0) ? $0 : nil }
+                targets.refresh()
+            } else if !task.receipts.isEmpty || task.cleanupWarning != nil {
+                target = nil
+            }
         }
         task.shutdown()
         self.task = nil
@@ -703,8 +802,14 @@ final class VoiceModel: ObservableObject {
     }
 
     func connect() {
+        checkController()
+    }
+
+    // The health probe can renew the trusted helper identity, never a
+    // previous instruction. The person must repeat it in the current window.
+    private func checkController(session: UUID? = nil, repeatTurn: Bool = false) {
         guard idle, mode == .computer, !connecting else { return }
-        error = ""
+        error = repeatTurn ? "Checking Mac control. Wait before repeating the request." : ""
         helper = nil
         let url = Bundle.main.bundleURL.appending(path: "Contents/MacOS/flow-control")
         connecting = true
@@ -713,21 +818,65 @@ final class VoiceModel: ObservableObject {
             self.connecting = false
             if event.event == .ready, let id = event.identity, !id.isEmpty {
                 self.helper = Selection(url: url, identity: id)
-            } else {
-                self.error = self.message(event, "Check the controller and macOS Accessibility permission.")
             }
+            // A background probe on entry must not cover the composer or
+            // overwrite a newer request. Report errors on an explicit check.
+            if let session, !repeatTurn || self.conversationID != session || self.task != nil { return }
+            if self.helper != nil {
+                if repeatTurn { self.error = "Mac control is ready. Repeat your request." }
+                return
+            }
+            let reason = self.message(event, "Check the controller and macOS Accessibility permission.")
+            self.error = session != nil && reason.contains("Accessibility")
+                ? "Opening apps works without Accessibility. To control them, allow Flow Voice in System Settings → Privacy & Security → Accessibility, then check again."
+                : reason
         }
     }
 
     func selectTarget(_ app: TargetApp) {
         guard idle, mode == .computer else { return }
+        let pending = needsTarget && !text.isEmpty
         if app != target {
-            draft = ""
+            textGrant = nil
+            if !pending { draft = "" }
             resetSharing()
         }
+        needsTarget = false
         target = app
         result = ""
         error = ""
+        if pending { submit() }
+    }
+
+    func useAutomaticTarget() {
+        guard idle, mode == .computer, options.usesPlan else { return }
+        if surface != .tasks { selectSurface(.tasks) }
+        textGrant = nil
+        target = nil
+        needsTarget = false
+        resetSharing()
+        error = ""
+        result = ""
+    }
+
+    func editFailedCommand() {
+        guard let task, task.stage == .failed, task.receipts.isEmpty, task.cleanupWarning == nil else { return }
+        let words = task.goal
+        dismissTask()
+        draft = words
+    }
+
+    func suggestedApplication(for task: FlowTask) -> String? {
+        guard task.options.applications, task.stage == .failed, task.receipts.isEmpty,
+              task.cleanupWarning == nil, let category = task.unresolvedApplication else { return nil }
+        return Targets.suggestedHandler(for: category)
+    }
+
+    func reviewSuggestedApplication(_ name: String) {
+        guard let task, suggestedApplication(for: task) == name else { return }
+        dismissTask()
+        draft = "Open " + name
+        submit()
     }
 
     func practice() {
@@ -805,13 +954,18 @@ final class VoiceModel: ObservableObject {
         guard idle, showControls, let target, check(target) else { return }
         // A control label belongs to the target, so never turn it into multiple commands.
         let delimiters = [" then ", " and click ", " and press ", "; ", "\n", "\r"]
-        guard !control.name.isEmpty, !delimiters.contains(where: control.name.lowercased().contains) else {
+        let name = control.name.lowercased()
+        let ambiguous = options.usesPlan && (
+            [",", ";", " within ", " and "].contains(where: name.contains)
+                || [" twice", " times", " button", ".", "?"].contains(where: name.hasSuffix)
+                || ["this", "that"].contains(name) || name.hasPrefix("the "))
+        guard !control.name.isEmpty, !ambiguous, !delimiters.contains(where: name.contains) else {
             error = "This label cannot be used in a click command. Choose another control."
             showControls = false
             controls = []
             return
         }
-        let instruction = "Click control " + control.ref + " " + control.name
+        let instruction = options.usesPlan ? "Click " + control.name : "Click control " + control.ref + " " + control.name
         draft = text.isEmpty ? instruction : text + ", then " + instruction
         showControls = false
         controls = []
@@ -855,6 +1009,11 @@ final class VoiceModel: ObservableObject {
     }
 
     func resignActive() {
+        if mode == .computer && options.usesPlan && [.starting, .recording, .transcribing].contains(phase) {
+            cancel()
+            error = "Voice input stopped because Flow lost focus."
+            return
+        }
         // Losing focus always disarms automatic sending, even during CLI work.
         guard voiceChat, handsFree || phase != .asking else { return }
         endVoiceChat()
@@ -1134,11 +1293,11 @@ final class VoiceModel: ObservableObject {
     }
 
     func record() {
-        guard ready, !voiceChat || appIsActive() else { return }
+        guard canCompose, !voiceChat || appIsActive() else { return }
         recordReply(retryTake ?? (speakingID == nil ? .opening : .followUp))
     }
 
-    func recordReply(_ take: VoiceTake = .opening) {
+    func recordReply(_ take: VoiceTake = .opening, autoFinish: Bool = false) {
         guard idle, !autoSendPending else { return }
         // The explicit Reply button switches back to reviewed dictation.
         handsFree = false
@@ -1152,6 +1311,7 @@ final class VoiceModel: ObservableObject {
         checkingSpeech = false
         phase = .starting
         var request: [String: Any] = ["op": "record"]
+        if options.usesPlan && (mode == .computer || autoFinish) { request["autoFinish"] = true }
         if mode == .ask && voiceChat {
             request["autoFinish"] = true
             if take == .followUp { request["afterPlayback"] = true }
@@ -1169,6 +1329,10 @@ final class VoiceModel: ObservableObject {
             case .transcript:
                 if let speech = event.text, !speech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.phase = .idle
+                    if self.mode == .computer && self.options.usesPlan {
+                        self.prepareSpeech(speech)
+                        return
+                    }
                     if self.mode == .ask && (self.speakingID != nil || self.voiceChat) && self.playbackRequest(speech) { return }
                     self.draft = self.text.isEmpty ? speech : self.text + " " + speech
                 } else if self.voiceChat, event.text != nil {
@@ -1194,25 +1358,448 @@ final class VoiceModel: ObservableObject {
         operation.send(["op": "finish"])
     }
 
-    // Typed drafts and ordinary voice chat always use explicit submission.
-    func submit() {
-        guard idle, !autoSendPending, ready, !text.isEmpty else { return }
+    // Only turns submitted from this explicitly opened conversation can
+    // proceed without manual review of a proven routine action.
+    @Published private(set) var conversationActive = false
+    @Published private(set) var conversationReply: String?
+    private var desktopConversation: DesktopConversation?
+    var conversationID: UUID? { desktopConversation?.id }
+    private var savedWorkspaceDraft: String?
+
+    func beginComputerConversation() {
+        guard options.usesPlan, mode == .computer, computerMode == .tasks, idle,
+              !conversationActive, !showingTools, !showTaskHistory else { return }
+        desktopConversation = DesktopConversation()
+        savedWorkspaceDraft = draft
+        draft = ""
+        error = ""
+        conversationActive = true
+        if helper == nil && !options.browser && !connecting { checkController(session: conversationID) }
+    }
+
+    func endComputerConversation() {
+        guard conversationActive else { return }
+        task?.afterLaunch = nil
+        desktopConversation?.invalidate()
+        desktopConversation = nil
+        conversationReply = nil
+        conversationActive = false
+        if let task {
+            if [.failed, .finished].contains(task.stage), task.cleanupWarning == nil {
+                dismissTask()
+            } else {
+                task.stop()
+            }
+        }
+        needsTarget = false
+        if let savedWorkspaceDraft { draft = savedWorkspaceDraft }
+        savedWorkspaceDraft = nil
+    }
+
+    func interruptComputerTurn() {
+        guard conversationActive else { return }
+        desktopConversation?.invalidate(keepPending: true)
+        conversationReply = nil
+        task?.afterLaunch = nil
+        if task?.stage != .question { task?.interruptConversationTurn() }
+    }
+
+    enum SessionCommand { case stop, pause, resume, cancel, confirm, reference, showAgain, summary, request }
+
+    static func sessionCommand(_ text: String) -> SessionCommand {
+        let command = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
+            .replacingOccurrences(of: #"^(?:(?:can|could|would)\s+you\s+)?(?:please[,\s]+)?"#,
+                                  with: "", options: .regularExpression)
+        switch command {
+        case "stop", "stop flow", "stop listening": return .stop
+        case "pause", "pause task", "pause flow", "hold on", "wait": return .pause
+        case "resume", "resume task", "continue", "continue task": return .resume
+        case "never mind", "nevermind", "cancel", "cancel that", "stop task": return .cancel
+        case "approve", "confirm", "yes", "go ahead": return .confirm
+        case "click it", "press it", "click that", "press that", "click on it", "click on that",
+             "tap it", "tap that", "activate it", "activate that": return .reference
+        case "point to it", "show me again", "point to it again", "show it again": return .showAgain
+        case "what was done", "what did you do", "what have you done", "what did we do",
+             "what have you done so far", "what did you do so far", "summarize progress": return .summary
+        default: return .request
+        }
+    }
+
+    func submitComputerTurn(_ words: String, speechFocus: Targets.SpeechFocus? = nil) {
+        let next = words.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"(?i)^(?:(?:no|wait)[,.\s]+)?(?:actually|instead)[,.\s]+"#,
+                                  with: "", options: .regularExpression)
+        guard conversationActive, let session = desktopConversation, mode == .computer,
+              computerMode == .tasks, FlowTask.accepts(next) else { return }
+        let id = session.id
+        error = ""
+        conversationReply = nil
+        task?.afterLaunch = nil
+        let command = Self.sessionCommand(next)
+        session.invalidate(keepPending: command == .pause || command == .resume)
+        switch command {
+        case .stop: endComputerConversation(); return
+        case .pause:
+            task?.interruptConversationTurn()
+            if session.pendingGoal != nil { conversationReply = "The next step is paused. Say resume to continue." }
+            return
+        case .resume:
+            if let launch = task, launch.options.applications, session.pendingGoal != nil {
+                let stamp = Self.takeoverStamp()
+                let generation = session.generation
+                let expected = session.expectedApp
+                if launch.stage == .finished {
+                    let focus = targets.speechFocus()
+                    guard case let .window(app, _) = focus, app == launch.openedApplication,
+                          speechFocus == nil || speechFocus == focus else {
+                        error = "Bring the opened window forward, then say resume."
+                        return
+                    }
+                    continueInOpenedWindow(launch, expected: expected, generation: generation, stamp: stamp)
+                    return
+                }
+                if launch.readyForCorrection {
+                    launch.afterLaunch = { [weak self] job in
+                        self?.continueInOpenedWindow(job, expected: expected, generation: generation, stamp: stamp)
+                    }
+                }
+            }
+            guard let task, task.readyForCorrection else {
+                conversationReply = "There's no paused action ready to resume."
+                return
+            }
+            task.respond(.resume, prompt: task.promptID)
+            return
+        case .cancel:
+            if task?.stage == .finished { dismissTask() }
+            session.forgetTarget()
+            task?.stop()
+            return
+        case .summary:
+            if let task, [.finished, .failed].contains(task.stage),
+               task.cleanupWarning == nil, task.outcome != "uncertain" { dismissTask() }
+            conversationReply = session.summary(including: task)
+            return
+        case .confirm:
+            error = "Use the confirmation button for a critical action."
+            return
+        case .showAgain, .reference:
+            // A reference can narrow the request, never authorize an action.
+            // Rebind locally and compare AX identity before exposing a decision.
+            let candidate = task.map { DesktopConversation.Referent($0) } ?? session.referent
+            guard let reference = candidate, .now < reference.expires, !options.browser,
+                  command == .showAgain || reference.element != nil else {
+                error = "Name the control so I can locate it in this window."
+                return
+            }
+            let scope = reference.focus
+            guard (speechFocus ?? scope) == scope, scope == targets.speechFocus() else {
+                session.forgetTarget()
+                error = "The window changed. Name the control again."
+                return
+            }
+            dismissTask()
+            session.forgetTarget()
+            draft = (command == .showAgain ? "Point to " : "Click ") + reference.mark.label
+            submitRequest(session: id, speechFocus: scope, reference: command == .reference ? reference : nil)
+            return
+        case .request: break
+        }
+        if let current = task {
+            guard current.cleanupWarning == nil, current.outcome != "uncertain" else {
+                error = "Check the last action before starting another request."
+                return
+            }
+            switch current.stage {
+            case .finished, .failed:
+                dismissTask()
+            case .stopping, .review:
+                error = "Wait for Flow to finish stopping."
+                return
+            case .question:
+                guard let answer = DesktopConversation.choice(next, in: current.plan?.review?.choices ?? []) else {
+                    conversationReply = "Which one do you mean? Say the option number or its exact name."
+                    return
+                }
+                current.respond(.answer, text: answer, prompt: current.promptID)
+                return
+            case .approval, .working, .paused:
+                let revision = current.plan?.revision
+                interruptComputerTurn()
+                let prompt = current.promptID
+                let generation = session.generation
+                let stamp = Self.takeoverStamp()
+                session.correction = Task { [weak self, weak current] in
+                    // Wait for input cleanup, bound to the interrupted revision.
+                    for _ in 0..<100 {
+                        guard !Task.isCancelled, let self, let current, self.task === current,
+                              self.desktopConversation?.generation == generation, current.plan?.revision == revision,
+                              current.promptID == prompt, current.cleanupWarning == nil else { return }
+                        if current.readyForCorrection {
+                            guard stamp == Self.takeoverStamp() else {
+                                self.error = "You took over. The previous task is paused."
+                                return
+                            }
+                            self.correct(current, words: next, generation: generation, speechFocus: speechFocus, stamp: stamp)
+                            return
+                        }
+                        guard current.stage == .working || current.stage == .paused else { return }
+                        do { try await Task.sleep(for: .milliseconds(10)) } catch { return }
+                    }
+                    self?.error = "Flow couldn't confirm a pause. Check the app before continuing."
+                }
+                return
+            }
+        }
+        guard idle else { return }
+        session.forgetTarget()
+        switch DesktopConversation.Capability.intent(next) {
+        case .explain:
+            conversationReply = DesktopConversation.Capability.explanation
+        case .demonstrate:
+            guard !options.browser else {
+                conversationReply = "I can point to a control in a visible app. Open the app on the desktop first."
+                return
+            }
+            // Only the native resolver can attest a point-only operation.
+            // Do not send a recording request to a general action planner.
+            draft = "Point to a visible control"
+            submitRequest(session: id, speechFocus: speechFocus, demonstration: next)
+        case nil:
+            draft = next
+            submitRequest(session: id, speechFocus: speechFocus)
+        }
+    }
+
+    private func correct(_ current: FlowTask, words: String, generation: UUID,
+                         speechFocus: Targets.SpeechFocus?, stamp: [UInt32]) {
+        guard let session = desktopConversation, session.generation == generation,
+              current.readyForCorrection else { return }
+        targets.refresh()
+        // A revised request in a different app cannot borrow a controller
+        // bound to the previous window. Wait for cancellation and clean
+        // shutdown before starting a fresh task in this conversation.
+        let sameSurface: Bool
+        switch targets.addressed(words, includeWindowCommands: true) {
+        case .unspecified:
+            sameSurface = !Targets.requestsApplications(words) && !current.options.applications &&
+                DesktopConversation.Capability.intent(words) == nil
+        case .missing:
+            error = "Which app did you mean? Name one open app."
+            return
+        case .named:
+            sameSurface = false
+        }
+        if sameSurface {
+            if !current.options.browser, !current.target.isPractice {
+                let live = targets.speechFocus()
+                guard case let .window(app, id) = live, app == current.target,
+                      speechFocus == nil || speechFocus == live,
+                      current.options.windowID == nil || current.options.windowID == id else {
+                    error = "The active window changed. Name the app or bring the intended window forward."
+                    return
+                }
+            }
+            current.respond(.resume, text: words, prompt: current.promptID)
+            return
+        }
+        current.stop()
+        session.correction = Task { [weak self, weak current] in
+            for _ in 0..<150 {
+                guard !Task.isCancelled, let self, let current, self.task === current,
+                      self.desktopConversation?.generation == generation else { return }
+                if current.stage == .failed {
+                    guard current.cleanupWarning == nil, current.outcome == "cancelled" else {
+                        self.error = "Check the last action before starting another request."
+                        return
+                    }
+                    guard Self.takeoverStamp() == stamp else {
+                        self.error = "You took over. The next request was cancelled."
+                        return
+                    }
+                    self.submitComputerTurn(words, speechFocus: speechFocus)
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(10)) } catch { return }
+            }
+            self?.error = "Flow couldn't confirm a stop. Check the app before continuing."
+        }
+    }
+
+    func prepareSpeech(_ speech: String) {
+        guard mode == .computer, options.usesPlan, idle, FlowTask.accepts(speech) else { return }
+        let fresh = text.isEmpty
+        draft = fresh ? speech : text + " " + speech
+        // Editing an existing draft and preparing a new turn are separate.
+        guard fresh, appIsActive(), !showingTools, !showTaskHistory, !showController,
+              !showControls, !showWatches else { return }
+        submit()
+    }
+
+    // Only the explicitly started desktop conversation may request routine execution.
+    func submit() { submitRequest(session: nil) }
+
+    static func takeoverStamp() -> [UInt32] {
+        // Mirror src/takeover.rs. App activation can generate synthetic
+        // motion in the combined state without physical pointer movement.
+        [CGEventType.leftMouseDown, .rightMouseDown, .mouseMoved, .leftMouseDragged, .rightMouseDragged,
+         .keyDown, .scrollWheel, .otherMouseDown, .otherMouseDragged].map {
+            CGEventSource.counterForEventType(.hidSystemState, eventType: $0)
+        }
+    }
+
+    // An application can be frontmost while its first window is still
+    // being created. Hold only the unfinished clause, never repeat launch.
+    private func continueInOpenedWindow(_ launch: FlowTask, expected: TargetApp?,
+                                        generation: UUID, stamp: [UInt32]) {
+        guard let session = desktopConversation, session.generation == generation, task === launch,
+              let next = session.pendingGoal else { return }
+        guard launch.receipts.count == 1, launch.outcome == "verified", launch.cleanupWarning == nil,
+              let app = launch.openedApplication, expected == nil || app == expected else {
+            error = "I couldn't verify the opened app. Bring its window forward and repeat the next part."
+            return
+        }
+        session.correction = Task { [weak self, weak launch] in
+            let deadline = ContinuousClock.now + .seconds(2)
+            var last: Targets.SpeechFocus?
+            repeat {
+                guard !Task.isCancelled, let self, let launch, self.task === launch,
+                      self.desktopConversation?.generation == generation else { return }
+                let focus = self.targets.speechFocus()
+                guard Self.takeoverStamp() == stamp else {
+                    self.error = "You took over. Say resume in the opened window to continue."
+                    return
+                }
+                guard self.targets.isCurrent(app) else { break }
+                if case let .window(current, _) = focus, current == app, focus == last {
+                    self.dismissTask()
+                    self.submitComputerTurn(next, speechFocus: focus)
+                    return
+                }
+                last = focus
+                do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
+            } while .now < deadline
+            self?.error = "Bring the opened window forward, then say resume."
+        }
+    }
+
+    private func submitRequest(session: UUID?, speechFocus: Targets.SpeechFocus? = nil,
+                               reference: DesktopConversation.Referent? = nil, demonstration: String? = nil) {
+        let stamp = session == nil ? nil : Self.takeoverStamp()
+        guard idle, !autoSendPending, canCompose, !text.isEmpty else { return }
         error = ""
         result = ""
-        if mode == .ask { ask() }
-        else if computerMode == .buttons { inspect(text) }
-        else if !options.browser && ["undo last", "undo flow", "redo last", "redo flow"].contains(text.lowercased().trimmingCharacters(in: .punctuationCharacters)) {
+        if mode == .ask { ask(); return }
+        needsTarget = false
+#if !FLOW_COMPUTER_PLANS
+        if computerMode == .buttons { inspect(text); return }
+#endif
+        if computerMode == .tasks && !options.browser && ["undo last", "undo flow", "redo last", "redo flow"].contains(text.lowercased().trimmingCharacters(in: .punctuationCharacters)) {
+            guard session == nil else {
+                conversationReply = "I can't verify a reversal here. Use Undo or Redo in the original app."
+                return
+            }
             undoLast(redo: text.lowercased().hasPrefix("redo"))
         }
         else {
+            var request = text
+            var destination = target
+            var launch = false
+            var window = options.windowID
+            var spokenWindow: UInt32?
+            var continuation: String?
+            var expectedApp: TargetApp?
+            if options.usesPlan, !options.browser, computerMode == .tasks, session != nil || target == nil {
+                targets.refresh()
+                switch targets.addressed(request, includeWindowCommands: session != nil) {
+                case .named(let app, let command):
+                    destination = app
+                    request = command
+                    if session != nil, !app.isPractice {
+                        if targets.foreground() != app {
+                            guard let activation = app.activation, Self.sessionCommand(command) == .request,
+                                  !Targets.requestsApplications(command) else {
+                                error = "Bring the intended window forward and repeat your request."
+                                return
+                            }
+                            launch = true
+                            destination = .applications
+                            request = activation
+                            expectedApp = app
+                            continuation = command
+                        } else if case let .window(current, id) = targets.speechFocus(), current == app {
+                            if case let .window(onset, prior)? = speechFocus, onset == app, prior != id {
+                                error = "The active window changed. Repeat your request in the intended window."
+                                return
+                            }
+                            spokenWindow = id
+                        }
+                    }
+                case .missing:
+                    error = "Which app did you mean? Name one open app."
+                    needsTarget = true
+                    return
+                case .unspecified:
+                    if Targets.requestsApplications(request) {
+                        launch = true
+                        destination = .applications
+                        if session != nil, let pair = Targets.launchThenAction(request) {
+                            guard Self.sessionCommand(pair.action) == .request else {
+                                error = "Name the control in the app you want to open."
+                                return
+                            }
+                            request = pair.launch
+                            continuation = pair.action
+                        }
+                    } else if target == nil || (session != nil && target?.isPractice != true) {
+                        if let speechFocus {
+                            guard let (app, id) = speechFocus.confirmed(against: targets.speechFocus()) else {
+                                error = "Bring the intended window forward and repeat your request."
+                                return
+                            }
+                            destination = app
+                            spokenWindow = id
+                        } else {
+                            destination = targets.foreground()
+                        }
+                    }
+                }
+                if session != nil, let app = destination, !launch,
+                   let local = Targets.windowCommand(request, app: app.name, running: targets.apps.map(\.name)) {
+                    request = local
+                }
+                if destination != target { window = nil }
+                if let spokenWindow {
+                    guard window == nil || window == spokenWindow else {
+                        error = "The active window changed. Bring the selected window forward."
+                        return
+                    }
+                    window = spokenWindow
+                }
+                guard destination != nil else {
+                    needsTarget = true
+                    error = "Bring the app forward or name it in your request."
+                    return
+                }
+            }
             let chosen: TargetApp
             if options.browser {
                 chosen = .browser
+            } else if launch {
+                chosen = .applications
             } else {
-                guard helper != nil, let target, check(target) else { return }
-                chosen = target
+                guard let destination, check(destination) else { return }
+                guard helper != nil else {
+                    if let session, !connecting {
+                        checkController(session: session, repeatTurn: true)
+                    } else {
+                        error = connecting ? "Flow is connecting. Try again in a moment." : "Connect the Mac controller in Computer Use."
+                    }
+                    return
+                }
+                chosen = destination
             }
-            if !options.validProvider {
+            if !options.usesPlan && !options.validProvider {
                 error = options.planner == .cli
                     ? "Choose an available planner or change the AI provider in General."
                     : "Enter the port and model in planner settings, for example 1234/my-model."
@@ -1222,10 +1809,50 @@ final class VoiceModel: ObservableObject {
                 error = "Use a shorter task description."
                 return
             }
-            task = FlowTask(goal: text, target: chosen, options: options, targets: targets,
+            var submission = options
+            submission.buttons = computerMode == .buttons
+            submission.applications = launch
+            submission.windowID = window
+            if launch || (!options.browser && target != chosen) {
+                submission.resetPermissions()
+            }
+            submission.reviewMode = session == nil ? reviewMode : .action
+            if reference != nil || (demonstration != nil && request != demonstration) { submission.planner = .offline }
+            task = FlowTask(goal: request, target: chosen, options: submission, targets: targets,
                             controller: helper?.url ?? flowExecutable, identity: helper?.identity ?? "",
                             runtime: operation, stack: undoStack)
             phase = .task
+            if submission.usesPlan {
+                if let session {
+                    task?.routineStamp = stamp
+                    if let demonstration {
+                        task?.demonstration = "I can point to a control without clicking it. You can ask me to use it next."
+                        task?.requestedMedia = DesktopConversation.MediaRequest(demonstration)
+                    }
+                    task?.reference = reference
+                    if let continuation, let coordinator = desktopConversation, let stamp {
+                        coordinator.queue(continuation, expected: expectedApp)
+                        let generation = coordinator.generation
+                        task?.afterLaunch = { [weak self] launch in
+                            self?.continueInOpenedWindow(launch, expected: expectedApp, generation: generation, stamp: stamp)
+                        }
+                    }
+                    task?.permitsRoutine = { [weak self] job in
+                        guard let self, self.conversationID == session, self.conversationActive,
+                              self.task === job, self.mode == .computer,
+                              self.computerMode == .tasks else { return false }
+                        return job.options.applications || job.options.browser || self.targets.isCurrent(job.target)
+                    }
+                    task?.permitsTextProposal = { [weak self] job in
+                        guard let self, self.conversationID == session else { return false }
+                        return self.permitsTextProposal(job, inConversation: true)
+                    }
+                } else {
+                    task?.permitsTextProposal = { [weak self] in self?.permitsTextProposal($0) == true }
+                }
+                options.resetPermissions()
+                task?.start()
+            }
         }
     }
 
@@ -1364,6 +1991,7 @@ final class VoiceModel: ObservableObject {
         return true
     }
 
+#if !FLOW_COMPUTER_PLANS
     private func inspect(_ command: String) {
         guard let helper, let target, check(target) else { return }
         steps = []
@@ -1402,6 +2030,8 @@ final class VoiceModel: ObservableObject {
             }
         }
     }
+
+#endif
 
     enum ButtonCommand: String { case approve, pause, resume, replan }
 
@@ -1458,6 +2088,7 @@ final class VoiceModel: ObservableObject {
     }
 
     func shutdown() {
+        endComputerConversation()
         pendingAnnotation = nil
         annotations.removeAll()
         undoStack.clear()
@@ -1472,6 +2103,9 @@ final class VoiceModel: ObservableObject {
         projects.cancel()
         controllers.cancel()
         discovery.cancel()
+#if FLOW_COMPUTER_PLANS
+        keyStore.cancel()
+#endif
         targets.stopPractice()
     }
 
@@ -1514,3 +2148,61 @@ final class VoiceModel: ObservableObject {
         return day + " " + date.formatted(date: .omitted, time: .shortened) + " · " + parts[2].prefix(4)
     }
 }
+
+#if FLOW_COMPUTER_PLANS
+extension VoiceModel {
+    func saveComputerAI(_ draft: ComputerAI, key: String = "", delete: Bool = false,
+                        completion: @escaping (String?) -> Void) {
+        guard idle, task == nil else { return completion("Finish the current task first.") }
+        // Ignore any half-edited fields for the other destinations.
+        var next = computerAI
+        next.planner = draft.planner
+        if draft.planner == .local {
+            next.localModel = draft.localModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if draft.planner == .byok {
+            next.apiHost = draft.apiHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            next.apiModel = draft.apiModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard next.valid, !delete || next.planner == .byok else {
+            return completion("Check the model and connection details.")
+        }
+        guard next.planner == .byok else {
+            return persistComputerAI(next, completion: completion)
+        }
+        let host = next.apiHost
+        let action = delete ? "delete" : key.isEmpty ? "status" : "save"
+        var request = ["op": "byok", "host": host, "model": next.apiModel, "action": action]
+        if action == "save" { request["key"] = key }
+        savingAI = true
+        keyStore.start(request) { [weak self] event in
+            guard let self, event.event.terminal else { return }
+            self.savingAI = false
+            guard event.event == .byok, let present = event.keyPresent else {
+                return completion("Couldn’t check the API key. Check the host, model and Keychain access.")
+            }
+            guard present != delete else { return completion("Enter an API key for this host.") }
+            if delete {
+                next = self.computerAI
+                if next.apiHost == host {
+                    next.apiHost = ""
+                    next.apiModel = ""
+                    if next.planner == .byok { next.planner = .offline }
+                }
+            }
+            self.persistComputerAI(next, completion: completion)
+        }
+    }
+
+    private func persistComputerAI(_ settings: ComputerAI, completion: (String?) -> Void) {
+        guard let data = try? JSONEncoder().encode(settings) else {
+            return completion("Couldn’t save AI settings.")
+        }
+        defaults.set(data, forKey: ComputerAI.preference)
+        textGrant = nil
+        options.resetPermissions()
+        options.ai = settings
+        completion(nil)
+    }
+}
+#endif

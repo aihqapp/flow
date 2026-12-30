@@ -43,10 +43,9 @@ if codesign --verify -R="$(requirement "$app")" "$second/Contents/MacOS/flow" 2>
     exit 1
 fi
 # Test missing, unrelated and incomplete identities in a disposable profile.
-export HOME="$work/other-home"
-state="$HOME/Library/Application Support/aihqapp/Flow Voice Signing"
+state="$work/other-signer"
 expect_failure() {
-    if /usr/bin/python3 desktop/sign.py "$second" "$app" >"$work/mismatch" 2>&1; then
+    if /usr/bin/python3 -B desktop/tests/sign_fixture.py "$state" "$second" "$app" >"$work/mismatch" 2>&1; then
         echo "Expected signing to fail with $1" >&2
         exit 1
     fi
@@ -54,7 +53,7 @@ expect_failure() {
 }
 expect_failure 'Missing identity for a previously signed build'
 test ! -e "$state/development.keychain-db"
-/usr/bin/python3 desktop/sign.py "$second"
+/usr/bin/python3 -B desktop/tests/sign_fixture.py "$state" "$second"
 expect_failure 'does not match the previous signing identity'
 mv "$state/certificate.sha1" "$work/pin"
 printf '%040d' 0 > "$state/certificate.sha1"

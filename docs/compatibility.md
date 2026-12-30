@@ -1,5 +1,41 @@
 # Flow Voice integration and verification
 
+[Computer Use plan verification](computer-use-results.md) covers the
+optional matched Swift and Rust build. Protocol 2 uses fresh interrupt
+state on resume, scoped focus receipts and separate planner layout consent.
+The internal build uses the same engine pin.
+Release checks and real-target evidence remain separate.
+
+## Personal desktop conversation
+
+**Start on desktop** opens one nonactivating panel in the personal build.
+It uses the bundled microphone path, Silero and Flow’s selected local
+recognizer. Switching on the microphone starts continuous listening in that
+session. The end-of-speech guard starts at 500 ms of quiet. It extends
+to accommodate longer speech and pauses within the utterance, up to 900 ms.
+Speech onset can still interrupt immediately. No separate
+benchmark model or speech service is bundled.
+
+Protocol 2 still binds sessions, revisions, tokens and prompts. A routine
+response is valid only for the current eligible action. Rust rechecks the
+action and intervening input. An inspection can return a native guidance
+rectangle, which the panel validates against the foreground process,
+window and visibility before drawing. Coordinate metadata cannot authorize
+a click. A pause during a revision change applies to the incoming revision.
+The floating session uses its own policy. A critical step needs a fresh
+on-screen decision for its current effect. The reviewed editor keeps its
+existing review modes. See the [live evidence](skydive.md#current-checkpoint)
+for the input, output and app coverage of the signed evaluation build.
+
+[Desktop checks](../desktop/test.sh) cover synthetic speech, the disposable
+panel, the interruption race and the Swift/Rust bridge. An independent
+fixture records zero inputs for a read-only pointer request and two
+ordered effects for a two-step routine request. These checks do not
+establish live microphone accuracy, visual coverage across apps, or the
+time it takes a person to finish the task. Use the [test instructions](computer-use.md#desktop-conversation)
+with a separate signed build. Quit any other copy first because both use
+the same identifier and local profile.
+
 ## Shipping boundary
 
 Ship one `Flow Voice.app` with identifier `app.aihq.flow.voice`. The
@@ -584,7 +620,15 @@ bar too, run `FLOW_TEST_PANES=1 FLOW_TEST_BAR=1 desktop/tests/live-engine.sh`.
 That test brings Practice to the front and moves the pointer to the HUD.
 It checks Pin’s hover plate and accessible destination, switches focus
 to a second Practice instance, then verifies only the first received text.
-`desktop/tests/live-tasks.sh` includes the pinned Flow Practice field test.
+`desktop/tests/live-tasks.sh` includes the pinned Flow Practice field test
+for the standard build. For the personal build run
+`FLOW_COMPUTER_PLANS=1 desktop/tests/live-tasks.sh` on an unlocked Mac.
+This separate offline check opens only disposable Practice windows. It
+checks both increment buttons and their linked counters, then submits
+two presses through the Swift task model and signed helpers. It expects
+one plan review, two verified steps and independent confirmation of the
+order. Set `CARGO_TARGET_DIR="$HOME/Applications"` to check the installed
+bundle. The test uses a temporary profile and never uses a provider.
 
 Run the [development checks](../README.md#development) first. Use an unlocked
 Mac with the Samantha voice, Accessibility and Screen Recording permissions,

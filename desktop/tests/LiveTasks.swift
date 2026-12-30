@@ -74,6 +74,49 @@ enum LiveTasks {
         guard let app = model.target, app.isPractice else { throw Failure(model.error) }
         try await verify(model, app, count: 0)
 
+#if FLOW_COMPUTER_PLANS
+        model.providers.refresh()
+        try await wait("default planner discovery") { !model.providers.busy }
+        guard model.reviewMode == .plan, model.options.usesPlan,
+              model.options.planner == .cli, model.options.provider == "codex" else {
+            throw Failure("A new profile must start with plan approval and the fixture CLI")
+        }
+        model.draft = "Click Blue, then click Green"
+        model.submit()
+        guard let task = model.task, task.target == app, task.options.planner == .cli,
+              !task.options.allowSwitch, !task.options.vision, !task.options.localVision else {
+            throw Failure("Expected the default local-first setup for the disposable Practice app")
+        }
+        try await expect(task, .approval)
+        guard let review = task.plan?.review, review.kind == .plan,
+              review.rows.map(\.target) == ["Blue", "Green"],
+              review.rows.allSatisfy({ $0.operation == "activate" && $0.classification == .routine }),
+              model.targets.isCurrent(app) else { throw Failure("Unexpected Practice plan") }
+        try await verify(model, app, count: 0)
+        task.respond(.approve, prompt: task.promptID)
+        try await expect(task, .finished)
+        guard !task.sharedWithPlanner, task.plan?.receipts.map(\.outcome) == ["verified", "verified"] else {
+            throw Failure("Expected two verified presses")
+        }
+        try await verify(model, app, count: 2, order: "Blue → Green")
+        print("Live Practice passed with one plan approval, two verified presses and independent AX readback.")
+        model.dismissTask()
+        model.draft = "Please check whether Banner alerts is on"
+        model.submit()
+        guard let proposal = model.task else { throw Failure("Expected a new Practice task") }
+        try await expect(proposal, .approval)
+        guard let sharing = proposal.plan?.review, sharing.kind == .share,
+              sharing.reason.contains("Codex"), !proposal.sharedWithPlanner else {
+            throw Failure("Expected a disclosure for the selected provider")
+        }
+        proposal.respond(.deny, prompt: proposal.promptID)
+        try await expect(proposal, .failed)
+        guard !proposal.sharedWithPlanner && proposal.receipts.isEmpty else {
+            throw Failure("Denying a proposal must not send data or perform actions")
+        }
+        try await verify(model, app, count: 2, order: "Blue → Green")
+        print("Open-ended Practice goal requested the fixture CLI automatically. Declining left the app unchanged.")
+#else
         if ProcessInfo.processInfo.environment["FLOW_TEST_CODEX"] == "1" {
             let file = URL(fileURLWithPath: CommandLine.arguments[1])
             let speech = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
@@ -164,6 +207,7 @@ enum LiveTasks {
         print("Restored the empty Note and redid the edit across task processes.")
         try await verifyInput(model, practice: app)
         print("Live Flow Tasks passed. Cancelled at zero, then Blue → Green, watch and Note verified.")
+#endif
     }
 
     static func verifyInput(_ model: VoiceModel, practice: TargetApp) async throws {

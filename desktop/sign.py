@@ -1,7 +1,8 @@
 """Sign a *staged* Flow Voice build with this Mac user's development identity.
 
-Build-time only. Never change system trust, TCC, the login keychain or the
-keychain search list. Do not fall back to a new identity on a signing error.
+Build-time only. Never change system trust, TCC or the login keychain.
+Only a disposable GitHub-hosted runner scopes its search list for signing.
+Do not fall back to a new identity on a signing error.
 """
 import contextlib
 import fcntl
@@ -14,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 OPENSSL = "/usr/bin/openssl"
 SECURITY = "/usr/bin/security"
@@ -106,6 +108,23 @@ def check_identity(fingerprint):
 
 
 @contextlib.contextmanager
+def signing_search():
+    # Hosted codesign can fail to resolve an identity that security found
+    # in a file outside the user search list. Only change this on GitHub's
+    # disposable VM. Continue to pin both the explicit file and fingerprint.
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        yield
+        return
+    command = [SECURITY, "list-keychains", "-d", "user"]
+    previous = shlex.split(subprocess.check_output(command, text=True))
+    try:
+        subprocess.run([*command, "-s", CHAIN], check=True, capture_output=True)
+        yield
+    finally:
+        subprocess.run([*command, "-s", *previous], check=True, capture_output=True)
+
+
+@contextlib.contextmanager
 def identity(allow_creation):
     STATE.mkdir(parents=True, mode=0o700, exist_ok=True)
     private(STATE, stat.S_ISDIR)
@@ -128,7 +147,8 @@ def identity(allow_creation):
         security("unlock-keychain", "-p", password, CHAIN)
         try:
             check_identity(fingerprint)
-            yield fingerprint
+            with signing_search():
+                yield fingerprint
         finally:
             security("lock-keychain", CHAIN)
     finally:
@@ -151,13 +171,31 @@ def previous_requirement(previous):
     return requirement[1]
 
 
+def sign_component(target, identifier, fingerprint):
+    command = [CODESIGN, "--force", "--timestamp=none", "--sign", fingerprint,
+               "--keychain", CHAIN, "--identifier", identifier, target]
+    # security can see a just-imported identity before hosted codesign
+    # resolves it. Only retry this pre-signing lookup, never a signing or
+    # verification error. The keychain and pin stay fixed across attempts.
+    for delay in (0, 0.5, 1, 2):
+        if delay:
+            time.sleep(delay)
+            check_identity(fingerprint)
+        result = subprocess.run(command, stderr=subprocess.PIPE)
+        if not result.returncode:
+            return
+        if result.stderr.strip() != f"{fingerprint}: no identity found".encode():
+            break
+    sys.stderr.buffer.write(result.stderr)
+    result.check_returncode()
+
+
 def sign(app, previous, check_cli=False):
     requirements = [previous_requirement(path) for path in previous]
     with identity(allow_creation=not any(requirements)) as fingerprint:
         for relative, identifier in (PARTS[:1] if check_cli else PARTS):
             target = app / relative
-            subprocess.run([CODESIGN, "--force", "--timestamp=none", "--sign", fingerprint,
-                            "--keychain", CHAIN, "--identifier", identifier, target], check=True)
+            sign_component(target, identifier, fingerprint)
             requirement = f'identifier "{identifier}" and certificate leaf = H"{fingerprint}"'
             subprocess.run([CODESIGN, "--verify", "--strict", "-R=" + requirement, target], check=True)
         if check_cli:

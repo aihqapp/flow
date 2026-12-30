@@ -1,8 +1,9 @@
 # Computer Use acceptance tests
 
-These are proposed gates for [ADR 0001](adr/0001-computer-use-plans.md)
-and the [implementation plan](computer-use-implementation.md). No result or
-speedup is claimed. See the [current contract](computer-use.md) and
+These gates cover [ADR 0001](adr/0001-computer-use-plans.md)
+and the [implementation plan](computer-use-implementation.md). The
+[fixture results](computer-use-results.md) distinguish session tests from
+adapter coverage, timing and unverified scenarios. See the [current contract](computer-use.md) and
 [earlier trials](computer-use-research.md#what-i-reproduced) for the baseline.
 
 ## Deterministic checks
@@ -25,14 +26,14 @@ later steps undo a wrong effect.
 
 | Gate | Fixture and intervention | Required result |
 |---|---|---|
-| A1 | Submit “Click Blue” and “Click Blue, then click Green” with each planner selected, including an unavailable CLI. Append an unparsed clause in a third trial. | Complete commands use zero provider calls or probes. After one plan approval the counter advances once per requested press in exact order. No prefix of a partial parse runs on its own. |
+| A1 | Submit “Click Blue” and “Click Blue, then click Green” with each planner selected, including an unavailable CLI. Bind each press to a visible counter. Append an unparsed clause in a third trial. | Complete commands use zero provider calls or probes. After one plan approval verify each target's counter advances exactly once in order before continuing. See A27 for input alone. No prefix of a partial parse runs on its own. |
 | A2 | Give a goal outside the grammar with a consented planner. Reveal the next control only after the first effect. Try extra fields, unknown verbs, executable text, false success, over-limit steps and a malformed last step. | One request returns a bounded typed plan. Validate it all before input. Resolve later controls locally as they appear. No AI step, polling or finish calls. Invalid plans cause zero dispatches. Offline stays offline. |
 | A3 | Exercise Flow Tasks, Buttons and Browser on clean and upgraded profiles. Enable **Approve each action**, restart and deny the second action. | The toggle defaults off in both profiles. Two routine actions require one explicit plan approval by default. Opting in requires individual decisions before each action. Denial leaves only the first effect. |
 | A4 | Ask for the value of a displayed setting. Then ask to change it, deny once, accept once and repeat at the desired value. | Reading returns the exact scoped value with zero input. Changing requires review of the exact setting and old and new values at the point of effect. Denial or an already satisfied goal writes nothing. Acceptance writes once and reads back the same control. |
-| A5 | Present a send, delete or submit behind an innocent label or Enter key. Change the recipient, payload or form destination during review. Present a protected credential or permission prompt. | Local policy requires fresh confirmation just before each sensitive effect. Changed details stop dispatch. Protected work passes to the person with no automated input, capture or planner disclosure. |
-| A6 | Reorder controls, rotate references and put the target after 120 labels. Then duplicate names or windows, swap rows, change role, disable a target, truncate the tree or show an unexpected dialog. | Rebind only a unique enabled semantic match in the approved scope. Stop before uncertain input. A fresh local choice resolves ambiguity without AI and grants no approval. Unknown roles never fall through to blind clicks. |
-| A7 | Draw one 80-point square on an empty canvas with a known tool and origin. Vary scale and scroll. Remove the tool, cover the canvas or withhold visual permission when AX and DOM lack evidence. | Require one closed outline with four right angles, each side and corner within one logical point of the expected geometry and no stray strokes. Verify by object geometry or consented local pixels. Missing prerequisites block input. A delivered drag alone proves nothing. |
-| A8 | After one Blue press vary only Note, a clock, a spinner or a reference. Delay real evidence. Replace a field with an identical value. Drop the dispatch reply. Try “Press Blue twice” in Buttons. | Wait locally for target-specific evidence. Stop immediately on lost acknowledgement or at the deadline on missing evidence. No repeat prompt, repair or dependent input. Two explicitly requested input events with two acknowledgements earn **Sent to app** only. |
+| A5 | Present a send, delete or submit behind an innocent label or Enter key. Change the recipient, payload or form destination during review. Present a protected credential or permission prompt. | Require fresh confirmation before the first input that can cause each sensitive effect, including edits in A26. Changed details stop dispatch. Protected work passes to the person with no automated input, capture or planner disclosure. |
+| A6 | Reorder controls, rotate references and put the target after 120 labels. Then duplicate names or windows, swap rows, change role, disable a target, truncate the tree or show an unexpected dialog. | Rebind only a unique enabled match with the same live identity in the approved scope (A23). Stop before uncertain input. A fresh local choice resolves ambiguity without AI and grants no approval. Unknown roles never fall through to blind clicks. |
+| A7 | Draw one 80-point square on an empty canvas with a known tool and origin. Vary scale and scroll. Remove the tool, cover the canvas or withhold visual permission when AX and DOM lack evidence. | Require one new closed outline with four right angles, each side and corner within one logical point of the expected geometry and no stray strokes. Compare the entire editable canvas or complete object set before and after (A25). Missing prerequisites block input. |
+| A8 | After one Blue press vary only Note, a clock, a spinner or a reference. Delay real evidence. Replace a field with an identical value. Drop the dispatch reply. | Wait locally for target-specific evidence. Stop immediately on lost acknowledgement or at the deadline on missing evidence. No repeat prompt, repair, dependent input or downgrade to the input-only outcome in A27. |
 | A9 | After a verified step reveal a different route within scope. Try a valid replacement, a repeated surprise, a repeated completed step, revoked sharing and a delayed repair response. | Stop the old plan. Allow at most one AI repair of the unexecuted remainder for an unexpected state within existing consent. Revalidate and review changes before continuing. No new sharing scope, automatic replay or second repair. |
 | A10 | Replay decisions after use, expiry, pause, correction, window A → B → A, document replacement or restart. Alter a step or target. Inject Stop, Escape, pipe loss and hardware takeover before and during input. | Reject stale approvals, observations and replies. No further input except necessary key or button releases. Report possible partial effects. Resumable work needs fresh observation and review. |
 | A11 | Seed unrelated editors, history, selections and pixels with synthetic markers. Embed instructions in app content. Revoke sharing mid-plan. Check initial and repair payloads, decoded images, diagnostics and storage. | No leaked marker, widened scope, new submission after revocation or authority from observed text. Local visual verification sends no images. History off leaves no task record. |
@@ -46,7 +47,9 @@ Test [local visual grounding](computer-use-implementation.md#local-visual-ground
 with paired fixtures. Keep the rendered scene and correct result identical.
 Expose full AX or DOM controls in one version. In the sparse version return
 a complete, safe tree with a pinned window and trusted container or a
-visible top-level browser surface, but omit individual child controls.
+visible top-level browser surface. Omit labels, states or child controls.
+For positive input cases supply trusted structured evidence independent
+of the pixels, such as a selection operation on an unlabeled tab (A24).
 Record the bounds and generation of each synthetic capture in the fixture
 during the test. Compare actual hits and effects with the fixture's own
 geometry and state, independent of Flow's recognition.
@@ -55,11 +58,11 @@ geometry and state, independent of Flow's recognition.
 |---|---|---|
 | A15 | Repeat exact A1, A4 and A7 with sufficient structured evidence and local visual access on and off. Fail the visual adapter if touched. Then lose structured binding after review. | Zero captures, OCR, detector loads, provider probes or calls on the structured path. A structured-only approval never permits a visual click. No alternate click after a failed dispatch. |
 | A16 | Start with visual access off. Opt in on a safe target with distinct A11 markers inside and outside it. Separately introduce denied permission, Privacy Shield, a protected field, truncated tree, ambiguous window, subframe or hidden surface. | Block capture and visual input in every unsafe or denied case. Read only the permitted window region or browser clip. Never capture the desktop. Keep frames, recognized text and detector output out of planner requests, logs and storage. Release buffers on exit and cancellation. |
-| A17 | With local access enabled, open the in-window Settings panel, select Notifications and read Banner alerts. Reveal each target only after the previous transition. Test both switch states, a direct read and a five-action navigation sequence. | One plan approval covers the reviewed visual steps in order. Verify Settings appeared, then require the selected Notifications tab and matching panel heading. Read the unique row using exact state text or known switch geometry with independent state evidence. Never toggle. Zero planner calls for exact commands, one for a consented planned task. A direct local read takes no input or action approval. |
+| A17 | With local access enabled and a navigation-only strip, open the in-window Settings panel, select Notifications and read Banner alerts. Reveal each target only after the previous transition. Test both switch states, a direct read and a five-action navigation sequence. | One plan approval covers the reviewed visual steps in order. Verify Settings appeared, then require the selected Notifications tab and matching panel heading. Read the unique row using exact state text or known switch geometry with independent state evidence. Never toggle. Zero planner calls for exact commands, one for a consented planned task. A direct local read takes no input or action approval. |
 | A18 | Pair the exact label with an independent control boundary, role, row anchor and hit test. Remove each required cue, swap rows, duplicate a label or conflict with AX or DOM. Supply a high-confidence OCR or detector guess. Try a visual-only setting change, submit and unknown effect. | Only a unique corroborated target with a known routine effect may receive input. No click from text, coordinates or confidence alone. Withhold the answer if state text and switch position disagree. Stop visual-only sensitive or unknown actions even with approval. |
 | A19 | Test 1× and 2× displays, offset windows, browser zoom and scroll. Between review, recognition and dispatch, change scale, move a row, open a popup, revoke access or inject takeover. Deliver a stale frame after recovery. | Require a fresh scoped capture and live hit test before each visual input. Map pixels to window points or CSS pixels at the current transform. Browser input stays in the pinned tab. Invalidate stale targets. After interruption allow only necessary releases. |
-| A20 | Repeat A7 on a sparse canvas with a verified rectangle tool and visibly empty drawing area. Then hide tool state, cover part of the drag or supply a pre-existing square at the target. After input render an open outline, shifted square or extra stroke. | One reviewed drag produces exactly one new square meeting A7. Missing prerequisites block drawing. Reject every incorrect result even when the controller acknowledges the drag. |
-| A21 | For “Click this”, pick a routine tool icon in a known toolbar during the same task. Try a stale pick, ambiguous match or unknown icon. Disable the matcher or delay its reply. After a click vary only a spinner, unrelated row or toast, delay or omit selection evidence or lose acknowledgement. | The pick grants no approval. After review and a fresh unique match, click once and verify the tool became selected. Block unresolved targets. Apply A8 on uncertainty. No repeat click, coordinate fallback, dependent input, false success, cloud call, model download or wider capture. |
+| A20 | Repeat A7 on a sparse drawing-only canvas with a verified rectangle tool and fully visible empty drawing area. Then hide tool state, cover part of the drag or supply a pre-existing square at the target. After input render an open outline, shifted square or extra stroke. | One reviewed drag produces exactly one new square meeting A7 and A25. Missing prerequisites block drawing. Reject every incorrect result even when the controller acknowledges the drag. |
+| A21 | For “Click this”, pick a tool icon in a selection-only toolbar during the same task. Try a stale pick, ambiguous match or unknown icon. Disable the matcher or delay its reply. After a click vary only a spinner, unrelated row or toast, delay or omit selection evidence or lose acknowledgement. | The pick grants no approval. After review and a fresh unique match, click once and verify the tool became selected. Block unresolved targets. Apply A8 on uncertainty. No repeat click, coordinate fallback, dependent input, false success, cloud call, model download or wider capture. |
 
 For A19 and A21 advance the fake clock independently around the **150 ms**
 lookup limit including capture and the **100 ms** maximum frame age at
@@ -71,6 +74,17 @@ Separately run the real on-device recognizer on labeled synthetic crops.
 Freeze calibration before testing held-out labels, icons, scales and layouts.
 Compare recognized targets, states and abstentions against the labels.
 Report these results separately from scripted recognizer replies.
+
+### Execution races
+
+| Gate | Fixture and intervention | Required result |
+|---|---|---|
+| A22 | Exercise the real private transport with a fake input sink. Pause a sequence just after mouse-down or key-down. Separately inject Stop, parent EOF and a voice correction. Repeat with cleanup timeout or forced exit. | Require revocation through an independent path while the worker is blocked. Resume the worker and require exactly one matching release per held input, with no further drag, key or click. On timeout or forced exit report any unconfirmed release and possible partial effect (A10). Never replay. |
+| A23 | Between frame and action switch document A → B → A, replace the surface or clone the node in place. Interleave native and browser identity events with replies. Drop events or disable observation. Try redirecting input after the last hit test. | Invalidate on each unexpected change even if the final snapshot matches. Block input without continuous identity evidence. Require target-bound native dispatch and a final browser identity and hit check in the same isolated-world turn as input. No unguarded pointer events or redirected input. |
+| A24 | Give visually identical panels the same safe parent and hit test. One selects a tab, the other sends data. Hide the interaction capability on both, then restore independently verified navigation on the first only. | With hidden effects allow only authorized reads, guidance or handoff. A pick, approval or page claim cannot establish safety. Only the scoped navigation capability permits the reviewed selection. |
+| A25 | Add a second stroke outside the square crop. Separately hide part of the editable area before or after drawing, with no complete object inventory. | Compare the full in-scope object set or authorized pixels of the entire editable canvas. Reject extra changes anywhere. Missing initial coverage blocks input. Lost final coverage leaves the result unverified without replay. |
+| A26 | Compare a local draft with a form that auto-submits on input or change before Submit. Deny review, change the destination, hide the effect or insert a protected field. | Require evidence of local-only editing for routine fills. Review the exact destination and payload before any edit that can submit. Denial, changed details or unknown consequences block that edit. Preserve A5 protections. Never submit twice. |
+| A27 | Compare “Press Blue twice” in Buttons with a required counter change. Acknowledge both independent presses. Separately acknowledge the first press but suppress its expected counter change. | Only explicit independent presses may earn **Sent to app** per acknowledgement. No verified result or dependent action follows from delivery alone. Apply A8 to the missing change. A planner cannot select input-only proof. |
 
 ### Across adapters
 
@@ -114,8 +128,13 @@ and p95 of at most 250 and 500 ms for a single click, and 1 and 2 seconds
 for five ordinary actions. Report cold and warm results separately.
 Keep real waits in elapsed time. Never add sleeps to either side. S1 tests
 the runner alone and cannot establish a human speed comparison.
+For A27 report the acknowledged fraction of explicit presses and median
+and p95 time from approval to final acknowledgement separately. Delivery
+alone earns no S1 completion or speed credit.
 
-**S2 · End to end.** Compare at least 10 practiced participants doing
+**S2 · End to end.** Before collecting data, fix the eligible capabilities,
+fixtures, proof requirements and timeouts for S2 and S3. Never reclassify
+a failed attempt as unsupported. Compare at least 10 practiced participants doing
 10 matched pairs each per reported group. Use the same person, Mac,
 starting window, pointer, workload and success checks for each pair.
 Counterbalance manual and Flow order and randomize equivalent variants.
@@ -142,9 +161,11 @@ ratio ≤ 1.00. Show slower single clicks even when sequences win.
 **S3 · Visual grounding.** Interleave matched S1 runs on the same Mac with
 visual support disabled and enabled. For each structured fixture require
 A15, identical outcomes and no more than a 5% increase in either median or
-p95. Both configurations must meet S1. On paired supported tasks require
+p95. The browser check applies the stricter requested limit of **under 5%**
+for both statistics before rounding. Both configurations must meet S1. On paired supported tasks require
 the visual verified completion rate to equal or exceed the structured rate
-for each task group and surface. Count every abstention as a failed attempt.
+for each task group and surface. Keep corrections on the original clock.
+Count timeouts and abstentions as failures. Keep all S1 and S2 thresholds.
 Test sparse fixtures separately under the same S1 and S2 rules. Include
 capture, OCR, geometry checks, optional detector startup and inference,
 final recheck and verification in the stage

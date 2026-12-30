@@ -7,9 +7,9 @@ use std::{
 };
 
 pub(super) struct Browser {
-    pipe: Pipe,
-    target: String,
-    session: String,
+    pub(super) pipe: Pipe,
+    pub(super) target: String,
+    pub(super) session: String,
     order: Vec<String>,
 }
 
@@ -92,7 +92,7 @@ fn allowed(tab: &Value) -> Result<()> {
     Ok(())
 }
 
-fn screen(dom: &mut Value) -> Result<()> {
+pub(super) fn screen(dom: &mut Value) -> Result<()> {
     let fields = ["text", "selection", "tables"];
     let serialized = dom.to_string();
     ensure!(
@@ -111,9 +111,10 @@ fn screen(dom: &mut Value) -> Result<()> {
     // Truncate only after checking each complete field. A credential
     // crossing a display boundary must never reach a readout or model.
     dom["truncated"] = json!(
-        dom["text"]
-            .as_str()
-            .is_some_and(|s| s.chars().count() > 40_000)
+        dom.get("truncated").is_some_and(|flag| flag != false)
+            || dom["text"]
+                .as_str()
+                .is_some_and(|s| s.chars().count() > 40_000)
     );
     for (field, limit) in fields.into_iter().zip([40_000, 8192, 16_000]) {
         let value = dom[field].as_str().context("Missing browser text")?;
@@ -124,8 +125,12 @@ fn screen(dom: &mut Value) -> Result<()> {
 
 impl Browser {
     pub fn open() -> Result<Self> {
+        Self::connect(Pipe::open()?)
+    }
+
+    pub(super) fn connect(pipe: Pipe) -> Result<Self> {
         let mut browser = Self {
-            pipe: Pipe::open()?,
+            pipe,
             target: String::new(),
             session: String::new(),
             order: vec![],
@@ -149,7 +154,7 @@ impl Browser {
         }
     }
 
-    fn tabs(&mut self) -> Result<Vec<Value>> {
+    pub(super) fn tabs(&mut self) -> Result<Vec<Value>> {
         let list = self.pipe.call(None, "Target.getTargets", json!({}))?;
         let mut tabs = vec![];
         for t in list["targetInfos"]
@@ -191,7 +196,7 @@ impl Browser {
         Ok(())
     }
 
-    fn call(&mut self, method: &str, args: Value) -> Result<Value> {
+    pub(super) fn call(&mut self, method: &str, args: Value) -> Result<Value> {
         self.pipe.call(Some(&self.session), method, args)
     }
 

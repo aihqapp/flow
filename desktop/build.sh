@@ -4,7 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=15.0
 out="${CARGO_TARGET_DIR:-target}"
-cargo build --locked --release
+practice_flags=(-swift-version 5 -parse-as-library -O)
+if [[ ${FLOW_COMPUTER_PLANS:-0} == 1 ]]; then
+    practice_flags+=(-D FLOW_COMPUTER_PLANS)
+    cargo build --locked --release --features computer-plans
+else
+    cargo build --locked --release
+fi
 out=$(cd "$out" && pwd -P)
 work=$(mktemp -d "$out/desktop.XXXXXXXX")
 trap 'rm -r "$work"' EXIT
@@ -20,7 +26,7 @@ cp "$out/release/flow" "$bin/flow"
 previous=("$out/Flow Voice.app" "$HOME/Applications/Flow Voice.app")
 /usr/bin/python3 desktop/sign.py --check-cli "$app" "${previous[@]}"
 cp "$out/release/flow-control" "$bin/flow-control"
-swiftc -swift-version 5 -parse-as-library -O desktop/Practice/Practice.swift -o "$practice/Contents/MacOS/FlowPractice"
+swiftc "${practice_flags[@]}" desktop/Practice/Practice.swift -o "$practice/Contents/MacOS/FlowPractice"
 stage=$work/engine
 integration/stage.sh "$stage"
 integration/build.sh "$stage" "$out/engine"

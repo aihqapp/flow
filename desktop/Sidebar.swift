@@ -4,6 +4,7 @@ struct Sidebar: View {
     @ObservedObject var model: VoiceModel
 
     @Binding var showing: Bool
+    @ObservedObject var listener: ContinuousListener
     private final class ChatList: ObservableObject {
         @Published var search = ""
         @Published var pendingDelete: VoiceModel.ChatDeletion?
@@ -12,10 +13,29 @@ struct Sidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if model.mode == .computer && model.options.usesPlan && model.computerMode == .tasks
+                && (model.canCompose || model.task != nil) && (model.idle || model.phase == .task) {
+                if !listener.active {
+                    Button {
+                        showing = false
+                        listener.start(model)
+                    } label: {
+                        Label("Listen continuously", systemImage: "mic")
+                    }
+                    Text("Flow prepares a new plan when you pause. The mic stays on. Speaking can pause a task and never approves a step.")
+                        .font(.callout).foregroundStyle(Color.muted).padding(.top, 6)
+                } else {
+                    Text("Use the microphone controls above your task to pause or stop listening.")
+                        .font(.callout).foregroundStyle(Color.muted)
+                }
+                Divider().padding(.vertical, 12)
+            }
             Group {
                 if model.mode == .ask {
                     conversations
                 } else {
+                    // Keep the editor and its error feedback mounted during Keychain access.
+                    if model.options.usesPlan && model.phase == .idle { taskOptions }
                     row("Task history", icon: "clock.arrow.circlepath", selected: false) {
                         showing = false; model.showTaskHistory = true
                     }.help("Search tasks and configure local storage")
@@ -23,20 +43,24 @@ struct Sidebar: View {
                     HStack(spacing: 16) {
                         Button { showing = false; model.undoLast(redo: false) } label: {
                             Label("Undo last", systemImage: "arrow.uturn.backward")
-                        }.help("Review the last reversible native action. Browser undo stays in its session.")
+                        }.help(model.options.usesPlan
+                               ? "Review the last reversible Mac window action."
+                               : "Review the last reversible native action. Browser undo stays in its session.")
                         Button { showing = false; model.undoLast(redo: true) } label: {
                             Label("Redo", systemImage: "arrow.uturn.forward")
                         }
                     }.buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.violet)
                         .padding(.vertical, 13).disabled(model.controller == nil)
-                    Text("HOW TO TRY IT").font(.system(size: 10.5, weight: .semibold)).tracking(0.8)
-                        .foregroundStyle(Color.muted).padding(.horizontal, 10).padding(.bottom, 14)
-                    ForEach(steps.indices, id: \.self) { i in
-                        HStack(alignment: .top, spacing: 9) {
-                            Text("\(i + 1)").font(.system(size: 11, weight: .semibold))
-                                .frame(width: 18, height: 18).background(Color.wash, in: Circle()).foregroundStyle(Color.violet)
-                            Text(steps[i]).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
-                        }.padding(.horizontal, 8).padding(.bottom, 13)
+                    if !model.options.usesPlan {
+                        Text("HOW TO TRY IT").font(.system(size: 10.5, weight: .semibold)).tracking(0.8)
+                            .foregroundStyle(Color.muted).padding(.horizontal, 10).padding(.bottom, 14)
+                        ForEach(steps.indices, id: \.self) { i in
+                            HStack(alignment: .top, spacing: 9) {
+                                Text("\(i + 1)").font(.system(size: 11, weight: .semibold))
+                                    .frame(width: 18, height: 18).background(Color.wash, in: Circle()).foregroundStyle(Color.violet)
+                                Text(steps[i]).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+                            }.padding(.horizontal, 8).padding(.bottom, 13)
+                        }
                     }
                 }
             }.disabled(!model.idle || model.connecting || model.loading)
@@ -66,6 +90,49 @@ struct Sidebar: View {
                     .help("Check voice again").accessibilityLabel("Check voice again")
             }.padding(.horizontal, 10).padding(.bottom, 23)
         }.padding(.top, 20).padding(.horizontal, 14).frame(maxHeight: .infinity).background(Color.rail)
+    }
+
+    private var taskOptions: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            PlanOptions(model: model)
+#if FLOW_COMPUTER_PLANS
+            if model.computerMode != .buttons {
+                Divider()
+                PlannedAISettings(model: model)
+            }
+#endif
+            Divider()
+            if model.options.browser {
+                BrowserHelp(usesPlan: true)
+            } else {
+                if model.ready && model.computerMode == .tasks {
+                    HStack {
+                        Button("Show controls") { showing = false; model.listControls() }
+                        if model.watches.isEmpty {
+                            Button("Watch") { showing = false; model.showWatches = true }
+                        }
+                        Menu("Examples") {
+                            ForEach(examples, id: \.self) { example in
+                                Button(example) { showing = false; model.draft = example }
+                            }
+                        }.fixedSize().disabled(!model.text.isEmpty || listener.holding)
+                    }
+                }
+                Toggle("Button commands only", isOn: Binding(
+                    get: { model.computerMode == .buttons },
+                    set: { model.selectSurface($0 ? .buttons : .tasks) }))
+                    .toggleStyle(.checkbox).disabled(listener.active || !model.text.isEmpty)
+                    .help("Stop listening and clear your draft before changing command modes.")
+                Button("Permissions") { showing = false; model.showController = true }
+            }
+            Divider()
+        }.font(.callout).padding(.bottom, 6)
+    }
+
+    private var examples: [String] {
+        ["Click Blue, then click Green", "Click this", "Select Notifications within Settings",
+         "Check whether Banner alerts is on", "Wait for Blue", "Read Status",
+         "Select tool Rectangle within Drawing", "Draw a square"]
     }
 
     private var matchingNames: [String] {

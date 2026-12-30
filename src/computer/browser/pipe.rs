@@ -9,14 +9,19 @@ use std::{
     },
     path::Path,
     process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 pub(super) struct Pipe {
-    child: Child,
-    _profile: tempfile::TempDir,
+    child: Option<(Child, tempfile::TempDir)>,
     writer: UnixStream,
-    reader: BufReader<UnixStream>,
+    reader: Reader,
+    #[cfg(feature = "computer-plans")]
+    pub(super) lifecycle: super::lifecycle::Monitor,
+    #[cfg(feature = "computer-plans")]
+    cancelled_read: Option<(u64, Option<String>)>,
     serial: u64,
 }
 
@@ -52,7 +57,7 @@ impl Pipe {
         let (writer, input) = UnixStream::pair()?;
         let (reader, output) = UnixStream::pair()?;
         writer.set_write_timeout(Some(Duration::from_secs(2)))?;
-        reader.set_read_timeout(Some(Duration::from_secs(4)))?;
+
         let input = endpoint(input)?;
         let output = endpoint(output)?;
         let mut launch = Command::new(executable);
@@ -92,16 +97,14 @@ impl Pipe {
                 Ok(())
             });
         }
+        let mut pipe = Self::connect(writer, reader)?;
         let child = launch
             .spawn()
             .context("Could not start an isolated browser.")?;
-        let mut pipe = Self {
-            child,
-            _profile: profile,
-            writer,
-            reader: BufReader::new(reader),
-            serial: 0,
-        };
+        // Drop the pre_exec closure's copies of the browser endpoints before
+        // waiting for the handshake. Startup failure must produce EOF.
+        drop(launch);
+        pipe.child = Some((child, profile));
         pipe.call(
             None,
             "Browser.setDownloadBehavior",
@@ -110,11 +113,61 @@ impl Pipe {
         Ok(pipe)
     }
 
+    pub(super) fn connect(writer: UnixStream, input: UnixStream) -> Result<Self> {
+        #[cfg(feature = "computer-plans")]
+        let lifecycle = super::lifecycle::Monitor::default();
+        let reader = Reader::start(
+            input,
+            #[cfg(feature = "computer-plans")]
+            lifecycle.clone(),
+        )?;
+        Ok(Self {
+            child: None,
+            reader,
+            writer,
+            serial: 0,
+            #[cfg(feature = "computer-plans")]
+            lifecycle,
+            #[cfg(feature = "computer-plans")]
+            cancelled_read: None,
+        })
+    }
+
+    #[cfg(feature = "computer-plans")]
+    pub(super) fn resume(
+        &mut self,
+        interrupt: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<()> {
+        self.lifecycle.resume(interrupt)?;
+        // Keep the single-reply slot reserved for the interrupted observation
+        // until that precise ID and session arrive. Never use its stale data.
+        // An interrupted input always disconnects in Planned::dispatch.
+        if let Some((id, session)) = self.cancelled_read.take() {
+            self.receive(
+                id,
+                session.as_deref(),
+                "cancelled observation",
+                Instant::now() + Duration::from_secs(5),
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn call(
         &mut self,
         session: Option<&str>,
         method: &str,
         params: Value,
+    ) -> Result<Value> {
+        self.checked_call(session, method, params, || Ok(()))
+    }
+
+    pub(super) fn checked_call(
+        &mut self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+        before_write: impl FnOnce() -> Result<()>,
     ) -> Result<Value> {
         self.serial += 1;
         let mut message = json!({"id":self.serial, "method":method, "params":params});
@@ -123,45 +176,151 @@ impl Pipe {
         }
         let mut bytes = serde_json::to_vec(&message)?;
         bytes.push(0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        #[cfg(feature = "computer-plans")]
+        let deadline = self
+            .lifecycle
+            .check()?
+            .map_or(deadline, |limit| limit.min(deadline));
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        ensure!(!remaining.is_zero(), "Browser deadline exceeded.");
+        self.writer
+            .set_write_timeout(Some(remaining.min(Duration::from_secs(2))))?;
+        before_write()?;
         self.writer
             .write_all(&bytes)
             .context("Browser disconnected.")?;
-        let started = Instant::now();
+        self.receive(self.serial, session, method, deadline)
+    }
+
+    fn receive(
+        &mut self,
+        id: u64,
+        session: Option<&str>,
+        method: &str,
+        deadline: Instant,
+    ) -> Result<Value> {
         loop {
-            ensure!(
-                started.elapsed() < Duration::from_secs(5) && !crate::interrupted(),
-                "Browser stopped responding."
-            );
-            bytes.clear();
-            self.reader
-                .by_ref()
-                .take(2 * 1024 * 1024)
-                .read_until(0, &mut bytes)
-                .context("Browser stopped responding.")?;
-            ensure!(
-                bytes.pop() == Some(0),
-                "Lost the browser or received an oversized response."
-            );
-            let mut reply: Value = serde_json::from_slice(&bytes)?;
-            if reply["id"] == self.serial {
-                ensure!(
-                    reply["result"].is_object() && reply["sessionId"].as_str() == session,
-                    "Browser rejected {method}. Check the page before continuing."
-                );
-                return Ok(reply["result"].take());
+            #[cfg(feature = "computer-plans")]
+            if let Err(error) = self.lifecycle.check() {
+                self.cancelled_read = Some((id, session.map(str::to_owned)));
+                return Err(error);
             }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || crate::interrupted() {
+                #[cfg(feature = "computer-plans")]
+                self.lifecycle.disconnected();
+                anyhow::bail!("Browser stopped responding.");
+            }
+            match self
+                .reader
+                .replies
+                .recv_timeout(remaining.min(Duration::from_millis(20)))
+            {
+                Ok(mut reply) => {
+                    // The pipe has one in-flight command. Any other reply
+                    // indicates a broken request/session boundary.
+                    if reply["id"] != id
+                        || !reply["result"].is_object()
+                        || reply["sessionId"].as_str() != session
+                    {
+                        #[cfg(feature = "computer-plans")]
+                        self.lifecycle.disconnected();
+                        anyhow::bail!(
+                            "Browser rejected {method}. Check the page before continuing."
+                        )
+                    }
+                    #[cfg(feature = "computer-plans")]
+                    self.lifecycle.check()?;
+                    return Ok(reply["result"].take());
+                }
+                Err(RecvTimeoutError::Timeout) => (),
+                Err(RecvTimeoutError::Disconnected) => {
+                    anyhow::bail!("Lost the browser connection.")
+                }
+            }
+        }
+    }
+}
+
+// Drain browser events even when approval, inference or verification is pending.
+// Only replies cross the bounded channel. Losing any frame closes this path.
+struct Reader {
+    replies: Receiver<Value>,
+    socket: UnixStream,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Reader {
+    fn start(
+        socket: UnixStream,
+        #[cfg(feature = "computer-plans")] monitor: super::lifecycle::Monitor,
+    ) -> Result<Self> {
+        let (send, replies) = mpsc::sync_channel(1);
+        let mut input = BufReader::new(socket.try_clone()?);
+        let worker = thread::Builder::new()
+            .name("browser-events".into())
+            .spawn(move || {
+                let mut bytes = Vec::new();
+                loop {
+                    bytes.clear();
+                    if input
+                        .by_ref()
+                        .take(2 * 1024 * 1024)
+                        .read_until(0, &mut bytes)
+                        .is_err()
+                        || bytes.pop() != Some(0)
+                    {
+                        break;
+                    }
+                    let Ok(frame) = serde_json::from_slice::<Value>(&bytes) else {
+                        break;
+                    };
+                    if frame["id"].is_u64() {
+                        if send.try_send(frame).is_err() {
+                            break;
+                        }
+                    } else if frame["method"].is_string() {
+                        #[cfg(feature = "computer-plans")]
+                        monitor.event(&frame);
+                    } else {
+                        break;
+                    }
+                }
+                #[cfg(feature = "computer-plans")]
+                monitor.disconnected();
+            })?;
+        Ok(Self {
+            replies,
+            socket,
+            worker: Some(worker),
+        })
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
     }
 }
 
 impl Drop for Pipe {
     fn drop(&mut self) {
+        let Some((child, _)) = &mut self.child else {
+            return;
+        };
+        let _ = self
+            .writer
+            .set_write_timeout(Some(Duration::from_millis(100)));
         let _ = self
             .writer
             .write_all(b"{\"id\":0,\"method\":\"Browser.close\"}\0");
         let _ = self.writer.shutdown(std::net::Shutdown::Write);
         for _ in 0..40 {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
+            if matches!(child.try_wait(), Ok(Some(_))) {
                 // Chrome's crash reporter can finish writing its support
                 // directory just after the main process exits on macOS.
                 std::thread::sleep(Duration::from_millis(200));
@@ -169,7 +328,7 @@ impl Drop for Pipe {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }

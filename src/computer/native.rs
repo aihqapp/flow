@@ -1,7 +1,13 @@
 //! Reviewed Accessibility presses through an external controller.
 pub(super) mod controller;
+#[cfg(feature = "computer-plans")]
+mod interrupt;
 mod plan;
+#[cfg(feature = "computer-plans")]
+mod planned;
 pub use plan::Plan;
+#[cfg(feature = "computer-plans")]
+pub(crate) use planned::Planned;
 #[cfg(test)]
 mod tests;
 
@@ -44,7 +50,7 @@ fn label(text: &str) -> Result<&str> {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-pub(super) struct Bounds {
+pub(crate) struct Bounds {
     pub x: f64,
     pub y: f64,
     pub width: f64,
@@ -52,7 +58,7 @@ pub(super) struct Bounds {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-pub(super) struct Window {
+pub(crate) struct Window {
     pub pid: u32,
     pub window_id: u32,
     pub app_name: String,
@@ -113,12 +119,17 @@ fn verify_root<'a>(nodes: &'a [Value], window: &Window) -> Result<&'a str> {
     let title = root["name"]
         .as_str()
         .context("Missing Accessibility window name.")?;
+    let matched = window.title.is_empty() || title == window.title;
+    // The controller also requires the unique, focused, nonmodal main
+    // window for an application-only Window Server title.
+    #[cfg(feature = "computer-plans")]
+    let matched = matched || crate::privacy::owner_title(&window.app_name, &window.title, title);
     ensure!(
         root["role"] == "AXWindow"
             && root["subrole"] == "AXStandardWindow"
             && root["ref"] == "c1"
             && Bounds::deserialize(&root["bounds"]).ok().as_ref() == Some(&window.bounds)
-            && (window.title.is_empty() || title == window.title),
+            && matched,
         "Cannot match Accessibility window to the visible window."
     );
     for (index, node) in rest.iter().enumerate() {

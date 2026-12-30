@@ -1,6 +1,14 @@
 # Approve a Computer Use plan once and verify each step locally
 
-**Proposed · 28 December 2026 · Flow Voice for macOS**
+**Accepted for internal implementation · 28 December 2026 · Flow Voice for macOS**
+
+**Scope update · 29 December 2026.** The routine approval described here
+applies to the reviewed editor. [ADR 0002](0002-floating-conversation.md)
+governs the floating desktop conversation, where only a critical risk
+requires approval.
+
+The feature is gated. [Fixture results and open gates](../computer-use-results.md)
+track coverage and the evidence still needed before rollout.
 
 People want to say “Open Settings, go to Notifications and check Banner alerts” without supervising each click. Flow should interpret exact commands locally, request one bounded plan for other predictable tasks and execute it with local checks. The user reviews routine work once and stays in control of sensitive actions and changes to the plan.
 
@@ -22,25 +30,26 @@ Removing prompts also removes a chance for someone to catch mistakes. In a [fixt
 
 1. **Use the shortest route with enough evidence.** Compile a complete exact command locally, even when a planner is configured. For a less literal goal, request one structured plan from the selected planner with explicit sharing consent. Offline stays offline. Count a planner request at the Flow interface. Provider internals and speech recognition are separate costs.
 2. **Put one executor in Rust.** Flow Tasks, Buttons and Browser use the same validation, approval, interruption and result rules. Swift presents the actual plan and relays a decision. A model can propose actions and expected results. Only local code may resolve targets, decide risk, authorize dispatch and verify effects.
-3. **Resolve controls as they appear.** Review the intended control, value and effect up front. Bind a unique live control immediately before use within a pinned window or browser document. Prefer Accessibility or the DOM. Use scoped local visual evidence only where it can establish the required facts. A new reference for the same verified target is ordinary. A different target or changed consequence requires review.
-4. **Grant only the reviewed work.** Bind approval to this session, revision, ordered steps, target scope and limits. Require a fresh decision at a sensitive effect. Hand protected interactions to the person. Keep the existing explicit opt-in for app switching. Stop, manual takeover and voice corrections invalidate pending authority.
+3. **Resolve controls as they appear.** Review the intended control, value and effect up front. Bind a unique live control immediately before use within a pinned window or browser document. A new reference for the same verified target is ordinary. Invalidate approval on an unexpected transition even if the original view returns. Require [continuous target identity](../computer-use-implementation.md#target-changes-between-checks) across grouped actions.
+4. **Grant only the reviewed work.** Bind approval to this session, revision, ordered steps, target scope and limits. Confirm a sensitive effect before the earliest operation that can cause it. Hand protected interactions to the person. Keep the existing explicit opt-in for app switching. [Interrupt active input](../computer-use-implementation.md#interrupting-active-input) independently of the normal command queue and release held keys or buttons.
 5. **Check the requested outcome locally.** Show exactly what Flow will verify alongside the original goal. Require evidence for each promised outcome. Observe immediately and wait only while a specific condition is pending. Never repeat uncertain input. When a known-safe step cannot start, resolve it locally or ask the planner once for the remaining work within the existing disclosure. Present the change before resuming. There is no final model call to declare success.
 
 ## Local visual grounding
 
-Some apps expose a single canvas to macOS Accessibility (AX) or the browser DOM while drawing their own controls inside it. **Let Flow locate and verify routine controls inside that surface on the device.** Include this path in the same implementation as plan approval. A control can be missing from a complete inspection. A denied, truncated, protected or contradictory inspection must stop.
+Some apps expose a single canvas to macOS Accessibility (AX) or the browser DOM while drawing their own controls inside it. **Use local vision to locate a control and check the result. Require independent evidence of what the action does before sending input.** Two identical images can conceal different actions. Even perfect recognition cannot distinguish a tab switch from a submission in that case.
 
 | Available evidence | What Flow does |
 |---|---|
 | AX or DOM provides the target and outcome | Use it directly. Zero visual captures, recognition work or extra planner requests. |
-| A trusted container is visible but its children or state are missing | With **Use local vision** enabled for this task, inspect the smallest authorized region. Match text or a reviewed icon against control geometry, context and a live hit test. Show the intended action and how it will be checked in the plan. |
-| Multiple matches, unknown effect, a sensitive action supported only by pixels, or no reliable check | Ask for a local choice where it can resolve ambiguity. Otherwise hand control to the person. Never guess or send a screenshot to resolve the failure. |
+| A complete, safe inspection exposes the operation but omits a label, location or state | With **Use local vision** enabled for this task, match text or a reviewed icon against geometry, context and a live hit test. Act only through the independently established operation. |
+| A safe surface exposes only pixels | Read a corroborated visible value or point out a candidate locally. Leave input to the person. A choice identifies a location and cannot establish its effect. |
+| Denied, truncated, protected or conflicting inspection | Stop before capture or input. Never send a screenshot to resolve the failure. |
 
-For example, a settings view may expose one pane with no accessible children. Flow can select a uniquely labeled tab in a visible tab strip, verify the selected tab and new heading, then read **Banner alerts · Off** from the matching row. That takes one routine approval. A changed highlight alone cannot prove the switch state. A visual-only read grants no permission to change it.
+For example, a settings pane may expose selectable tabs without their labels. Flow can match a rendered label to one of those tabs, select it, verify the new heading and read **Banner alerts · Off** from the matching row. That takes one routine approval. If the pane exposes no selection operation, Flow can indicate where to click. For “draw a square”, proof must cover the [whole affected drawing surface](../computer-use-implementation.md#binding-and-evidence) so an extra stroke outside the square cannot pass.
 
 Take the idea of [searching a changed region first](https://github.com/EschatiaLabs/localdive/blob/06b0ed26c30a3169b5edf0b869c93b0cec32cb4a/src/localdive/grounding/grounder.py#L95-L131) and [measuring target hits and latency](https://github.com/EschatiaLabs/localdive/blob/06b0ed26c30a3169b5edf0b869c93b0cec32cb4a/docs/grounding-benchmark.md) from localdive. Keep the search inside the approved surface. Recheck after review and immediately before input. Verify the requested effect from a fresh observation. Conflicting evidence or a missing acknowledgement stops the run without replay.
 
-The [execution contract](../computer-use-implementation.md#local-visual-grounding) defines the capture, matching and verification rules. [A15–A21](../computer-use-acceptance.md#local-visual-grounding) and [S3](../computer-use-acceptance.md#proposed-speed-gates) require paired structured and sparse fixtures, correct completion, and separate timing against the same human and runner targets. Keep a failing visual capability disabled independently of the structured path.
+The [execution contract](../computer-use-implementation.md#local-visual-grounding) defines the capture, matching and verification rules. [Visual fixtures](../computer-use-acceptance.md#local-visual-grounding), [interruption and targeting tests](../computer-use-acceptance.md#execution-races) and [S3](../computer-use-acceptance.md#proposed-speed-gates) require paired structured and sparse fixtures, correct completion, and separate timing against the same human and runner targets. Keep a failing visual capability disabled independently of the structured path.
 
 ## Considered options
 

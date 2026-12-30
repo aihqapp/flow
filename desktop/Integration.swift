@@ -2,7 +2,7 @@ import Combine
 import SwiftUI
 
 // Rune owns the NSWindow and provides a borrowed native container for the
-// selected pane. AppKit retains only our view, never a second window.
+// selected pane. A user-started Computer Use session may float above it.
 @_cdecl("flow_show_workspace")
 @MainActor public func flowShowWorkspace(_ mode: UInt8, _ container: UnsafeMutableRawPointer,
                                          _ grillMe: Bool, _ handsFree: Bool,
@@ -14,6 +14,7 @@ import SwiftUI
         model.handsFreeMicrophone = length == 0 ? nil :
             String(decoding: UnsafeBufferPointer(start: microphone, count: length), as: UTF8.self)
         model.avoidBluetooth = avoidBluetooth
+        guard mode == 0 else { return }
         model.setGrillLab(grillMe)
         model.setHandsFreeLab(handsFree)
     }
@@ -47,6 +48,26 @@ final class FlowWorkspace {
     private var models: [Mode: VoiceModel] = [:]
     private var current: VoiceModel?
     private var view: NSHostingView<WorkspaceView>?
+#if FLOW_COMPUTER_PLANS
+    private var computerPanel: ComputerPanel?
+
+    func startConversation(_ model: VoiceModel) {
+        guard current === model, model.mode == .computer else { return }
+        if model.conversationActive { computerPanel?.orderFrontRegardless(); return }
+        guard !listener.active, !listener.holding else { return }
+        model.beginComputerConversation()
+        guard model.conversationActive else { return }
+        let panel = ComputerPanel(model: model, listener: listener, screen: view?.window?.screen)
+        computerPanel = panel
+        panel.orderFrontRegardless()
+    }
+
+    func stopConversation() {
+        guard let panel = computerPanel else { return }
+        computerPanel = nil
+        panel.stopSession()
+    }
+#endif
 
     fileprivate func reviewAnnotation(_ image: Data, words: String) -> Bool {
         // Switching panes would otherwise stop an active task or listener.
@@ -62,9 +83,9 @@ final class FlowWorkspace {
         return model
     }
 
-    func show(_ mode: Mode, in slot: NSView, configureAsk: (VoiceModel) -> Void) {
+    func show(_ mode: Mode, in slot: NSView, configure: (VoiceModel) -> Void) {
         if let current, current.mode == mode, view?.superview === slot {
-            if mode == .ask { configureAsk(current) }
+            configure(current)
             return
         }
         leave()
@@ -82,10 +103,8 @@ final class FlowWorkspace {
             model.checkHex()
         }
         current = model
-        if mode == .ask {
-            configureAsk(model)
-            model.showAsk()
-        }
+        configure(model)
+        if mode == .ask { model.showAsk() }
         let content = WorkspaceView(model: model, listener: listener)
         if let view {
             view.rootView = content
@@ -103,10 +122,14 @@ final class FlowWorkspace {
     }
 
     func leave() {
+#if FLOW_COMPUTER_PLANS
+        stopConversation()
+#endif
         listener.stop()
         listener.reply = ""
         if let current {
             if current.mode == .ask { current.leaveAsk() }
+            current.setAutomaticTextPlanning(false)
             if ![.asking, .restoring].contains(current.phase) { current.cancel() }
             current.showingTools = false
             current.showTaskHistory = false

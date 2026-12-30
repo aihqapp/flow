@@ -1,5 +1,6 @@
 //! Quartz events go to a single PID. No global event taps, synthetic
-//! modifier-down state, clipboard changes or cursor warps.
+//! modifier-down state or clipboard changes. Only an explicit planned Move
+//! can reposition the cursor, after checking the actual window and AX hit.
 use super::{
     Bounds, Result, Snapshot,
     cf::{Object, Raw},
@@ -50,6 +51,46 @@ fn point(frame: Bounds, x: i32, y: i32) -> Result<Point> {
         x: frame.x + x as f64,
         y: frame.y + y as f64,
     })
+}
+
+#[cfg(feature = "computer-plans")]
+pub(super) fn prepare_mouse() -> Result<()> {
+    use objc2::runtime::Bool;
+    // SAFETY: the controller services requests on its main thread. AppKit
+    // needs a screen context for windowNumberAtPoint. This helper must
+    // never activate or create its own windows.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        if app.is_null() {
+            return Err("no_mouse_route");
+        }
+        let policy: isize = msg_send![app, activationPolicy];
+        if policy != 2 {
+            let changed: Bool = msg_send![app, setActivationPolicy:2isize];
+            if !changed.as_bool() {
+                return Err("no_mouse_route");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "computer-plans")]
+pub(super) fn check_mouse_window(window_id: u32, x: f64, y: f64) -> Result<()> {
+    prepare_mouse()?;
+    // SAFETY: the screen point has AppKit's (bottom-left) orientation,
+    // with the primary display as origin. Zero excludes no windows.
+    unsafe {
+        let point = Point {
+            x,
+            y: CGDisplayBounds(CGMainDisplayID()).height - y,
+        };
+        let hit: isize = msg_send![class!(NSWindow),windowNumberAtPoint:point,belowWindowWithWindowNumber:0isize];
+        if hit != window_id as isize || hit <= 0 {
+            return Err("obscured_surface");
+        }
+    }
+    Ok(())
 }
 
 impl Snapshot {
@@ -255,6 +296,238 @@ pub(super) fn send(
     }
     Ok(())
 }
+
+#[cfg(feature = "computer-plans")]
+pub(super) fn draw(
+    state: &Snapshot,
+    index: usize,
+    rect: [i32; 4],
+    input: crate::takeover::InputStamp,
+    scope: &super::observer::Scope,
+    generation: u64,
+    permit: &mut super::revoke::Dispatch<'_>,
+) -> Result<()> {
+    let [x, y, w, h] = rect;
+    let area = state.nodes[index].bounds.ok_or("unknown_canvas")?;
+    let expected = state.drawing(index)?;
+    if rect
+        != [
+            area.x as i32 + (area.width as i32 - 80) / 2,
+            area.y as i32 + (area.height as i32 - 80) / 2,
+            80,
+            80,
+        ]
+        || expected["objects"]
+            .as_array()
+            .is_none_or(|items| !items.is_empty())
+    {
+        return Err("unsafe_shape");
+    }
+    let path = (0..=8)
+        .map(|i| Point {
+            x: f64::from(x + w * i / 8),
+            y: f64::from(y + h * i / 8),
+        })
+        .collect::<Vec<_>>();
+    // Allocate every down, drag and matching release before attempting any
+    // input. Cleanup never has to allocate or move to an unvisited point.
+    let events = path
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| {
+            state.routed_target(index, p.x, p.y)?;
+            Ok((
+                state.mouse(if i == 0 { 1 } else { 6 }, p, 1)?,
+                state.mouse(2, p, 1)?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    super::revoke::gesture(
+        permit,
+        8,
+        |i| {
+            state.check()?;
+            state.front()?;
+            if expected["sparse"] == true {
+                state.window.uncovered(area)?;
+            } else {
+                state.routed_region(index)?;
+            }
+            if super::Window::select(state.window.pid, None)? != state.window {
+                return Err("ambiguous_window");
+            }
+            state.routed_target(index, path[i].x, path[i].y)?;
+            if scope.check(state)? != generation {
+                return Err("target_changed");
+            }
+            input.check()
+        },
+        |i, release| {
+            if release {
+                state.check()?;
+            }
+            let event = if release { &events[i].1 } else { &events[i].0 };
+            // SAFETY: the retained NSEvent records the selected window number.
+            // No system-wide input or global button state is used.
+            unsafe {
+                CGEventSetFlags(event.raw(), 0);
+                for field in [91, 92] {
+                    CGEventSetIntegerValueField(
+                        event.raw(),
+                        field,
+                        i64::from(state.window.window_id),
+                    );
+                }
+                CGEventPostToPid(state.window.pid, event.raw());
+            }
+            Ok(())
+        },
+    )
+}
+
+#[cfg(feature = "computer-plans")]
+mod live_pointer {
+    use super::super::{observer::Scope, revoke::Dispatch};
+    use super::*;
+    use crate::takeover::InputStamp;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGWarpMouseCursorPosition(position: Point) -> i32;
+        fn CGEventCreate(source: Raw) -> Raw;
+        fn CGEventGetLocation(event: Raw) -> Point;
+        fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
+    }
+
+    fn center(state: &Snapshot, index: usize) -> Result<Point> {
+        let b = state.nodes[index].bounds.ok_or("missing_bounds")?;
+        if !state.window.bounds.contains(b) || b.width < 3. || b.height < 3. {
+            return Err("outside_window");
+        }
+        Ok(Point {
+            x: b.x + b.width / 2.,
+            y: b.y + b.height / 2.,
+        })
+    }
+
+    pub(in super::super) fn pointer_at(state: &Snapshot, index: usize) -> Result<bool> {
+        let p = center(state, index)?;
+        // SAFETY: a new, retained event reports the current Quartz cursor
+        // location, independent of the result of any earlier move.
+        let actual = unsafe {
+            let event = Object::own(CGEventCreate(null())).ok_or("unknown_position")?;
+            CGEventGetLocation(event.raw())
+        };
+        if (actual.x - p.x).abs() > 1. || (actual.y - p.y).abs() > 1. {
+            return Ok(false);
+        }
+        state.routed_target(index, actual.x, actual.y)?;
+        Ok(true)
+    }
+
+    // Check both aggregate physical input and held state. A user may have
+    // started dragging before Flow sampled the first aggregate counter.
+    fn idle(input: InputStamp) -> Result<()> {
+        input.check()?;
+        // SAFETY: HIDSystemState and the public CGMouseButton constants.
+        if (0..=4).any(|button| unsafe { CGEventSourceButtonState(1, button) }) {
+            return Err("manual_takeover");
+        }
+        Ok(())
+    }
+
+    fn post(state: &Snapshot, event: &Object) {
+        // SAFETY: the retained NSEvent specifies the verified window, and
+        // both down and up target only its owning process.
+        unsafe {
+            CGEventSetFlags(event.raw(), 0);
+            for field in [91, 92] {
+                CGEventSetIntegerValueField(event.raw(), field, i64::from(state.window.window_id));
+            }
+            CGEventPostToPid(state.window.pid, event.raw());
+        }
+    }
+
+    pub(in super::super) fn pointer_action(
+        state: &Snapshot,
+        index: usize,
+        kind: &str,
+        scope: &Scope,
+        generation: u64,
+        input: InputStamp,
+        guard: &mut Dispatch<'_>,
+    ) -> Result<()> {
+        let p = center(state, index)?;
+        let check = || guard_input(state, index, scope, generation, p, input);
+        if kind == "move" {
+            check()?;
+            guard.check()?;
+            guard.started();
+            // SAFETY: CGWarpMouseCursorPosition takes a display point by
+            // value. Only an explicit Move command may reposition the
+            // cursor. It never posts a mouse down or drag.
+            let sent = unsafe { CGWarpMouseCursorPosition(p) } == 0;
+            guard.released(!sent);
+            return if sent {
+                Ok(())
+            } else {
+                Err("position_rejected")
+            };
+        }
+        let (button, pairs) = match kind {
+            "right_click" => (3, 1),
+            "double_click" => (1, 2),
+            _ => return Err("unsupported_operation"),
+        };
+        let events = (1..=pairs)
+            .map(|count| {
+                Ok((
+                    state.mouse(button, p, count)?,
+                    state.mouse(button + 1, p, count)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for (down, up) in events {
+            check()?;
+            guard.check()?;
+            guard.started();
+            post(state, &down);
+            // Never perform a fallible operation while a button is held.
+            post(state, &up);
+            guard.released(false);
+        }
+        Ok(())
+    }
+
+    fn guard_input(
+        state: &Snapshot,
+        index: usize,
+        scope: &Scope,
+        generation: u64,
+        p: Point,
+        input: InputStamp,
+    ) -> Result<()> {
+        state.check()?;
+        state.routed_target(index, p.x, p.y)?;
+        let node = &state.nodes[index];
+        let live = super::super::Node::read(&state.elements[index], index)?;
+        if live.bounds != node.bounds
+            || live.role != node.role
+            || live.name != node.name
+            || live.subrole != node.subrole
+            || live.value != node.value
+            || live.secure
+            || live.incomplete_text
+            || live.enabled != node.enabled
+            || scope.check(state)? != generation
+        {
+            return Err("element_changed");
+        }
+        idle(input)
+    }
+}
+#[cfg(feature = "computer-plans")]
+pub(super) use live_pointer::{pointer_action, pointer_at};
 
 #[cfg(test)]
 mod tests {

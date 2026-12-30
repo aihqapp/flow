@@ -1,0 +1,6 @@
+{"review":"approve","input":"normal","events":["Settings","Notifications"],"result":"Banner alerts · off"}
+{"review":"deny","input":"normal","events":[],"result":null}
+{"review":"stale","input":"normal","events":[],"result":null}
+{"review":"approve","input":"lost","events":["Settings"],"result":null}
+{"review":"approve","input":"replaced","events":[],"result":null}
+{"review":"approve","input":"no effect","events":["Settings"],"result":null}

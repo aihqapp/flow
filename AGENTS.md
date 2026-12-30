@@ -5,6 +5,13 @@ Read [product decisions and status](docs/roadmap.md) and the
 integration. Keep user decisions, proposed work and observed results separate.
 Use [GitHub Issues](https://github.com/aihqapp/flow/issues) for tracked work.
 
+For floating Computer Use, including after compaction, read
+[ADR 0002](docs/adr/0002-floating-conversation.md) first. It owns the
+decisions, architecture and implementation plan. Resume at the
+[current checkpoint](docs/skydive.md#current-checkpoint) and update it
+with live evidence. The [Skydive reference](docs/skydive.md) keeps the
+demonstrations, research and prototype results separate from Flow behavior.
+
 - One install is a product requirement. Never find or launch a standalone
   Hex app or CLI, edit its data, or depend on the original Flow app. Update
   the verified snapshot only in a dedicated PR using
