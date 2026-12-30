@@ -1,6 +1,6 @@
 # ADR 0002 · Continuous desktop conversation in Flow
 
-**29 December 2026 · macOS Computer Use · Implementation authorized on 30 December for a separate test build. Adoption is pending real session checks.**
+**29 December 2026 · macOS Computer Use · Integration into main authorized on 30 December. Keep the matched build separate during evaluation. The installed release remains unchanged.**
 
 **Only a critical-risk effect requires the user's approval.** Planning, replanning, ordinary actions and switching apps within the request proceed without approval. Flow must understand and finish a follow-up in the same conversation, show the actual result, speak back and remain interruptible.
 

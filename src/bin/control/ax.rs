@@ -175,9 +175,17 @@ impl Element {
         }
     }
 
-    pub fn check_pid(&self, pid: i32) -> Result<()> {
+    pub(super) fn owner_pid(&self) -> Result<i32> {
         let mut actual = 0;
-        if unsafe { AXUIElementGetPid(self.0.raw(), &mut actual) } != 0 || actual != pid {
+        if unsafe { AXUIElementGetPid(self.0.raw(), &mut actual) } != 0 || actual <= 0 {
+            Err("target_changed")
+        } else {
+            Ok(actual)
+        }
+    }
+
+    pub fn check_pid(&self, pid: i32) -> Result<()> {
+        if self.owner_pid()? != pid {
             Err("target_changed")
         } else {
             Ok(())
@@ -210,6 +218,15 @@ impl Element {
 
     pub fn element(&self, key: &str) -> Option<Self> {
         Self::checked(self.attr(key)?).ok()
+    }
+    #[cfg(feature = "computer-plans")]
+    pub(super) fn title_element(&self, pid: i32) -> Result<Option<Self>> {
+        let Some(value) = self.read("AXTitleUIElement")? else {
+            return Ok(None);
+        };
+        let element = Self::checked(value)?;
+        element.check_pid(pid)?;
+        Ok(Some(element))
     }
     pub fn elements(&self, key: &str, limit: usize) -> Result<Vec<Self>> {
         Observation::new(self).elements(key, limit)

@@ -198,3 +198,115 @@ fn field_identity_survives_an_edit_and_sensitive_text_blocks_capture() {
         assert_eq!(session.request(&capture), Err("unsafe_capture"));
     });
 }
+
+#[cfg(feature = "computer-plans")]
+#[test]
+fn temporary_cell_children_are_read_early_but_keep_their_original_breadth_first_slots() {
+    for limit in [1, 3, 4, 6, 7] {
+        let mut reads = Vec::new();
+        let mut out = Vec::new();
+        let truncated = walk_outline(
+            0,
+            limit,
+            |&id, index, _| {
+                assert_eq!(id, index);
+                if id == 3 {
+                    assert!(
+                        !reads.contains(&2),
+                        "the next cell invalidates the previous child"
+                    );
+                }
+                reads.push(id);
+                let children = match id {
+                    0 => vec![1, 2],
+                    1 => vec![3],
+                    2 => vec![4],
+                    3 => vec![5],
+                    _ => vec![],
+                };
+                Ok((id == 1 || id == 2, id, children))
+            },
+            |id, parent, value| out.push((id, parent, value)),
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            [
+                (0, None, 0),
+                (1, Some(0), 1),
+                (2, Some(0), 2),
+                (3, Some(1), 3),
+                (4, Some(2), 4),
+                (5, Some(3), 5)
+            ][..limit.min(6)]
+        );
+        assert_eq!(truncated, limit < 6);
+        assert_eq!(reads.len(), limit.min(6));
+    }
+}
+
+#[test]
+fn inspection_counts_foreign_children_and_never_ignores_unreadable_owners() {
+    let owner = |pid: &i32| {
+        if *pid > 0 {
+            Ok(*pid)
+        } else {
+            Err("target_changed")
+        }
+    };
+    let mut remaining = 3;
+    assert_eq!(
+        local_children(vec![42, 7, 42], &mut remaining, 42, owner),
+        Ok(vec![42, 42])
+    );
+    assert_eq!(remaining, 0);
+    assert!(local_children(vec![7], &mut remaining, 42, owner).is_err());
+    let mut budget = 3;
+    assert!(local_children(vec![42, -1], &mut budget, 42, owner).is_err());
+}
+
+#[cfg(feature = "computer-plans")]
+#[test]
+fn switch_labels_require_exactly_one_safe_linked_static_text() {
+    let node = || Node {
+        reference: "c1".into(),
+        role: "AXStaticText".into(),
+        subrole: String::new(),
+        name: "Audio".into(),
+        value: "Audio".into(),
+        enabled: true,
+        focused: false,
+        hidden: false,
+        secure: false,
+        identifier: String::new(),
+        incomplete_text: false,
+        bounds: None,
+    };
+    assert_eq!(linked_switch_title(&[node()], &[1], &1), Some("Audio"));
+    assert_eq!(linked_switch_title(&[node()], &[1], &2), None);
+    assert_eq!(linked_switch_title(&[node(), node()], &[1, 1], &1), None);
+    for invalid in [
+        Node {
+            role: "AXTextField".into(),
+            ..node()
+        },
+        Node {
+            secure: true,
+            ..node()
+        },
+        Node {
+            incomplete_text: true,
+            ..node()
+        },
+        Node {
+            hidden: true,
+            ..node()
+        },
+        Node {
+            value: "Unrelated".into(),
+            ..node()
+        },
+    ] {
+        assert_eq!(linked_switch_title(&[invalid], &[1], &1), None);
+    }
+}

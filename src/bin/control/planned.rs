@@ -42,8 +42,89 @@ pub(super) struct PlanState {
     editor: Option<editor::Proof>,
     maximize: Option<super::Bounds>,
     opaque_editor: bool,
+    inspection: Option<Inspection>,
     pointer: std::collections::HashMap<usize, pointer::Target>,
     selection: Option<selection::Selection>,
+}
+
+// Acknowledged press followed by one bounded, read-only inspection.
+// Keep the input and observer stamps from before the press. Never issue
+// another action handle from an inspection, even if the title is unchanged.
+struct Inspection {
+    input: InputStamp,
+    titles: u64,
+    generation: u64,
+    until: Instant,
+}
+
+impl Inspection {
+    fn active(&self) -> Result<()> {
+        self.input.check()?;
+        if Instant::now() >= self.until {
+            return Err("expired_inspection");
+        }
+        Ok(())
+    }
+
+    // A pane may rename the window partway through its first AX walk.
+    // Discard that inconsistent observation. Retry only the read, and
+    // require the retained root and every notification to match afterward.
+    fn read<T>(mut observe: impl FnMut() -> Result<T>) -> Result<T> {
+        for attempt in 0..3 {
+            match observe() {
+                Err("target_changed") if attempt < 2 => continue,
+                result => return result,
+            }
+        }
+        Err("target_changed")
+    }
+}
+
+fn inspect_switches(
+    state: Snapshot,
+    scope: &Scope,
+    ids: &[String],
+    prior: Option<&Inspection>,
+) -> Result<Value> {
+    let check = || {
+        if let Some(prior) = prior {
+            let current = scope.check_inspection(&state, prior.titles, prior.generation)?;
+            prior.active()?;
+            Ok(current)
+        } else {
+            state.front()?;
+            state.check()?;
+            scope.check(&state)
+        }
+    };
+    let generation = check()?;
+    let mut outline = Vec::new();
+    for (i, node) in state.nodes.iter().enumerate() {
+        // Preserve ancestry for matching and modal checks. An inspection
+        // returns no editable text, other field values or action handles.
+        let mut item = json!({"role":node.role,"subrole":node.subrole,"ref":node.reference,
+            "identity":&ids[i],"parent":state.parents[i].map(|key| &ids[key]),
+            "name":"","enabled":false,"actions":[]});
+        if i == 0 || (!node.hidden && node.role == "AXGroup") {
+            item["name"] = json!(node.name);
+            item["bounds"] = json!(node.bounds);
+        } else if matches!(node.role.as_str(), "AXSwitch" | "AXCheckBox") && !node.hidden {
+            item["name"] = json!(node.name);
+            item["bounds"] = json!(node.bounds);
+            item["enabled"] = json!(node.enabled);
+            item["state"] = json!(state.elements[i].numeric_state("AXValue")?);
+        }
+        outline.push(item);
+    }
+    if check()? != generation {
+        return Err("scope_changed");
+    }
+    Ok(
+        json!({"front_window":state.window,"outline":outline,"generation":generation,
+        "switch_inspection":true,"after_press":prior.is_some(),"frontmost":true,
+        "continuous":scope.continuous(),"truncated":false,"layout_complete":false,
+        "document_id":scope.document_id()}),
+    )
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -274,11 +355,49 @@ impl Session {
                 return Err("reviewer_changed");
             }
             let scope = self.planned.scope.as_ref().ok_or("scope_required")?;
+            let after_press = r["after_press"] == true;
+            if !after_press {
+                self.planned.inspection = None;
+            }
+            let inspect = r["inspect_switch"] == true;
+            if after_press && (!inspect || self.planned.inspection.is_none()) {
+                return Err("missing_inspection");
+            }
+            if inspect
+                && (window_only
+                    || [
+                        "draw_pixels",
+                        "switch_app",
+                        "label_read",
+                        "selection",
+                        "pointer",
+                        "point_only",
+                    ]
+                    .iter()
+                    .any(|key| r.get(key).is_some()))
+            {
+                return Err("incompatible_observation");
+            }
             let preflight = r
                 .get("label_read")
                 .map(|_| super::capture::Preflight::start())
                 .transpose()?;
-            let mut state = Snapshot::read_outline(pid, id, 512, window_only)?;
+            if let Some(prior) = &self.planned.inspection {
+                let state = Inspection::read(|| {
+                    prior.active()?;
+                    Snapshot::read_switches(pid, id)
+                })?;
+                let ids = self.identities.update(&state.elements);
+                return inspect_switches(state, scope, &ids, Some(prior));
+            }
+            let mut state = match Snapshot::read_outline(pid, id, 512, window_only) {
+                Err("target_changed") if inspect => {
+                    let state = Snapshot::read_switches(pid, id)?;
+                    let ids = self.identities.update(&state.elements);
+                    return inspect_switches(state, scope, &ids, None);
+                }
+                other => other?,
+            };
             // An optional editor description may be unreadable while its
             // value and every control in the toolbar remain independently
             // verifiable. Keep this observation out of all pixel paths.
@@ -861,7 +980,18 @@ impl Session {
             }
             _ => return Err("stale_visual_match"),
         }
+        let inspection = (r["inspect_after_press"] == true
+            && action["kind"] == "press"
+            && action["operation"] == "press_button"
+            && scope.continuous())
+        .then(|| Inspection {
+            input,
+            titles: scope.titles(),
+            generation: plan.generation,
+            until: Instant::now() + Duration::from_secs(4),
+        });
         guarded_action(scope, plan.generation, &state, index, input, &mut dispatch)?;
+        plan.inspection = inspection;
         Ok(json!({"dispatched":true}))
     }
 }
@@ -919,6 +1049,35 @@ fn guarded_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn post_press_inspection_only_retries_inconsistent_samples() {
+        let mut n = 0;
+        assert_eq!(
+            Inspection::read(|| {
+                n += 1;
+                if n == 1 { Err("target_changed") } else { Ok(n) }
+            }),
+            Ok(2)
+        );
+        for reason in [
+            "manual_takeover",
+            "expired_inspection",
+            "protected_or_incomplete",
+            "scope_changed",
+            "target_changed",
+        ] {
+            let mut calls = 0;
+            assert_eq!(
+                Inspection::read::<()>(|| {
+                    calls += 1;
+                    Err(reason)
+                }),
+                Err(reason)
+            );
+            assert_eq!(calls, if reason == "target_changed" { 3 } else { 1 });
+        }
+    }
 
     #[test]
     fn ordinary_button_accepts_its_own_press_without_fabricating_a_stepper() {

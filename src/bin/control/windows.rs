@@ -187,10 +187,10 @@ impl Window {
             return Err("ambiguous_window");
         }
         for root in windows {
+            root.check_pid(self.pid)?;
             if root.bounds() != Some(self.bounds) || root.flag("AXMinimized") {
                 continue;
             }
-            root.check_pid(self.pid)?;
             // The Window Server can omit the title without Screen Recording access.
             let title = root.title()?;
             if crate::privacy::blocked(&self.app_name, &self.bundle_id, &title)
@@ -225,6 +225,20 @@ impl Window {
 
 #[cfg(feature = "computer-plans")]
 impl Window {
+    pub(super) fn same_except_title(&self, other: &Self) -> bool {
+        self.launched != 0
+            && self.pid == other.pid
+            && self.window_id == other.window_id
+            && self.bounds == other.bounds
+            && self.app_name == other.app_name
+            && self.bundle_id == other.bundle_id
+            && self.launched == other.launched
+    }
+
+    pub(super) fn title(&self) -> &str {
+        &self.title
+    }
+
     /// Even a mouse-ignoring overlay can conceal the entire surface.
     /// Input routing and visual visibility are independent requirements.
     pub(super) fn uncovered(&self, region: Bounds) -> Result<()> {
@@ -380,6 +394,30 @@ mod tests {
             }),
             Err("obscured_surface")
         );
+    }
+
+    #[test]
+    fn title_transition_requires_the_same_window_process_and_bounds() {
+        let original = row("Studio", 4);
+        let mut updated = row("Studio", 4);
+        updated.title = "Other".into();
+        assert_eq!(updated.title(), "Other");
+        assert!(original.same_except_title(&updated));
+        assert!(!original.same_except_title(&row("Studio", 5)));
+        assert!(!original.same_except_title(&row("Elsewhere", 4)));
+        updated.bounds.width += 1.;
+        assert!(!original.same_except_title(&updated));
+        let mut changed = row("Studio", 4);
+        changed.pid += 1;
+        assert!(!original.same_except_title(&changed));
+        let mut changed = row("Studio", 4);
+        changed.bundle_id.push('x');
+        assert!(!original.same_except_title(&changed));
+        let mut changed = row("Studio", 4);
+        changed.launched += 1;
+        assert!(!original.same_except_title(&changed));
+        changed.launched = 0;
+        assert!(!changed.same_except_title(&changed));
     }
 
     #[test]

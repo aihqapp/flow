@@ -98,10 +98,12 @@ impl Drop for Activation {
 pub(super) struct Scope {
     observer: Object,
     generation: Arc<AtomicU64>,
+    titles: Box<AtomicU64>,
     geometry: Box<[AtomicU64; 2]>,
     _activation: Activation,
     window: Window,
     root: Element,
+    title: String,
     document: String,
     continuous: bool,
 }
@@ -120,6 +122,7 @@ impl Scope {
         let app = Element::app(pid)?;
         let window = Window::select(pid, id)?;
         let root = window.resolve(&app)?;
+        let title = root.title()?;
         let document = root.outline_text("AXDocument")?;
         let mut raw = null();
         // SAFETY: the only source is scheduled and removed on this thread.
@@ -150,9 +153,16 @@ impl Scope {
             ] {
                 continuous &= subscribe(&app, event);
             }
-            for event in ["AXUIElementDestroyed", "AXTitleChanged"] {
-                continuous &= subscribe(&root, event);
-            }
+            continuous &= subscribe(&root, "AXUIElementDestroyed");
+            // Title notifications still invalidate normal scope checks. Count
+            // them separately so an inspection cannot mask any other event.
+            let titles = Box::new(AtomicU64::new(0));
+            continuous &= AXObserverAddNotification(
+                raw,
+                root.raw(),
+                Object::string("AXTitleChanged").raw(),
+                (&*titles as *const AtomicU64).cast_mut().cast(),
+            ) == 0;
             // Keep motion receipts separate. They invalidate the scope
             // like any other event except for an exact, checked AX write.
             for (event, count) in ["AXWindowMoved", "AXWindowResized"]
@@ -175,11 +185,13 @@ impl Scope {
             CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
             Ok(Self {
                 observer,
+                titles,
                 geometry,
                 _activation: activation,
                 generation,
                 window,
                 root,
+                title,
                 document,
                 continuous,
             })
@@ -190,6 +202,40 @@ impl Scope {
         self.check_root(&snapshot.window, &snapshot.root)
     }
 
+    pub(super) fn titles(&self) -> u64 {
+        self.titles.load(Ordering::Acquire)
+    }
+
+    // Only for reading the result of an acknowledged activation. Do not
+    // rebind the window or consume its title event. A subsequent write must
+    // still satisfy the original, strictly pinned scope.
+    pub(super) fn check_inspection(
+        &self,
+        snapshot: &Snapshot,
+        before_titles: u64,
+        generation: u64,
+    ) -> Result<u64> {
+        if !self.continuous
+            || self.root != snapshot.root
+            || !self.window.same_except_title(&snapshot.window)
+            || self.root.outline_text("AXDocument")? != self.document
+        {
+            return Err("target_changed");
+        }
+        snapshot.check()?;
+        snapshot.front()?;
+        let title = self.root.title()?;
+        let observed = self.observed_generation()?;
+        inspection_generation(
+            generation,
+            observed,
+            [before_titles, self.titles()],
+            [&self.title, &title],
+            [self.window.title(), snapshot.window.title()],
+            !self.document.is_empty(),
+        )
+    }
+
     pub(super) fn check_root(&self, window: &Window, root: &Element) -> Result<u64> {
         if &self.window != window
             || &self.root != root
@@ -197,12 +243,18 @@ impl Scope {
         {
             return Err("target_changed");
         }
+        self.observed_generation()
+    }
+
+    fn observed_generation(&self) -> Result<u64> {
         drain()?;
         // SAFETY: the observer is live until this Scope drops.
         if !unsafe { CFRunLoopSourceIsValid(AXObserverGetRunLoopSource(self.observer.raw())) } {
             return Err("observer_lost");
         }
-        Ok(self.generation.load(Ordering::Acquire) + self.motion().iter().sum::<u64>())
+        Ok(self.generation.load(Ordering::Acquire)
+            + self.motion().iter().sum::<u64>()
+            + self.titles())
     }
 
     pub(super) fn motion(&self) -> [u64; 2] {
@@ -250,6 +302,29 @@ impl Scope {
     }
 }
 
+fn inspection_generation(
+    generation: u64,
+    observed: u64,
+    [before, after]: [u64; 2],
+    [old_ax, new_ax]: [&str; 2],
+    [old_cg, new_cg]: [&str; 2],
+    document: bool,
+) -> Result<u64> {
+    let changed = old_ax != new_ax;
+    if changed && (document || new_ax.trim().is_empty() || new_ax != new_cg)
+        || !changed && old_cg != new_cg
+    {
+        return Err("target_changed");
+    }
+    let expected = u64::from(changed);
+    if after.checked_sub(before) != Some(expected)
+        || observed.checked_sub(generation) != Some(expected)
+    {
+        return Err("scope_changed");
+    }
+    Ok(generation)
+}
+
 pub(super) fn drain() -> Result<()> {
     for _ in 0..128 {
         // SAFETY: zero duration drains ready callbacks in the default mode.
@@ -271,5 +346,36 @@ impl Drop for Scope {
                 kCFRunLoopDefaultMode,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inspection_generation;
+
+    #[test]
+    fn inspection_accepts_only_the_single_correlated_title_change() {
+        let titles = ["Overview", "Options"];
+        let inspect =
+            |observed, after| inspection_generation(5, observed, [2, after], titles, titles, false);
+        assert_eq!(inspect(6, 3), Ok(5));
+        assert!(inspect(5, 2).is_err()); // missing notification
+        assert!(inspect(6, 2).is_err()); // unrelated event
+        assert!(inspect(7, 3).is_err()); // title plus motion or focus
+        assert!(inspect(7, 4).is_err()); // multiple transitions
+        assert!(inspect(5, 1).is_err());
+    }
+
+    #[test]
+    fn inspection_preserves_document_and_window_pins() {
+        let same = ["Overview", "Overview"];
+        let changed = ["Overview", "Options"];
+        assert_eq!(inspection_generation(5, 5, [2, 2], same, same, true), Ok(5));
+        assert!(inspection_generation(5, 6, [2, 3], same, same, false).is_err());
+        assert!(inspection_generation(5, 6, [2, 3], changed, changed, true).is_err());
+        assert!(inspection_generation(5, 6, [2, 3], changed, same, false).is_err());
+        assert!(inspection_generation(5, 6, [2, 3], same, changed, false).is_err());
+        let empty = ["Overview", ""];
+        assert!(inspection_generation(5, 6, [2, 3], empty, empty, false).is_err());
     }
 }

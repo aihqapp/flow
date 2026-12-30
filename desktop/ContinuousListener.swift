@@ -67,7 +67,15 @@ enum ComputerReply {
         if error.contains("one clear control") { return "I couldn't match the clear control to the displayed value." }
         if error.contains("keypad") || error.contains("required key") { return "I couldn't identify the keys on this keypad." }
         if error.contains("Controller request failed") { return "I couldn't inspect that window. Check Flow’s access to it." }
-        if error.contains("reference") || error.contains("control changed") { return "That control changed. Please name it again." }
+        if error.contains("reference") || error.contains("control changed") || error.contains("Target changed during review") {
+            return "That control changed. Please name it again."
+        }
+        if error.contains("required Accessibility attribute") {
+            return "The app didn't provide enough control information for me to check this safely."
+        }
+        if error.contains("Accessibility frame") {
+            return "I couldn't match the visible window to its controls."
+        }
         if error.localizedCaseInsensitiveContains("no match") || error.contains("couldn't find") {
             return "I couldn't find a matching control in this window."
         }

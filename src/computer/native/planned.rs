@@ -46,6 +46,17 @@ struct Anchor {
     document: Option<String>,
 }
 
+impl Anchor {
+    fn same_pane_host(&self, current: &Self) -> bool {
+        let mut expected = self.window.clone();
+        expected.title.clone_from(&current.window.title);
+        self.root == current.root
+            && expected == current.window
+            && self.document.is_none()
+            && current.document.is_none()
+    }
+}
+
 struct VisualQuery<'a> {
     container: &'a Control,
     parent: &'a str,
@@ -76,6 +87,8 @@ pub(crate) struct Planned {
     layout_requested: bool,
     recognition_ready: bool,
     inline_read: bool,
+    after_press: bool,
+    inspection_only: bool,
 }
 
 impl Planned {
@@ -113,6 +126,8 @@ impl Planned {
             layout_requested: false,
             recognition_ready: false,
             inline_read: false,
+            after_press: false,
+            inspection_only: false,
         })
     }
 
@@ -133,6 +148,16 @@ impl Planned {
         let mut request =
             json!({"cmd":"ax_snapshot","pid":self.pid,"max_nodes":512,"reviewer":reviewer});
         let resize = intent.is_some_and(maximize::requested);
+        let inspect = read.is_none()
+            && !self.buttons
+            && (self.after_press
+                || intent.is_some_and(|s| s.op == "read" && s.target.role == "switch"));
+        if inspect {
+            request["inspect_switch"] = json!(true);
+            if self.after_press {
+                request["after_press"] = json!(true);
+            }
+        }
         if resize {
             request["maximize"] = json!(true);
         }
@@ -173,6 +198,22 @@ impl Planned {
         self.layout_complete = answer["layout_complete"] == true;
         let (anchor, mut frame, references, counters) =
             decode(&answer, self.pid, self.window, self.buttons)?;
+        if answer["switch_inspection"] == true {
+            ensure!(
+                inspect
+                    && frame.continuous
+                    && answer["frontmost"] == true
+                    && answer["after_press"] == self.after_press,
+                "Unexpected switch inspection."
+            );
+            self.inspection_only = true;
+            frame.controls.retain(|c| {
+                c.role == "switch"
+                    && c.effect == Effect::Read
+                    && c.bounds.is_some()
+                    && !c.name.is_empty()
+            });
+        }
         ensure!(
             draw_pixels || !frame.controls.iter().any(|v| v.visual),
             "Unexpected pixel evidence."
@@ -192,7 +233,10 @@ impl Planned {
             )?;
         } else {
             ensure!(
-                self.anchor.as_ref().is_none_or(|a| a == &anchor),
+                self.anchor.as_ref().is_none_or(|a| a == &anchor
+                    || (self.after_press
+                        && answer["switch_inspection"] == true
+                        && a.same_pane_host(&anchor))),
                 "Window or document changed."
             );
         }
@@ -483,6 +527,7 @@ impl Adapter for Planned {
             read,
         )?;
         if local_vision
+            && !self.inspection_only
             && read.is_none()
             && let Some(step) = step
         {
@@ -492,6 +537,9 @@ impl Adapter for Planned {
         Ok(frame)
     }
     fn dispatch(&mut self, permit: Permit) -> Result<Receipt> {
+        if self.inspection_only || self.after_press {
+            return Ok(Receipt::Rejected);
+        }
         let Some(frame) = self.latest.take() else {
             return Ok(Receipt::Rejected);
         };
@@ -634,14 +682,26 @@ impl Adapter for Planned {
             };
             action["handle"] = handle;
         }
-        let request = json!({"cmd":"act","pid":self.pid,"observation":self.observation,"window_id":self.window,
+        let inspect_after = permit.step.op == "activate"
+            && permit.step.expect.kind == "appeared"
+            && permit
+                .step
+                .expect
+                .target
+                .as_ref()
+                .is_some_and(|t| t.role == "switch");
+        let mut request = json!({"cmd":"act","pid":self.pid,"observation":self.observation,"window_id":self.window,
              "generation":permit.generation,"identity":control.id,"session":permit.session,
              "revision":permit.revision,"ordinal":permit.ordinal,"input":permit.hardware,"action":action});
+        if inspect_after {
+            request["inspect_after_press"] = json!(true);
+        }
         if permit.check().is_err() {
             return Ok(Receipt::Rejected);
         }
         match self.controller.request_until(request, permit.deadline) {
             Ok(reply) if reply["dispatched"] == true => {
+                self.after_press = inspect_after;
                 self.editor_write = editor::Write::record(&permit);
                 self.resizing = maximize::Pending::record(control, permit.generation);
                 Ok(Receipt::Acknowledged)
@@ -703,6 +763,19 @@ fn conflicting_effect(text: &str) -> bool {
     })
 }
 
+fn inert_layout(node: &Value) -> bool {
+    node["role"] == "AXGroup"
+        && node["enabled"] == false
+        && node["name"] == ""
+        && (node["subrole"].is_null() || node["subrole"] == "")
+        && (node["value"].is_null() || node["value"] == "")
+        && node["operation"].is_null()
+        && node["state"].is_null()
+        && node["selected"].is_null()
+        && (node["focused"].is_null() || node["focused"] == false)
+        && (node["actions"].is_null() || node["actions"].as_array().is_some_and(Vec::is_empty))
+}
+
 fn decode(
     answer: &Value,
     pid: u32,
@@ -759,8 +832,21 @@ fn decode(
         );
     }
     let root = nodes[0]["identity"].as_str().context("Missing root.")?;
-    // Native toolbar controls are independent of a text buffer. Never treat
-    // a button embedded inside a field, sheet or web view as such a control.
+    // AX can lazily materialize nested empty layout groups between
+    // observations. Keep every ancestor of meaningful content, even an
+    // unnamed group. Privacy and ancestry checks still cover every node.
+    let mut contextual = HashSet::new();
+    for child in nodes.iter().skip(1).filter(|node| !inert_layout(node)) {
+        let mut parent = child["parent"].as_str();
+        while let Some(id) = parent {
+            if !contextual.insert(id) {
+                break;
+            }
+            parent = by_id.get(id).and_then(|node| node["parent"].as_str());
+        }
+    }
+    // Toolbars and native split-view outlines can be independent of
+    // a search field. Never include a button embedded in the form itself.
     let has_form = nodes.iter().any(|n| {
         matches!(
             n["role"].as_str(),
@@ -777,12 +863,18 @@ fn decode(
         let mut ancestor = *container;
         let mut within = String::new();
         let mut toolbar = false;
+        let mut outline_row = false;
+        let mut outline = false;
+        let mut split_outline = false;
         let mut embedded = false;
         for _ in 0..nodes.len() {
             if ancestor["identity"] == root {
                 break;
             }
             toolbar |= ancestor["role"] == "AXToolbar";
+            outline_row |= container["role"] == "AXCell" && ancestor["role"] == "AXRow";
+            outline |= outline_row && ancestor["role"] == "AXOutline";
+            split_outline |= outline && ancestor["role"] == "AXSplitGroup";
             embedded |= matches!(
                 ancestor["role"].as_str(),
                 Some("AXTextField" | "AXComboBox" | "AXTextArea" | "AXWebArea" | "AXSheet")
@@ -795,22 +887,7 @@ fn decode(
                 .context("Missing ancestor.")?;
         }
         ensure!(ancestor["identity"] == root, "Cyclic controls.");
-        // Some accessibility providers instantiate a disabled, empty
-        // layout leaf only after the first tree walk. It carries no
-        // command, state or context. Screen it for protection and check
-        // ancestry above, but never materialize it as a plan control.
-        if node["role"] == "AXGroup"
-            && node["enabled"] == false
-            && node["name"] == ""
-            && node["subrole"].as_str().is_none_or(str::is_empty)
-            && node["value"].as_str().is_none_or(str::is_empty)
-            && node["operation"].is_null()
-            && node["state"].is_null()
-            && node["selected"].is_null()
-            && node["focused"] != true
-            && node["actions"].as_array().is_none_or(Vec::is_empty)
-            && !nodes.iter().any(|other| other["parent"] == id)
-        {
+        if inert_layout(node) && !contextual.contains(id) {
             continue;
         }
         let press = node["actions"]
@@ -889,7 +966,7 @@ fn decode(
             }
             "AXButton"
                 if press
-                    && (!has_form || (toolbar && !embedded))
+                    && (!has_form || (!embedded && (toolbar || (!buttons && split_outline))))
                     && node["operation"] == "press_button"
                     && matches!(node["subrole"].as_str(), Some("" | "AXUnknown"))
                     && node["counter"].is_null()

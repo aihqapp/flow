@@ -1158,3 +1158,43 @@ fn named_pointer_receipts_require_new_object_bound_observations() {
         }
     }
 }
+
+#[test]
+fn scoped_switch_inspection_cannot_authorize_any_input_or_change_window() {
+    let mut observed = snapshot();
+    observed["switch_inspection"] = json!(true);
+    observed["frontmost"] = json!(true);
+    observed["after_press"] = json!(false);
+    observed["outline"][3]["actions"] = json!([]);
+    let mut read = step();
+    read.op = "read".into();
+    read.expect.kind = "state".into();
+    read.target.role = "switch".into();
+    read.target.name = "Visible".into();
+    let (_dir, path) = controller(vec![health(), observed]);
+    let mut adapter =
+        Planned::open(&path, 64, Some(19), false, Arc::new(AtomicBool::new(false))).unwrap();
+    let frame = adapter
+        .observe(Some(&read), false, Instant::now() + Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(frame.controls.len(), 1);
+    assert_eq!(frame.controls[0].value, "off");
+    let permit = Permit::fixture(&frame, step(), Some(frame.controls[0].clone()));
+    assert_eq!(adapter.dispatch(permit).unwrap(), Receipt::Rejected);
+    let a = adapter.anchor.as_ref().unwrap();
+    let mut b = Anchor {
+        window: a.window.clone(),
+        root: a.root.clone(),
+        document: None,
+    };
+    b.window.title = "Another pane".into();
+    assert!(a.same_pane_host(&b));
+    b.root.push('x');
+    assert!(!a.same_pane_host(&b));
+    b.root.clone_from(&a.root);
+    b.document = Some("changed".into());
+    assert!(!a.same_pane_host(&b));
+    b.document = None;
+    b.window.window_id += 1;
+    assert!(!a.same_pane_host(&b));
+}

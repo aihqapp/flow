@@ -227,6 +227,28 @@ fn direct_native_press_uses_a_single_binding_read_then_preflight_and_readback() 
     );
     assert_eq!(result["outcome"], "sent", "{result}");
     assert_eq!(actions.len(), 1);
+    let mut nested = expanded.clone();
+    nested.as_array_mut().unwrap().push(json!({
+        "role":"AXGroup","subrole":"","enabled":false,
+        "identity":"a15","ref":"c15","name":"","parent":"a14","actions":[],
+        "bounds":{"x":10,"y":300,"width":20,"height":20}
+    }));
+    let (result, actions, _) = traced(
+        "Click Details",
+        [expanded.clone(), nested.clone()],
+        Some("routine"),
+        Some(nested.clone()),
+    );
+    assert_eq!(result["outcome"], "sent", "{result}");
+    assert_eq!(actions.len(), 1);
+    nested.as_array_mut().unwrap().last_mut().unwrap()["name"] = json!("Changed context");
+    let (_, actions, _) = traced(
+        "Click Details",
+        [expanded.clone(), expanded.clone()],
+        Some("routine"),
+        Some(nested),
+    );
+    assert!(actions.is_empty());
     expanded.as_array_mut().unwrap().last_mut().unwrap()["name"] = json!("Changed context");
     let (_, actions, _) = traced(
         "Click Details",
@@ -301,6 +323,52 @@ fn direct_digit_press_proves_the_original_display_changed() {
         assert_eq!(result["outcome"], expected, "{result}");
         assert_eq!(actions.len(), 1);
     }
+}
+
+#[test]
+fn split_outline_navigation_is_separate_from_a_search_field() {
+    let mut before = keypad("0");
+    before[9]["name"] = json!("Margins");
+    before[9]["parent"] = json!("a17");
+    for (i, (role, parent)) in [
+        ("AXSplitGroup", "a1"),
+        ("AXOutline", "a14"),
+        ("AXRow", "a15"),
+        ("AXCell", "a16"),
+        ("AXTextField", "a1"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let id = i + 14;
+        before.as_array_mut().unwrap().push(json!({
+            "role":role,"name":"","parent":parent, "identity":format!("a{id}"),
+            "ref":format!("c{id}"),"actions":[],
+            "bounds":{"x":10,"y":10,"width":160,"height":100}
+        }));
+    }
+    let mut after = before.clone();
+    after.as_array_mut().unwrap().push(json!({
+        "identity":"a19","ref":"c19","parent":"a14","role":"AXSwitch","name":"Margins",
+        "enabled":true,"state":0,"actions":["AXPress"],
+        "bounds":{"x":170,"y":110,"width":60,"height":25}
+    }));
+    let request = "Click Margins then check Margins";
+    let (result, actions) = run(request, before.clone(), after.clone(), Some("routine"));
+    assert_eq!(result["switch_state"], "off", "{result}");
+    assert_eq!(
+        actions,
+        [json!({"kind":"press","operation":"press_button","ref":"c11"})]
+    );
+    for parent in ["a18", "a1"] {
+        let mut embedded = before.clone();
+        embedded[9]["parent"] = json!(parent);
+        let (_, actions) = run(request, embedded, after.clone(), Some("routine"));
+        assert!(actions.is_empty());
+    }
+    before[12]["parent"] = json!("a18");
+    let (_, actions) = run(request, before, after, Some("routine"));
+    assert!(actions.is_empty());
 }
 
 #[test]

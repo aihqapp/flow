@@ -71,6 +71,12 @@ struct Node {
 }
 
 impl Node {
+    fn protected(&self) -> bool {
+        self.secure
+            || crate::privacy::sensitive(&self.name)
+            || crate::privacy::sensitive(&self.value)
+    }
+
     fn read(element: &Element, index: usize) -> Result<Self> {
         Self::collect(&mut ax::Observation::new(element), index, false)
     }
@@ -149,6 +155,78 @@ impl Node {
     }
 }
 
+// Virtualized cells can recycle their AX children when the next cell is
+// queried. Observe those children immediately, but emit them at their
+// original breadth-first slots. No replacement lookup or identity transfer.
+// Keep one extra queue entry to signal truncation without reading it.
+fn walk_outline<T, V>(
+    root: T,
+    limit: usize,
+    mut read: impl FnMut(&T, usize, usize) -> Result<(bool, V, Vec<T>)>,
+    mut emit: impl FnMut(T, Option<usize>, V),
+) -> Result<bool> {
+    let mut queue = VecDeque::from([(root, None, None)]);
+    for index in 0..limit {
+        let Some((element, parent, early)) = queue.pop_front() else {
+            break;
+        };
+        let remaining = limit - index - queue.len();
+        let (immediate, value, children) = match early {
+            Some(observed) => observed,
+            None => read(&element, index, remaining)?,
+        };
+        for child in children.into_iter().take(remaining) {
+            let slot = index + 1 + queue.len();
+            let early = if immediate && slot < limit {
+                Some(read(&child, slot, limit - slot)?)
+            } else {
+                None
+            };
+            queue.push_back((child, Some(index), early));
+        }
+        emit(element, parent, value);
+    }
+    Ok(!queue.is_empty())
+}
+
+// A local state check can ignore a positively identified extension
+// subtree. Count its root against the same limit and read no attributes.
+fn local_children<T>(
+    children: Vec<T>,
+    remaining: &mut usize,
+    pid: i32,
+    owner: impl Fn(&T) -> Result<i32>,
+) -> Result<Vec<T>> {
+    *remaining = remaining
+        .checked_sub(children.len())
+        .ok_or("incomplete_outline")?;
+    let mut local = Vec::new();
+    for child in children {
+        if owner(&child)? == pid {
+            local.push(child);
+        }
+    }
+    Ok(local)
+}
+
+#[cfg(feature = "computer-plans")]
+fn linked_switch_title<'a, T: PartialEq>(
+    nodes: &'a [Node],
+    elements: &[T],
+    title: &T,
+) -> Option<&'a str> {
+    let mut matched = elements.iter().enumerate().filter(|(_, e)| *e == title);
+    let label = nodes.get(matched.next()?.0)?;
+    (matched.next().is_none()
+        && label.role == "AXStaticText"
+        && !label.hidden
+        && !label.secure
+        && !label.incomplete_text
+        && !label.value.trim().is_empty()
+        && label.name == label.value)
+        .then_some(&label.value)
+}
+
 struct Snapshot {
     window: Window,
     app: Element,
@@ -158,6 +236,7 @@ struct Snapshot {
     #[cfg(feature = "computer-plans")]
     parents: Vec<Option<usize>>,
     truncated: bool,
+    inspection_only: bool,
 }
 
 impl Snapshot {
@@ -168,6 +247,56 @@ impl Snapshot {
     // A window operation only needs the standard root. Resolving it still
     // checks the window ID, process, title, document privacy and sheets.
     fn read_outline(pid: i32, id: Option<u32>, limit: usize, window_only: bool) -> Result<Self> {
+        Self::read_tree(pid, id, limit, window_only, None)
+    }
+
+    #[cfg(feature = "computer-plans")]
+    fn read_switches(pid: i32, id: Option<u32>) -> Result<Self> {
+        // Reserve a slot for the root. Screen the entire local inventory
+        // before associating any labels, using only explicit AX relations.
+        let mut state = Self::read_tree(pid, id, 512, false, Some(511))?;
+        if state.truncated || state.nodes.iter().any(Node::protected) {
+            return Err("protected_or_incomplete");
+        }
+        for i in 0..state.nodes.len() {
+            let node = &state.nodes[i];
+            if !node.name.is_empty() || !matches!(node.role.as_str(), "AXSwitch" | "AXCheckBox") {
+                continue;
+            }
+            let element = &state.elements[i];
+            if let Some(title) = element.title_element(pid)?
+                && let Some(label) = linked_switch_title(&state.nodes, &state.elements, &title)
+            {
+                // Some title-linked switches return kAXErrorFailure for
+                // AXDescription. Accept only that optional omission, after
+                // independently checking all other text and a binary state.
+                if node.incomplete_text
+                    && !(node.value.is_empty()
+                        && element.outline_text("AXDescription") == Err("unknown_description")
+                        && element.outline_text("AXTitle")?.is_empty()
+                        && element.outline_text("AXPlaceholderValue")?.is_empty()
+                        && matches!(element.numeric_state("AXValue")?, Some(0 | 1)))
+                {
+                    return Err("protected_or_incomplete");
+                }
+                state.nodes[i].name = label.to_owned();
+                state.nodes[i].incomplete_text = false;
+            }
+        }
+        if state.unsafe_outline() {
+            return Err("protected_or_incomplete");
+        }
+        state.check()?;
+        Ok(state)
+    }
+
+    fn read_tree(
+        pid: i32,
+        id: Option<u32>,
+        limit: usize,
+        window_only: bool,
+        mut local_budget: Option<usize>,
+    ) -> Result<Self> {
         let window = Window::select(pid, id)?;
         let app = Element::app(pid)?;
         let root = window.resolve(&app)?;
@@ -175,27 +304,34 @@ impl Snapshot {
         let mut nodes = Vec::new();
         #[cfg(feature = "computer-plans")]
         let mut parents = Vec::new();
-        let mut queue = VecDeque::from([(root.clone(), None)]);
-        while nodes.len() < limit {
-            let Some((element, _parent)) = queue.pop_front() else {
-                break;
-            };
-            element.check_pid(pid)?;
-            let mut observation = ax::Observation::new(&element);
-            let node = Node::collect(&mut observation, nodes.len(), !window_only)?;
-            if !window_only && !node.secure {
-                queue.extend(
-                    observation
-                        .elements("AXChildren", limit - nodes.len() - queue.len())?
-                        .into_iter()
-                        .map(|e| (e, Some(nodes.len()))),
-                );
-            }
-            #[cfg(feature = "computer-plans")]
-            parents.push(_parent);
-            elements.push(element);
-            nodes.push(node);
-        }
+        let truncated = walk_outline(
+            root.clone(),
+            limit,
+            |element, index, remaining| {
+                element.check_pid(pid)?;
+                let mut observation = ax::Observation::new(element);
+                let node = Node::collect(&mut observation, index, !window_only)?;
+                let children = if window_only || node.secure {
+                    Vec::new()
+                } else if let Some(budget) = &mut local_budget {
+                    let children = observation.elements("AXChildren", *budget + 1)?;
+                    local_children(children, budget, pid, Element::owner_pid)?
+                } else {
+                    observation.elements("AXChildren", remaining)?
+                };
+                Ok((
+                    cfg!(feature = "computer-plans") && node.role == "AXCell",
+                    node,
+                    children,
+                ))
+            },
+            |element, _parent, node| {
+                #[cfg(feature = "computer-plans")]
+                parents.push(_parent);
+                elements.push(element);
+                nodes.push(node);
+            },
+        )?;
         let state = Self {
             window,
             app,
@@ -204,14 +340,16 @@ impl Snapshot {
             elements,
             #[cfg(feature = "computer-plans")]
             parents,
-            truncated: !queue.is_empty(),
+            truncated,
+            inspection_only: local_budget.is_some(),
         };
         state.check()?;
         Ok(state)
     }
 
     fn unsafe_to_capture(&self) -> bool {
-        self.unsafe_outline()
+        self.inspection_only
+            || self.unsafe_outline()
             || self
                 .nodes
                 .iter()
@@ -220,12 +358,10 @@ impl Snapshot {
 
     fn unsafe_outline(&self) -> bool {
         self.truncated
-            || self.nodes.iter().any(|n| {
-                n.secure
-                    || n.incomplete_text
-                    || crate::privacy::sensitive(&n.name)
-                    || crate::privacy::sensitive(&n.value)
-            })
+            || self
+                .nodes
+                .iter()
+                .any(|n| n.incomplete_text || n.protected())
     }
 
     // The image and AX tree are read independently. Discard pixels if
@@ -272,6 +408,9 @@ impl Snapshot {
         _opaque_editor: bool,
         visible_text: bool,
     ) -> Result<&Element> {
+        if self.inspection_only {
+            return Err("inspection_only");
+        }
         let index = self
             .nodes
             .iter()

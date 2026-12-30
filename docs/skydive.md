@@ -80,6 +80,62 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**30 December · Continuous voice run after the latency fixes.** The signed
+test build (`479a94af8b4e`) kept one conversation across five real apps.
+Synthesized speech entered before Silero and Parakeet Unified in real time.
+The diagnostic driver supplied audio, never text or actions. The planner
+was local. A separate observer checked changed state. App audio was metered.
+Each row is one sample starting at detected speech onset, including the
+utterance. The middle timing starts when Flow dispatched the recognized
+request to the task layer. Speech completion includes the reply.
+
+| Spoken request | Result or arrow | After recognition | Speech ended |
+|---|---:|---:|---:|
+| Open System Settings | 2.31 s | 71 ms | 3.96 s |
+| Point to Bluetooth | 2.04 s | 263 ms | 2.97 s |
+| Click Bluetooth, then check Bluetooth | 3.18 s | 520 ms | 4.46 s |
+| Is Bluetooth on? | 2.05 s | 299 ms | 3.32 s |
+| Open Calculator and calculate 125 × 8 | 5.75 s | 461 ms | 7.36 s |
+| Clear calc values | 2.32 s | 175 ms | 3.70 s |
+| Open Notes | 1.67 s | 75 ms | 2.88 s |
+| Maximize Notes | 2.24 s | 218 ms | 4.02 s |
+| Where do I create a new note? | 2.98 s | 561 ms | 3.91 s |
+| Click it | 2.19 s | 970 ms | 3.85 s |
+| Actually open Clock during a wait | 2.57 s | 64 ms | 3.78 s |
+| Move the pointer to Add a Clock | 2.75 s | 198 ms | 4.58 s |
+| Open Dictionary | 1.85 s | 71 ms | 3.06 s |
+| Maximize this window | 2.40 s | 218 ms | 4.14 s |
+
+The switch appeared after one sidebar press. Both answers agreed with its
+independent binary read. The switch was never toggled. Calculator showed
+1,000 then 0. Notes showed an arrow without editing, then one focused blank
+editor on the first activation. Leaving it restored the previous row count.
+Both maximized windows filled the usable frame to within one point and
+were restored. The correction paused the pending wait in 13 ms with zero
+receipts. No routine approval appeared. Both pointing turns missed 150 ms.
+The click improved from 6.74 s to 2.19 s, including 1.22 s before the
+recognized request. These individual samples do not establish a p95.
+
+Earlier Settings runs exposed stale virtualized cell children, a search
+field outside a split-view outline, a foreign extension link, a separately
+labelled switch and a title change during a read. Flow stopped before
+input on ambiguous targets. After one press it left an uncertain result
+for inspection without retrying. Control reads now preserve traversal
+order while sampling transient children early. A local switch inspection
+cannot issue action handles or authorize a capture. After a press, only
+the observation can repeat. A correlated title change still needs the
+same frontmost window, AX root, launch, geometry and uninterrupted scope.
+
+A second interruption cut off the spoken summary at speech onset. Repeating
+the question produced a 12-item recent history, with a generic account
+of pointer movement. The requested demonstration pointed without pressing,
+saved two control-only screenshots and a silent, decodable 4.48 s H.264
+clip, and finished speaking 16.26 s after onset. It did not record the
+whole app. Spoken Stop ended input and listening in 1.69 s. The test
+driver exited normally. Evidence is limited to this automated audio
+path. Human speech, physical takeover, a manual speed comparison and
+the remaining coverage below still need separate evidence.
+
 **30 December · Follow-up on the 6.74 s click.** The first investigation
 found 293 of 319 main-thread samples in native outline reads. A warm
 five-pair comparison in Notes reduced median read time from 611 to 125 ms
@@ -97,10 +153,11 @@ empty item restored the original 34 rows. The spoken correction interrupted
 a pending wait in 13 ms without dispatch. Clock pointer movement, Dictionary
 resize, audible responses and spoken Stop worked. The first video export
 outlasted its arrow. A repeat produced two control images and a silent clip.
-The earlier run below remains the comparison point. Recheck first-attempt
-success after suppressing inert layout leaves, tightening editor proof and
-screening media before and after capture. A human microphone and manual
-speed comparison remain open.
+Ignoring only the empty layout leaf still blocked two first-stage reads.
+The final comparison discards nested, empty disabled layout objects only
+after privacy and ancestry checks. A named descendant or a replaced
+control still blocks the press. A human microphone and manual speed
+comparison remain open.
 
 **30 December 2026 · Separate ADR 0002 build, adoption pending.** Resume
 with the [real session acceptance criteria](adr/0002-floating-conversation.md#real-session-acceptance).
@@ -202,7 +259,7 @@ Dictionary were restored to their original sizes and positions.
   without a further report. The production build contains no test driver.
 
 **Remaining coverage.** Test the selected provider on a goal needing AI,
-a previously unseen site, read-only settings, persistent drawing, physical
+a previously unseen site, other settings surfaces, persistent drawing, physical
 takeover and a matched human baseline. First-use latency, sub-150 ms
 highlight accuracy, arbitrary opaque canvases and full app capture remain
 unproven. Keep automated and simulated browser results separate.

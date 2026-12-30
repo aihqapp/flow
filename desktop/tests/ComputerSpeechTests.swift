@@ -120,6 +120,10 @@ enum ComputerSpeechTests {
         precondition(speaker.stops == 3 && device.closed == 1 && !listener.active)
         precondition(speaker.phrases.allSatisfy { !$0.speechString.contains("private") })
         precondition(ComputerReply.failure("Accessibility private").contains("Accessibility"))
+        precondition(ComputerReply.failure("The controller needs macOS Accessibility access.").contains("Privacy and Security"))
+        precondition(ComputerReply.failure("The app didn't provide a required Accessibility attribute.").contains("control information"))
+        precondition(ComputerReply.failure("I couldn't match the visible window to its Accessibility frame.").contains("visible window"))
+        precondition(ComputerReply.failure("Target changed during review. No input sent.").contains("control changed"))
         if ProcessInfo.processInfo.environment["FLOW_TEST_SPEECH_OUTPUT"] == "1" {
             for phrase in [speaker.phrases[0], speaker.phrases.last!, confirmation] {
                 try await render(phrase)

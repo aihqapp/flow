@@ -1241,8 +1241,20 @@ impl<'a> Session<'a> {
         } else {
             None
         };
+        let inspection = if self.opts.conversation && !self.opts.buttons {
+            compiler::local(&self.opts.goal, false)
+                .filter(|p| p.steps.len() == 1)
+                .and_then(|p| p.steps.into_iter().next())
+                .filter(|s| s.op == "read" && s.target.role == "switch" && self.adapter.supports(s))
+        } else {
+            None
+        };
         let mut last = self.observe(
-            resize.as_ref().or(point.as_ref()).or(movement.as_ref()),
+            resize
+                .as_ref()
+                .or(point.as_ref())
+                .or(movement.as_ref())
+                .or(inspection.as_ref()),
             self.deadline,
         )?;
         let (mut plan, mut i) = if let Some(point) = self.saved.rebind.take() {
@@ -1730,8 +1742,15 @@ impl<'a> Session<'a> {
         {
             event["guidance"] = guide;
         }
+        // A navigation step followed by one verified switch read has
+        // one unambiguous answer, just like a standalone inspection.
+        let inspection = match plan.steps.as_slice() {
+            [read] => Some(read),
+            [open, read] if open.op == "activate" && open.expect.kind == "appeared" => Some(read),
+            _ => None,
+        };
         if !sent
-            && let [step] = plan.steps.as_slice()
+            && let Some(step) = inspection
             && step.op == "read"
             && let [control] = policy::candidates(&last, step).as_slice()
             && control.role == "switch"
