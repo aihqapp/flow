@@ -11,6 +11,7 @@ unsafe extern "C" {
 
     fn flow_provider_label(bytes: *mut u8, capacity: usize) -> usize;
     fn flow_ai_provider();
+    fn flow_reply_voice();
 }
 
 const SIGNED_OUT: u32 = 0;
@@ -329,8 +330,30 @@ pub(super) fn general(ui: &Ui, p: Paint) -> El {
     .hover(p.k.c.hover)
     .press(p.k.c.pressed)
     .on_press(open_provider);
+    let voice = controls::icon_row(
+        p,
+        "flow-reply-voice",
+        &icons::SPEAKER,
+        "Reply voice",
+        Some("Choose an Apple voice or Kanti Tiny for spoken replies."),
+        icon(&rune_theme_opencode::icons::CHEVRON_RIGHT, 16.0)
+            .key("chevron")
+            .color(p.muted())
+            .a11y_hidden(),
+    )
+    .role("button")
+    .focusable(true)
+    .focus_ring(2.0, 0.0, p.k.c.border_focus)
+    .hover(p.k.c.hover)
+    .press(p.k.c.pressed)
+    .on_press(|ui: &mut Ui| {
+        if ui.live() {
+            // SAFETY: Rune presents the Flow sheet on the AppKit main thread.
+            unsafe { flow_reply_voice() };
+        }
+    });
     rune::col().key("flow-general").gap(10.0)
-        .child(controls::card(p, "flow-provider-card", vec![setting]))
+        .child(controls::card(p, "flow-provider-card", vec![setting, voice]))
         .child(controls::note("dictation-pin",
             "To keep dictating in one field while you switch windows, click Pin on the recording bar. Click again to unpin.",
             p.muted()))
@@ -447,6 +470,7 @@ mod tests {
                 rt.frame(0.0);
                 assert_eq!(node(&rt, "flow-settings-backup")["name"], label);
                 assert_eq!(node(&rt, "flow-ai-provider")["name"], "AI provider");
+                assert_eq!(node(&rt, "flow-reply-voice")["name"], "Reply voice");
                 assert_eq!(
                     a11y_value(&rt, "flow-ai-provider").as_deref(),
                     Some("Kiro CLI · CLI default")

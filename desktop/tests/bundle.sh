@@ -14,6 +14,9 @@ test ! -e "$app/Contents/Helpers/Hex.app"
 test -d "$app/Contents/Library/FlowMicrophone.driver"
 test -s "$app/Contents/Resources/Hex-LICENSE"
 test -s "$app/Contents/Resources/THIRD_PARTY_NOTICES.md"
+for notice in LICENSE NOTICE CMUDICT-LICENSE; do
+    cmp "$app/Contents/Resources/Kanti/$notice" "$(dirname "$0")/../kanti/$notice"
+done
 plist="$app/Contents/Info.plist"
 test "$(plutil -extract CFBundleIdentifier raw "$plist")" = app.aihq.flow.voice
 test "$(plutil -extract CFBundleExecutable raw "$plist")" = FlowVoice

@@ -30,7 +30,128 @@ final class FakeAskSpeechOutput: AskSpeechOutput {
 
 @MainActor
 enum AskSpeakerTests {
+    private static func replyVoice() {
+        precondition(ReplyVoice.resolve("missing", installed: []) == "")
+        precondition(ReplyVoice.resolve("installed", installed: ["installed"]) == "installed")
+        precondition(ReplyVoice.resolve("kanti", installed: []) == "kanti")
+
+        let apple = FakeAskSpeechOutput()
+        let kanti = FakeAskSpeechOutput()
+        var selected = ""
+        let output = ReplySpeechOutput(apple: apple, kanti: kanti, selection: { selected })
+        let speaker = AskSpeaker(output: output)
+        let id = UUID()
+        var results = [Bool]()
+        speaker.speak("Default", id: id) { results.append($0) }
+        precondition(apple.utterances.count == 1 && kanti.utterances.isEmpty)
+        apple.finish(true)
+
+        selected = ReplyVoice.kanti
+        speaker.speak(["Hello.", "Next reply."], id: id) { results.append($0) }
+        precondition(kanti.utterances.count == 1 && speaker.currentLine == 1)
+        selected = ""
+        precondition(speaker.pause() && speaker.resume() && kanti.pauseCount == 1)
+        kanti.finish(true)
+        precondition(kanti.utterances.count == 2 && speaker.currentLine == 2)
+        speaker.stop()
+        precondition(kanti.stopCount == 1 && results == [true, false])
+
+        let voice = ReplyVoice.available().first
+        selected = voice?.identifier ?? ""
+        speaker.speak("Back to Apple", id: id) { results.append($0) }
+        kanti.finish(true)
+        precondition(apple.utterances.count == 2 && speaker.speakingID == id)
+        if let voice { precondition(apple.utterances.last?.voice?.identifier == voice.identifier) }
+        apple.finish(true)
+        precondition(results == [true, false, true])
+
+        selected = ReplyVoice.kanti
+        speaker.speak(["✅", "Bluetooth is on."], id: id) { results.append($0) }
+        kanti.onEvent?(kanti.utterances.last!.token, .skipped)
+        precondition(kanti.utterances.last?.speechString == "Bluetooth is on.")
+        kanti.finish(true)
+        speaker.speak("✅", id: id) { results.append($0) }
+        kanti.onEvent?(kanti.utterances.last!.token, .skipped)
+        precondition(results == [true, false, true, true, false])
+    }
+
+    private static func replyVoicePreview() {
+        let apple = FakeAskSpeechOutput()
+        let kanti = FakeAskSpeechOutput()
+        var saved = "com.apple.test"
+        let preview = ReplyVoicePreview(saved: saved) { choice in
+            precondition(choice == "com.apple.test" || choice == ReplyVoice.kanti)
+            return AskSpeaker(output: choice == ReplyVoice.kanti ? kanti : apple)
+        }
+        precondition(preview.choice == saved && !preview.isPlaying && apple.utterances.isEmpty)
+        preview.toggle()
+        precondition(preview.isPlaying && apple.utterances.count == 1)
+        let sample = apple.utterances[0].speechString
+        precondition(!sample.isEmpty)
+        preview.choice = ReplyVoice.kanti
+        precondition(apple.stopCount == 1 && !preview.isPlaying && !preview.failed)
+        precondition(kanti.utterances.isEmpty)
+
+        preview.toggle()
+        precondition(kanti.utterances.last?.speechString == sample)
+        apple.finish(false)
+        precondition(preview.isPlaying && !preview.failed)
+        preview.toggle()
+        precondition(!preview.isPlaying && !preview.failed && kanti.stopCount == 1)
+
+        preview.toggle()
+        kanti.finish(false)
+        precondition(!preview.isPlaying && preview.failed)
+        preview.toggle()
+        precondition(preview.isPlaying && !preview.failed)
+        kanti.finish(true)
+        precondition(!preview.isPlaying && !preview.failed)
+
+        // Dismissal and saving must both stop a preview before its first audio.
+        kanti.starts = false
+        preview.toggle()
+        preview.stop()
+        precondition(!preview.isPlaying && !preview.failed && kanti.stopCount == 2)
+        preview.toggle()
+        preview.save { saved = $0 }
+        precondition(saved == ReplyVoice.kanti && !preview.isPlaying && kanti.stopCount == 3)
+    }
+
+    private static func kantiRendering() {
+        var lead = KantiLead()
+        let quiet = [Int16](repeating: 0, count: 1_920)
+        precondition(lead.offset(in: quiet) == nil)
+        precondition(lead.offset(in: quiet + [Int16](repeating: 64, count: 60)) == 1_800)
+        var immediate = KantiLead()
+        precondition(immediate.offset(in: [Int16](repeating: .min, count: 60)) == 0)
+        var silent = KantiLead()
+        precondition(silent.offset(in: quiet + quiet) == 0)
+
+        // Render the pinned voice in memory without touching audio hardware.
+        var skipped = false
+        let silentJob = KantiRenderer.render("✅\n", skipped: { skipped = true }) { _, _ in
+            preconditionFailure("Unexpected audio for standalone emoji")
+        }
+        precondition(silentJob.wait(timeout: .now() + 5) == .success && skipped)
+
+        var samples = [Int16]()
+        var chunks = 0
+        var finished = false
+        let job = KantiRenderer.render("Bluetooth is on.") { block, last in
+            precondition(!finished && !block.isEmpty)
+            chunks += 1
+            samples.append(contentsOf: block)
+            finished = last
+        }
+        precondition(job.wait(timeout: .now() + 5) == .success)
+        precondition(finished && chunks > 1 && samples.count == 28_800 - 1_920)
+        precondition(samples.prefix(480).contains { abs(Int($0)) > 125 })
+    }
+
     static func run() {
+        replyVoice()
+        replyVoicePreview()
+        kantiRendering()
         let output = FakeAskSpeechOutput()
         let speaker = AskSpeaker(output: output)
         let id = UUID()
