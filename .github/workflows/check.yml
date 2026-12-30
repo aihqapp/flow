@@ -31,6 +31,15 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Verify hosted code signing before compiling the desktop
+        if: runner.os == 'macOS'
+        run: |
+          /usr/bin/python3 -B desktop/tests/signing_test.py
+          stage=$(mktemp -d "$RUNNER_TEMP/signing.XXXXXXXX")
+          trap 'rm -r "$stage"' EXIT
+          mkdir -p "$stage/Contents/MacOS"
+          printf 'int main(void) { return 0; }\n' | xcrun clang -x c - -o "$stage/Contents/MacOS/flow"
+          /usr/bin/python3 desktop/sign.py --check-cli "$stage"
       - name: Check the source pin and commit gate
         if: runner.os == 'Linux'
         run: |

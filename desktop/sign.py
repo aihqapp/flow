@@ -1,7 +1,8 @@
 """Sign a *staged* Flow Voice build with this Mac user's development identity.
 
-Build-time only. Never change system trust, TCC, the login keychain or the
-keychain search list. Do not fall back to a new identity on a signing error.
+Build-time only. Never change system trust, TCC or the login keychain.
+Only a disposable GitHub-hosted runner scopes its search list for signing.
+Do not fall back to a new identity on a signing error.
 """
 import contextlib
 import fcntl
@@ -106,6 +107,23 @@ def check_identity(fingerprint):
 
 
 @contextlib.contextmanager
+def signing_search():
+    # Hosted codesign can fail to resolve an identity that security found
+    # in a file outside the user search list. Only change this on GitHub's
+    # disposable VM. Continue to pin both the explicit file and fingerprint.
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        yield
+        return
+    command = [SECURITY, "list-keychains", "-d", "user"]
+    previous = shlex.split(subprocess.check_output(command, text=True))
+    try:
+        subprocess.run([*command, "-s", CHAIN], check=True, capture_output=True)
+        yield
+    finally:
+        subprocess.run([*command, "-s", *previous], check=True, capture_output=True)
+
+
+@contextlib.contextmanager
 def identity(allow_creation):
     STATE.mkdir(parents=True, mode=0o700, exist_ok=True)
     private(STATE, stat.S_ISDIR)
@@ -128,7 +146,8 @@ def identity(allow_creation):
         security("unlock-keychain", "-p", password, CHAIN)
         try:
             check_identity(fingerprint)
-            yield fingerprint
+            with signing_search():
+                yield fingerprint
         finally:
             security("lock-keychain", CHAIN)
     finally:
