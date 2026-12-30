@@ -134,20 +134,22 @@
                  continue;
              };
 -            if entry.off.is_some() {
-+            if entry.off.is_some() || key == "flow-ai-provider" {
++            if entry.off.is_some() || matches!(key, "flow-ai-provider" | "flow-reply-voice") {
                  continue;
              }
              if let Some((key, title, about)) = general::search_copy(ui, key, entry.title) {
-@@ -172,6 +172,8 @@
+@@ -172,6 +172,10 @@
  fn general(ui: &Ui, c: &mut Catalog) {
      let caps = ui.platform.caps;
      let g = Pane::General;
 +    c.add(g, "flow-ai-provider", None, shown("AI provider"))
 +        .keywords("cli default model reasoning effort codex claude opencode kiro kimi antigravity");
++    c.add(g, "flow-reply-voice", None, shown("Reply voice"))
++        .keywords("apple kanti speech spoken read aloud talk text to speech voice chat");
      if let Some(warnings) = platform_settings::permission_rows(ui) {
          for (key, name) in warnings {
              c.add(g, key, Some(tr("Permissions needed")), shown(name))
-@@ -430,6 +432,10 @@
+@@ -430,6 +434,10 @@
  
  fn output(ui: &Ui, c: &mut Catalog) {
      let o = Pane::Output;
@@ -158,7 +160,7 @@
      c.add(
          o,
          "clean-up-what-i-say",
-@@ -481,7 +487,16 @@
+@@ -481,7 +489,16 @@
          return;
      }
      let m = Pane::Modes;

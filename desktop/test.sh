@@ -23,12 +23,13 @@ swiftc -swift-version 5 -parse-as-library desktop/Bridge.swift desktop/tests/Bri
 "$work/bridge-tests"
 swiftc -swift-version 5 -parse-as-library desktop/DictationPin.swift desktop/tests/PinReadbackTests.swift -o "$work/pin-readback"
 "$work/pin-readback"
-swiftc -swift-version 5 -parse-as-library desktop/{Bridge,AIProvider,Targets,FlowTask,TaskPlan,Design,AskMarkdown,AskSpeaker,Grill,VoiceReply,ConversationMic,VoiceModel}.swift desktop/tests/{AskSpeakerTests,GrillTests,VoiceReplyTests,HandsFreeTests,VoiceModelTests}.swift -o "$work/model-tests"
+source desktop/tests/voice-sources.sh
+swiftc -swift-version 5 -parse-as-library "${voice_sources[@]}" desktop/tests/{AskSpeakerTests,GrillTests,VoiceReplyTests,HandsFreeTests,VoiceModelTests}.swift -o "$work/model-tests"
 "$work/model-tests"
-swiftc -swift-version 5 -parse-as-library desktop/{Bridge,AIProvider,Targets,FlowTask,TaskPlan,Design,AskMarkdown,AskSpeaker,Grill,VoiceReply,ConversationMic,VoiceModel,ContinuousListener}.swift desktop/tests/ListenTests.swift -o "$work/listen-tests"
+swiftc -swift-version 5 -parse-as-library "${voice_sources[@]}" desktop/ContinuousListener.swift desktop/tests/ListenTests.swift -o "$work/listen-tests"
 "$work/listen-tests"
-swiftc -D FLOW_COMPUTER_PLANS -swift-version 5 -parse-as-library desktop/{Bridge,AIProvider,Targets,FlowTask,TaskPlan,Design,AskMarkdown,AskSpeaker,Grill,VoiceReply,ConversationMic,ComputerSpeech,VoiceModel,ContinuousListener}.swift desktop/tests/TaskPlanTests.swift -o "$work/plan-tests"
-swiftc -D FLOW_COMPUTER_PLANS -swift-version 5 -parse-as-library desktop/{Bridge,AIProvider,Targets,FlowTask,TaskPlan,Design,AskMarkdown,AskSpeaker,Grill,VoiceReply,ConversationMic,ComputerSpeech,VoiceModel,ContinuousListener}.swift desktop/tests/ComputerSpeechTests.swift -o "$work/computer-speech-tests"
+swiftc -D FLOW_COMPUTER_PLANS -swift-version 5 -parse-as-library "${voice_sources[@]}" desktop/ComputerSpeech.swift desktop/ContinuousListener.swift desktop/tests/TaskPlanTests.swift -o "$work/plan-tests"
+swiftc -D FLOW_COMPUTER_PLANS -swift-version 5 -parse-as-library "${voice_sources[@]}" desktop/ComputerSpeech.swift desktop/ContinuousListener.swift desktop/tests/ComputerSpeechTests.swift -o "$work/computer-speech-tests"
 "$work/computer-speech-tests"
 mkdir "$work/plan-home"
 HOME="$work/plan-home" CFFIXED_USER_HOME="$work/plan-home" "$work/plan-tests"
@@ -45,10 +46,10 @@ window_flags=(-swift-version 5 -parse-as-library)
 if [[ ${FLOW_COMPUTER_PLANS:-0} == 1 ]]; then
     window_flags+=(-D FLOW_COMPUTER_PLANS)
     swiftc "${window_flags[@]}" desktop/{Bridge,TaskPlan}.swift desktop/tests/PlanBridgeTests.swift -o "$work/plan-bridge"
-    swiftc "${window_flags[@]}" -whole-module-optimization desktop/*.swift desktop/tests/ComputerPanelTests.swift -o "$work/panel-tests"
+    swiftc "${window_flags[@]}" -whole-module-optimization "${kanti_flags[@]}" desktop/*.swift desktop/tests/ComputerPanelTests.swift -o "$work/panel-tests"
     mkdir "$work/panel-home"
     HOME="$work/panel-home" CFFIXED_USER_HOME="$work/panel-home" "$work/panel-tests"
-    swiftc "${window_flags[@]}" -whole-module-optimization desktop/*.swift desktop/tests/ConversationMediaTests.swift -o "$work/media-tests"
+    swiftc "${window_flags[@]}" -whole-module-optimization "${kanti_flags[@]}" desktop/*.swift desktop/tests/ConversationMediaTests.swift -o "$work/media-tests"
     HOME="$work/panel-home" CFFIXED_USER_HOME="$work/panel-home" "$work/media-tests"
     mkdir "$work/bridge-home"
     cp scripts/plan-benchmark.py "$work/bridge-home/counter"
@@ -58,6 +59,6 @@ if [[ ${FLOW_COMPUTER_PLANS:-0} == 1 ]]; then
 fi
 
 # Native slot ownership, pane switches and window close with an isolated profile.
-swiftc "${window_flags[@]}" desktop/*.swift desktop/tests/WindowTest.swift -o "$work/window-test"
+swiftc "${window_flags[@]}" "${kanti_flags[@]}" desktop/*.swift desktop/tests/WindowTest.swift -o "$work/window-test"
 mkdir "$work/home"
 HOME="$work/home" CFFIXED_USER_HOME="$work/home" "$work/window-test"

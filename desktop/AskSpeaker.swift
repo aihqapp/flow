@@ -7,15 +7,22 @@ final class AskUtterance: AVSpeechUtterance {
     let token = UUID()
 }
 
-enum AskSpeechEvent { case started, word(NSRange), finished, cancelled }
+enum AskSpeechEvent { case started, word(NSRange), skipped, finished, cancelled }
 
 @MainActor
 protocol AskSpeechOutput: AnyObject {
     var onEvent: ((UUID, AskSpeechEvent) -> Void)? { get set }
+    func prepareReply()
+    var prefersShortChunks: Bool { get }
     func speak(_ utterance: AskUtterance)
     func pause() -> Bool
     func resume() -> Bool
     func stop()
+}
+
+extension AskSpeechOutput {
+    func prepareReply() {}
+    var prefersShortChunks: Bool { false }
 }
 
 @MainActor
@@ -71,10 +78,13 @@ final class AskSpeaker: ObservableObject {
     private var text = ""
     private var starts = [Int]()
     private var chunkStart = 0
+    private var completedChunk = false
     private var wordStart = 0
     private var remaining: Substring = ""
 
-    convenience init() { self.init(output: MacSpeechOutput()) }
+    convenience init(selection: @escaping @MainActor () -> String = { ReplyVoice.selected }) {
+        self.init(output: ReplySpeechOutput(apple: MacSpeechOutput(), kanti: KantiSpeech(), selection: selection))
+    }
 
     init(output: any AskSpeechOutput) {
         self.output = output
@@ -84,7 +94,7 @@ final class AskSpeaker: ObservableObject {
                 // A voice can end at the same instant a pause is accepted.
                 // Resume from our bookmark instead of advancing the queue.
                 switch event {
-                case .finished, .cancelled: self.current = nil
+                case .finished, .skipped, .cancelled: self.current = nil
                 default: break
                 }
                 return
@@ -97,7 +107,12 @@ final class AskSpeaker: ObservableObject {
                 guard let word = Range(range, in: utterance.speechString) else { return }
                 self.move(to: self.chunkStart + range.location)
                 self.onSpokenRange?(String(utterance.speechString[word]))
+            case .skipped:
+                self.awaitingStart?.cancel()
+                self.awaitingStart = nil
+                self.speakNext()
             case .finished where self.awaitingStart == nil:
+                self.completedChunk = true
                 self.speakNext()
             case .finished, .cancelled:
                 self.finish(false)
@@ -113,6 +128,7 @@ final class AskSpeaker: ObservableObject {
                finished: @escaping (Bool) -> Void) {
         stop()
         guard line > 0, line <= lines.count else { return finished(false) }
+        output.prepareReply()
         text = lines.joined(separator: "\n")
         var offset = 0
         starts = lines.map { passage in
@@ -149,6 +165,7 @@ final class AskSpeaker: ObservableObject {
 
     private func seek(_ offset: Int) {
         interrupt()
+        completedChunk = false
         remaining = text[String.Index(utf16Offset: offset, in: text)...]
         currentLine = nil
         isPaused = false
@@ -184,15 +201,24 @@ final class AskSpeaker: ObservableObject {
     // falling back to whole graphemes for long URLs or unspaced languages.
     private func speakNext() {
         remaining = remaining.drop(while: \.isWhitespace)
-        guard !remaining.isEmpty else { return finish(current != nil) }
+        guard !remaining.isEmpty else { return finish(completedChunk) }
         var end = remaining.startIndex
         var wordBreak: String.Index?
+        // Kanti has a bounded phoneme buffer and no native word callbacks.
+        // Keep its queue short, with line and sentence boundaries intact.
+        let short = output.prefersShortChunks
+        let limit = short ? 160 : 1_000
         var units = 0
+        var afterPunctuation = false
         for character in remaining {
             units += character.utf16.count
-            guard units <= 1_000 else { break }
+            guard units <= limit else { break }
             remaining.formIndex(after: &end)
-            if character.isWhitespace { wordBreak = end }
+            if character.isWhitespace {
+                wordBreak = end
+                if short && (character.isNewline || afterPunctuation) { break }
+            }
+            afterPunctuation = short && ".!?".contains(character)
         }
         guard end != remaining.startIndex else { return finish(false) }
         if end != remaining.endIndex, let wordBreak { end = wordBreak }

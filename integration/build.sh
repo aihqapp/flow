@@ -12,14 +12,15 @@ export HEX_COMMIT SCRAWL_HELPER_PLIST="$stage/packaging/macos/scrawl-helper-Info
 FLOW_VERSION=$(plutil -extract CFBundleShortVersionString raw desktop/Info.plist)
 export FLOW_VERSION
 obj="$stage/FlowWorkspace.o"
+desktop/kanti/build.sh "$stage"
 flags=(-D FLOW_VOICE_INPUT)
 if [[ ${FLOW_COMPUTER_PLANS:-0} == 1 ]]; then flags+=(-D FLOW_COMPUTER_PLANS); fi
 swiftc -swift-version 5 -parse-as-library -O -whole-module-optimization \
-    "${flags[@]}" -import-objc-header integration/ConversationMic.h -emit-object -module-name FlowWorkspace desktop/*.swift -o "$obj"
+    "${flags[@]}" -import-objc-header desktop/SpeechBridge.h -emit-object -module-name FlowWorkspace desktop/*.swift -o "$obj"
 cd "$stage"
 # Swift's generated autolink directives resolve against the active toolchain.
 swift_lib=$(cd "$(dirname "$(xcrun --find swiftc)")/../lib/swift/macosx" && pwd -P)
-link=(-C "link-arg=$obj" -L "native=$swift_lib")
+link=(-C "link-arg=$obj" -C "link-arg=$stage/libkanti.a" -L "native=$swift_lib")
 if [[ ${3:-} == --test ]]; then
     cargo rustc --locked --profile test --bin hex --message-format=json-render-diagnostics -- "${link[@]}" |
         python3 -c '

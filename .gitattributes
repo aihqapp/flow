@@ -1,2 +1,3 @@
 upstream/hex/** -text -whitespace linguist-vendored
+desktop/kanti/engine/* -text -whitespace linguist-vendored
 integration/*.patch -whitespace

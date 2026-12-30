@@ -11,7 +11,8 @@ flags=(-swift-version 5 -parse-as-library)
 if [[ ${FLOW_COMPUTER_PLANS:-0} == 1 ]]; then
     flags+=(-D FLOW_COMPUTER_PLANS)
 fi
-swiftc "${flags[@]}" desktop/{Bridge,AIProvider,Targets,FlowTask,TaskPlan,Design,AskMarkdown,AskSpeaker,Grill,VoiceReply,ConversationMic,VoiceModel,BrowserReview}.swift \
+source desktop/tests/voice-sources.sh
+swiftc "${flags[@]}" "${voice_sources[@]}" desktop/BrowserReview.swift \
     desktop/tests/BrowserTests.swift -o "$work/browser-tests"
 mkdir "$work/home" "$work/tmp"
 if [[ ${FLOW_COMPUTER_PLANS:-0} == 1 ]]; then

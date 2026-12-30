@@ -19,18 +19,9 @@ import SwiftUI
 
 @_cdecl("flow_ai_provider")
 @MainActor public func flowAIProvider() {
-    guard let parent = NSApp.keyWindow ?? NSApp.mainWindow, parent.attachedSheet == nil else { return }
-    let sheet = NSWindow(contentRect: NSRect(origin: .zero, size: AIProviderView.size),
-                         styleMask: [.titled], backing: .buffered, defer: false)
-    sheet.isReleasedWhenClosed = false
-    sheet.appearance = parent.appearance
-    sheet.title = "AI provider"
-    let host = NSHostingView(rootView: AIProviderView(store: .shared) { [weak sheet] in
-        if let sheet { sheet.sheetParent?.endSheet(sheet) }
-    })
-    host.sizingOptions = [.preferredContentSize, .minSize, .maxSize]
-    sheet.contentView = host
-    parent.beginSheet(sheet) { _ in sheet.contentView = nil }
+    presentSettingsSheet("AI provider", size: AIProviderView.size) { close in
+        AIProviderView(store: .shared, close: close)
+    }
 }
 
 struct AIProviderView: View {

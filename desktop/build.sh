@@ -34,6 +34,8 @@ cp "$out/engine/release/hex" "$bin/FlowVoice"
 cp "$out/engine/release/scrawl-helper" "$bin/scrawl-helper"
 cp "$stage/LICENSE" "$app/Contents/Resources/Hex-LICENSE"
 cp "$stage/THIRD_PARTY_NOTICES.md" integration/source.lock "$app/Contents/Resources/"
+mkdir "$app/Contents/Resources/Kanti"
+cp desktop/kanti/{LICENSE,NOTICE,CMUDICT-LICENSE} "$app/Contents/Resources/Kanti/"
 HEX_SKIP_INSTALL_SCRIPT=1 HEX_CODESIGN_IDENTITY= HEX_TEAM_ID= \
     bash "$stage/scripts/build-hex-microphone-driver.sh" "$app/Contents/Library"
 # Render the original Flow mark from its vector source at every macOS scale.

@@ -84,9 +84,22 @@ date or CLI. Pick a chat to read its completed turns and ask a follow-up.
 **First** and **Latest** jump between turns. **Refresh** checks the saved
 links again. One-off questions have no saved link.
 
-**Read aloud** plays one answer using the Mac's voice. The **Voice chat**
-menu also offers **Read new answers aloud** for automatic playback without
-recording. Flow skips code blocks and reads tables row by row. **Copy
+**Read aloud** plays one answer. In **General → Reply voice**, choose
+**System default**, an installed Apple voice, or **Kanti Tiny · English**.
+Select a voice and click **Preview** to hear the same sample in each voice.
+Click **Stop** or switch voices to end playback. **Done** saves your choice.
+**Cancel** or Escape keeps your previous voice.
+
+Flow starts with the system default and uses it if an Apple voice becomes
+unavailable. The choice stays on this Mac and applies to the next spoken
+reply in Ask or desktop conversation. Dictation is unchanged.
+
+[Kanti Tiny](desktop/kanti/README.md) speaks English offline with one
+bundled voice. Flow trims leading quiet while keeping a short lead-in.
+Kanti estimates word positions for playback controls and echo handling.
+
+The **Voice chat** menu also offers **Read new answers aloud** for
+automatic playback without recording. Flow skips code blocks and reads tables row by row. **Copy
 answer** keeps the original Markdown. The player highlights the text being
 read. Use **Pause**, **Resume** or **Repeat sentence** to control playback.
 **Reply** pauses and opens the mic.
