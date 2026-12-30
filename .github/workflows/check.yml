@@ -56,6 +56,11 @@ jobs:
       - name: Build Linux helpers
         if: runner.os == 'Linux'
         run: cargo +stable build --locked --release
+      - name: Test the floating conversation before compiling both release builds
+        if: runner.os == 'macOS'
+        env:
+          FLOW_COMPUTER_PLANS: '1'
+        run: desktop/test.sh
       - name: Build, sign locally and check upgrade identity
         if: runner.os == 'macOS'
         run: |
@@ -67,7 +72,6 @@ jobs:
         env:
           FLOW_COMPUTER_PLANS: '1'
         run: |
-          desktop/test.sh
           integration/test.sh
           desktop/build.sh
           desktop/tests/rebuild.sh

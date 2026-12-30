@@ -7,7 +7,11 @@ import SwiftUI
 @main
 struct ComputerPanelTests {
     @MainActor static func main() {
+        // A blocked AppKit event loop cannot run a main-thread timeout.
+        alarm(30)
+        defer { alarm(0) }
         geometry()
+        fflush(stdout)
         let app = NSApplication.shared
         let hostWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 640),
                                   styleMask: [.titled], backing: .buffered, defer: false)
@@ -40,15 +44,27 @@ struct ComputerPanelTests {
         precondition(panel.frame.width <= 390 && panel.frame.height < 90, "Unexpected composer size \(panel.frame)")
         workspace.startConversation(model)
         precondition(app.windows.filter { $0 is ComputerPanel && $0.isVisible }.count == 1)
-        // Address the panel directly. Never post a global event.
-        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            let click = NSEvent.mouseEvent(with: kind, location: NSPoint(x: 160, y: 24),
+        // AppKit can track synchronously inside mouseDown. Have mouseUp
+        // waiting in this process's queue before entering the field editor.
+        func click(_ kind: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(with: kind, location: NSPoint(x: 160, y: 24),
                 modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0.7)!
-            panel.sendEvent(click)
         }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        precondition(panel.firstResponder is NSText && panel.isKeyWindow)
+        let down = click(.leftMouseDown), up = click(.leftMouseUp)
+        app.postEvent(up, atStart: true)
+        panel.sendEvent(down)
+        // Some editors return immediately and leave the release queued.
+        if let release = app.nextEvent(matching: .leftMouseUp, until: .distantPast,
+                                       inMode: .eventTracking, dequeue: true) {
+            precondition(release.windowNumber == panel.windowNumber)
+            panel.sendEvent(release)
+        }
+        for _ in 0..<100 where !(panel.firstResponder is NSText && panel.isKeyWindow) {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(panel.firstResponder is NSText, "Click did not focus the composer")
+        precondition(panel.isKeyWindow, "Panel did not receive keyboard focus. Check for a locked desktop.")
         // Simulate the speech adapter's callbacks without acquiring a mic.
         listener.receiveConversation(.activity, model: model)
         RunLoop.current.run(until: Date().addingTimeInterval(0.15))
