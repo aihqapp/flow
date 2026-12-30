@@ -80,6 +80,27 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**30 December · Confirmation on the same handoff build.** The repeat
+waited for the actual speech-end event and the playback tail, except
+during deliberate interruptions. The same five real apps passed in one
+continuous automated session. The timings below retain the earlier
+overlap failure. The repeat verified the combined navigation and switch
+read 505 ms after recognition, clear in 169 ms, maximize in 212 ms and
+the Notes activation in 994 ms (2.192 s from onset). Both answers about
+the setting matched the independent observer. Both arrows were correct
+and late (254 and 523 ms after recognition). The wait paused in 10 ms,
+speech was interrupted, the summary was repeated, the correct app opened
+and the scoped example saved two images and a decodable 4.46 s silent
+clip. Spoken Stop ended listening and the session. No routine approvals
+or duplicate actions were observed. The normal app launched in a private
+test profile and quit cleanly.
+
+Separately, five live Chromium checks used an isolated local website.
+The Swift browser bridge test initially omitted a build dependency and
+expected the older approval protocol. It now checks both configurations.
+The planned version verifies one visit to each of two local destinations
+in order. These browser checks exercise no live voice or remote AI.
+
 **30 December · Handoff build after independent review.** The signed
 audio driver (`c751ab421a45`) and separate test app (`39964cbb8338`)
 have byte-identical CLI and controller helpers. The driver inserted
