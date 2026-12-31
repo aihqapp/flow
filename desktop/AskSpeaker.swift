@@ -74,6 +74,7 @@ final class AskSpeaker: ObservableObject {
     private var current: AskUtterance?
     private var awaitingStart: Task<Void, Never>?
     private var completion: ((Bool) -> Void)?
+    private var streaming = false
     // The synthesizer reports UTF-16 ranges relative to each chunk.
     private var text = ""
     private var starts = [Int]()
@@ -128,18 +129,58 @@ final class AskSpeaker: ObservableObject {
                finished: @escaping (Bool) -> Void) {
         stop()
         guard line > 0, line <= lines.count else { return finished(false) }
+        begin(id, finished: finished)
+        setText(lines.joined(separator: "\n"), lines: lines)
+        let start = starts[line - 1]
+        let position = lastSentence ? sentence(in: line, at: Int.max) : start
+        seek(position)
+    }
+
+    // A prefix contains all stable rendered passages so far. Draining it
+    // must not finish the reply or reopen the microphone between updates.
+    func appendSpeech(_ prefix: String, id: UUID, finished: @escaping (Bool) -> Void) {
+        guard !prefix.isEmpty else { return }
+        if speakingID == nil {
+            begin(id, finished: finished)
+            streaming = true
+        }
+        guard streaming, speakingID == id else { return }
+        extend(prefix, lines: prefix.components(separatedBy: "\n"))
+    }
+
+    func finishSpeech(_ lines: [String], id: UUID, finished: @escaping (Bool) -> Void) {
+        guard streaming, speakingID == id else { return finished(false) }
+        completion = finished
+        streaming = false
+        extend(lines.joined(separator: "\n"), lines: lines)
+    }
+
+    private func begin(_ id: UUID, finished: @escaping (Bool) -> Void) {
         output.prepareReply()
-        text = lines.joined(separator: "\n")
+        completedChunk = false
+        completion = finished
+        speakingID = id
+    }
+
+    private func extend(_ updated: String, lines: [String]) {
+        // Preserve the exact UTF-16 coordinates of the in-flight utterance.
+        // A provider revision cannot retract words already sent to the voice.
+        guard updated.utf16.starts(with: text.utf16),
+              text.isEmpty || updated.unicodeScalars.dropFirst(text.unicodeScalars.count).first?.properties.isWhitespace != false
+        else { return stop() }
+        let next = remaining.startIndex.utf16Offset(in: text)
+        setText(updated, lines: lines)
+        remaining = text[String.Index(utf16Offset: next, in: text)...]
+        if current == nil && !isPaused { speakNext() }
+    }
+
+    private func setText(_ updated: String, lines: [String]) {
+        text = updated
         var offset = 0
         starts = lines.map { passage in
             defer { offset += passage.utf16.count + 1 }
             return offset
         }
-        completion = finished
-        speakingID = id
-        let start = starts[line - 1]
-        let position = lastSentence ? sentence(in: line, at: Int.max) : start
-        seek(position)
     }
 
     private func move(to offset: Int) {
@@ -201,7 +242,11 @@ final class AskSpeaker: ObservableObject {
     // falling back to whole graphemes for long URLs or unspaced languages.
     private func speakNext() {
         remaining = remaining.drop(while: \.isWhitespace)
-        guard !remaining.isEmpty else { return finish(completedChunk) }
+        guard !remaining.isEmpty else {
+            current = nil
+            if !streaming { finish(completedChunk) }
+            return
+        }
         var end = remaining.startIndex
         var wordBreak: String.Index?
         // Kanti has a bounded phoneme buffer and no native word callbacks.
@@ -261,6 +306,7 @@ final class AskSpeaker: ObservableObject {
         starts = []
         currentLine = nil
         isPaused = false
+        streaming = false
         completion = nil
         speakingID = nil
         onPosition?(nil, false)

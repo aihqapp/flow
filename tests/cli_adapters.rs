@@ -1033,3 +1033,73 @@ fn only_the_reviewed_chat_provider_checkout_and_revision_can_send_or_delete() {
     reject(ask);
     assert!(!file.exists());
 }
+
+#[test]
+fn only_subscribed_answers_stream_speech_and_private_stages_never_do() {
+    let tmp = worktree();
+    let home = tmp.path();
+    let workspace = request(home, json!({"op":"list","repo":home}));
+    for id in ["kiro-cli", "opencode", "kimi", "claude", "agy"] {
+        install(home, id);
+        let selected = request(home, json!({"op":"providers","select":id}));
+        assert_eq!(selected["selected"], id);
+        let mut ask = json!({"op":"ask","repo":home,"key":workspace["key"],
+            "trust":true,"text":"synthetic-question","provider":id,"streamSpeech":true});
+        let answer = json!({"event":"answer","text":id});
+        assert_eq!(request(home, ask.clone()), answer);
+        ask["progress"] = json!(true);
+        let mut events = request_events(home, ask);
+        assert_eq!(events.pop(), Some(answer));
+        assert!(events.iter().all(|e| !e.to_string().contains("private")));
+        events.retain(|e| e["event"] != "progress");
+        if matches!(id, "kimi" | "kiro-cli" | "opencode") {
+            assert_eq!(events, [json!({"event":"speech","text":id})]);
+        } else {
+            assert!(events.is_empty());
+        }
+    }
+}
+
+#[test]
+fn speech_stops_on_bad_streams_and_interview_cards_stay_private_until_validated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let mut ask = project(home);
+    install(home, "opencode");
+    request(home, json!({"op":"providers","select":"opencode"}));
+    ask["provider"] = json!("opencode");
+    ask["progress"] = json!(true);
+    ask["streamSpeech"] = json!(true);
+    ask["conversation"] = json!("private-card");
+    ask["grill"] = json!({"action":"start"});
+    let mut interview = request_events(home, ask.clone());
+    assert_eq!(interview.pop().unwrap()["text"], "opencode");
+    assert!(interview.iter().all(|e| e["event"] == "progress"));
+
+    ask["conversation"] = json!("invalid-stream");
+    ask["text"] = json!("synthetic-activity");
+    ask.as_object_mut().unwrap().remove("grill");
+    for invalid in ["not-json", r#"{"type":"error","error":"private-error"}"#] {
+        fs::write(
+            home.join("checkout/synthetic-updates"),
+            format!(
+                "{}\n{invalid}\n{}\n",
+                json!({"type":"text","part":{"text":"A short phrase. "}}),
+                json!({"type":"text","part":{"text":"private-gap"}})
+            ),
+        )
+        .unwrap();
+        let mut events = request_events(home, ask.clone());
+        assert_eq!(events.pop().unwrap()["event"], "error");
+        events.retain(|e| e["event"] != "progress");
+        assert_eq!(
+            events,
+            [json!({"event":"speech","text":"A short phrase. "})]
+        );
+    }
+    let list = request(
+        home,
+        json!({"op":"list","repo":ask["repo"],"previews":true}),
+    );
+    assert!(list["threads"]["invalid-stream"].is_null());
+}

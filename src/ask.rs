@@ -2,7 +2,8 @@
 //! Saved conversations stay bound to the checkout and their provider.
 mod activity;
 pub(crate) use activity::{
-    Action, Stage, capture_provider, ceiling, progress, subscribe, tool_completed, tool_started,
+    Action, Stage, capture_provider, ceiling, progress, speech, subscribe, tool_completed,
+    tool_started,
 };
 mod conversations;
 mod grill;

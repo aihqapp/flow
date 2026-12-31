@@ -264,6 +264,23 @@ enum VoiceModelTests {
                     return
                 }
             } else { precondition(input["annotation"] == nil) }
+            if question.hasPrefix("stream ") {
+                precondition((input["streamSpeech"] as? Bool == true) == (question != "stream disabled"))
+                try emit(["event": "speech", "text": "Your answer "])
+                try emit(["event": "speech", "text": "is ready. "])
+                let marker = URL(fileURLWithPath: input["repo"] as! String).appending(path: question)
+                if question != "stream disabled" {
+                    for _ in 0..<500 where !FileManager.default.fileExists(atPath: marker.path) { usleep(10000) }
+                    precondition(FileManager.default.fileExists(atPath: marker.path))
+                }
+                if question == "stream failure" {
+                    try emit(["event": "error", "text": "Provider unavailable"])
+                    return
+                }
+                try emit(["event": "speech", "text": "Read this next. "])
+                try emit(["event": "answer", "thread": "existing", "text": "Your answer is ready. Read this next."])
+                return
+            }
             if question == "slow" { sleep(3) }
             if question == "fail" {
                 try emit(["event": "error", "text": "Failed"])
@@ -365,6 +382,67 @@ enum VoiceModelTests {
         precondition(chat.voiceChat && !chat.needsVoiceRetry && chat.draft.isEmpty)
         stop()
         try await wait { chat.idle }
+    }
+
+    @MainActor private static func streaming(_ executable: URL, root: URL, defaults: UserDefaults) async throws {
+        let output = FakeAskSpeechOutput()
+        let chat = VoiceModel(executable: executable, defaults: defaults, speaker: AskSpeaker(output: output),
+                              appIsActive: { true })
+        defer { chat.shutdown() }
+        chat.launch()
+        chat.selectProject(root)
+        try await wait { chat.ready && !chat.providers.busy && chat.askProvider != nil }
+        chat.openChat("review")
+        try await wait { chat.idle }
+        precondition(!chat.streamReplies)
+        chat.setReadAnswers(true)
+        let answer = "Your answer is ready. Read this next."
+        chat.draft = "stream disabled"
+        chat.submit()
+        try await wait { chat.idle && chat.speakingID != nil }
+        precondition(output.utterances.count == 1 && output.utterances.last?.speechString == answer)
+        output.finish(true)
+        chat.setStreamReplies(true)
+        precondition(defaults.bool(forKey: "ask.streamReplies"))
+
+        func begin(_ question: String) async throws {
+            let count = chat.turns.count
+            chat.draft = question
+            chat.submit()
+            try await wait { chat.speakingID != nil }
+            precondition(chat.phase == .asking && chat.turns.count == count && chat.draft == question)
+            precondition(output.utterances.last?.speechString == "Your answer is ready.")
+        }
+
+        try await begin("stream stop")
+        chat.endVoiceChat()
+        let stopped = output.utterances.count
+        try Data().write(to: root.appending(path: "stream stop"))
+        try await wait { chat.idle }
+        precondition(chat.turns.last?.answer == answer && chat.speakingID == nil && output.utterances.count == stopped)
+
+        try await begin("stream cancel")
+        chat.cancel()
+        precondition(chat.idle && chat.speakingID == nil && chat.draft == "stream cancel")
+        try await begin("stream failure")
+        try Data().write(to: root.appending(path: "stream failure"))
+        try await wait { chat.idle }
+        precondition(chat.speakingID == nil && !chat.error.isEmpty && chat.draft == "stream failure")
+
+        chat.setReadAnswers(false)
+        chat.draft = "stream follow-up"
+        chat.startVoiceChat()
+        try await begin("stream follow-up")
+        let id = chat.speakingID
+        output.finish(true)
+        precondition(chat.phase == .asking && chat.voiceChat && chat.speakingID == id)
+        try Data().write(to: root.appending(path: "stream follow-up"))
+        try await wait { chat.idle && chat.turns.last?.id == id }
+        precondition(chat.speakingID == id && output.utterances.last?.speechString == "Read this next.")
+        output.finish(true)
+        try await wait { chat.idle && chat.draft == "recorded words" }
+        precondition(chat.speakingID == nil && chat.voiceChat)
+        print("Streaming Ask gated provisional speech, cancellation, failure and microphone follow-up.")
     }
 
     @MainActor private static func conversation(_ executable: URL, root: URL, defaults: UserDefaults) async throws {
@@ -669,6 +747,8 @@ enum VoiceModelTests {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
+        try await streaming(executable, root: root, defaults: prefs)
+        prefs.removePersistentDomain(forName: domain)
         try await conversation(executable, root: root, defaults: prefs)
         prefs.removePersistentDomain(forName: domain)
         try await runHandsFreeTests(executable, root: root, defaults: prefs)

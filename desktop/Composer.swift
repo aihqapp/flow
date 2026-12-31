@@ -162,6 +162,10 @@ struct Composer: View {
                     .toggleStyle(.switch)
                 Text("Outside voice chat, Flow can read answers without turning on the mic.")
                     .foregroundStyle(Color.muted)
+                Toggle("Stream spoken replies", isOn: Binding(get: { model.streamReplies }, set: model.setStreamReplies))
+                    .toggleStyle(.switch)
+                Text("With supported CLIs, start reading before the answer is final. Hands-free waits for the full answer.")
+                    .foregroundStyle(Color.muted)
             }
             .font(.callout).fixedSize(horizontal: false, vertical: true).frame(width: model.handsFreeLab ? 304 : 278).padding(16)
         }
@@ -183,7 +187,11 @@ struct Composer: View {
 
     private var voiceStatus: some View {
         HStack(spacing: 10) {
-            if reading {
+            if reading && model.phase == .asking {
+                Label("Reading as the answer arrives", systemImage: "speaker.wave.2.fill")
+                    .foregroundStyle(Color.violet)
+                Spacer(minLength: 0)
+            } else if reading {
                 Label(model.paused ? "Paused" : "Reading",
                       systemImage: model.paused ? "pause.circle.fill" : "speaker.wave.2.fill")
                     .foregroundStyle(Color.violet)
@@ -208,7 +216,7 @@ struct Composer: View {
             }
             Button(action: model.endVoiceChat) {
                 Label(model.voiceChat ? endVoiceLabel : "Stop reading", systemImage: "stop.fill")
-            }.help(model.phase == .asking ? "End voice chat and let the current request finish" : "Stop playback and turn off the microphone")
+            }.help(model.phase == .asking ? "Stop reading and let the current request finish" : "Stop playback and turn off the microphone")
         }.font(.callout)
     }
 
