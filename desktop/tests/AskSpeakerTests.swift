@@ -117,6 +117,89 @@ enum AskSpeakerTests {
         precondition(saved == ReplyVoice.kanti && !preview.isPlaying && kanti.stopCount == 3)
     }
 
+    private static func streamingPlayback() {
+        let installed = ReplyVoice.available().first?.identifier ?? ""
+        for initial in [installed, ReplyVoice.kanti] {
+            let apple = FakeAskSpeechOutput(), kanti = FakeAskSpeechOutput()
+            let active = initial == ReplyVoice.kanti ? kanti : apple
+            var selected = initial
+            let output = ReplySpeechOutput(apple: apple, kanti: kanti, selection: { selected })
+            let speaker = AskSpeaker(output: output)
+            let id = UUID()
+            var results = [Bool]()
+            var words = [String]()
+            speaker.onSpokenRange = { words.append($0) }
+            let first = "First 🧑‍💻 sentence."
+            let second = "Next line."
+            let prefix = first + "\n" + second
+            func append(_ text: String) {
+                speaker.appendSpeech(text, id: id) { _ in preconditionFailure("Premature completion") }
+            }
+
+            append(first)
+            selected = initial == ReplyVoice.kanti ? installed : ReplyVoice.kanti
+            append(prefix)
+            append(prefix)
+            precondition(active.utterances.count == 1 && speaker.currentLine == 1)
+            active.word("sentence")
+            active.finish(true)
+            precondition(active.utterances.last?.speechString == second && speaker.currentLine == 2)
+            active.word("Next")
+            active.finish(true)
+            active.finish(false)
+            precondition(speaker.speakingID == id && words == ["sentence", "Next"])
+
+            // More speech can arrive after the queued prefix has drained.
+            append(prefix + " More here.")
+            let lines = [first, second + " More here.", "Last part."]
+            speaker.finishSpeech(lines, id: id) { results.append($0) }
+            precondition(results.isEmpty && active.utterances.count == 3)
+            active.word("here")
+            precondition(speaker.currentLine == 2 && speaker.pause() && speaker.resume())
+            active.finish(true)
+            precondition(speaker.currentLine == 3 && speaker.repeatSentence())
+            active.finish(false, at: 3)
+            precondition(active.utterances.map(\.speechString) == [first, second, "More here.", "Last part.", "Last part."])
+            if initial != ReplyVoice.kanti && !installed.isEmpty {
+                precondition(active.utterances.allSatisfy { $0.voice?.identifier == installed })
+            }
+            active.finish(true)
+            precondition(results == [true] && speaker.speakingID == nil)
+        }
+    }
+
+    private static func streamingCompletion() {
+        let output = FakeAskSpeechOutput()
+        let speaker = AskSpeaker(output: output)
+        let id = UUID()
+        var results = [Bool]()
+        func complete(_ success: Bool) { results.append(success) }
+        speaker.appendSpeech("First.", id: id, finished: complete)
+        output.finish(true)
+        precondition(results.isEmpty)
+        speaker.finishSpeech(["First."], id: id, finished: complete)
+        precondition(results == [true] && output.utterances.count == 1)
+
+        speaker.appendSpeech("Stopped.", id: id, finished: complete)
+        speaker.stop()
+        speaker.appendSpeech("Different.", id: id, finished: complete)
+        output.finish(true, at: 1)
+        precondition(results == [true, false] && speaker.speakingID == id)
+        speaker.finishSpeech(["Revised."], id: id, finished: complete)
+        precondition(results == [true, false, false] && output.stopCount == 2)
+        precondition(output.utterances.count == 3 && speaker.speakingID == nil)
+
+        speaker.appendSpeech("Pending.", id: id, finished: complete)
+        output.finish(false)
+        precondition(results == [true, false, false, false] && speaker.speakingID == nil)
+
+        speaker.appendSpeech("We saw a cat", id: id, finished: complete)
+        output.finish(true)
+        speaker.finishSpeech(["We saw a caterpillar today."], id: id, finished: complete)
+        precondition(results == [true, false, false, false, false])
+        precondition(output.utterances.last?.speechString == "We saw a cat" && speaker.speakingID == nil)
+    }
+
     private static func kantiRendering() {
         var lead = KantiLead()
         let quiet = [Int16](repeating: 0, count: 1_920)
@@ -151,6 +234,8 @@ enum AskSpeakerTests {
     static func run() {
         replyVoice()
         replyVoicePreview()
+        streamingPlayback()
+        streamingCompletion()
         kantiRendering()
         let output = FakeAskSpeechOutput()
         let speaker = AskSpeaker(output: output)

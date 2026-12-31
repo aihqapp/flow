@@ -959,3 +959,65 @@ printf 'Only the final answer' > "$2"
     request["progress"] = json!(false);
     assert_eq!(finish(start(dir, request)), result);
 }
+
+#[test]
+fn ask_sends_only_append_only_final_speech_before_the_cli_exits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let key = finish(start(dir, json!({"op":"list","repo":dir})))["key"].clone();
+    script(
+        dir,
+        "codex",
+        r#"
+cat >/dev/null
+while [ "$1" != --output-last-message ]; do shift; done
+echo '{"type":"item.completed","item":{"id":"a","type":"agent_message","phase":"commentary","text":"private update"}}'
+echo '{"type":"item.completed","item":{"id":"b","type":"agent_message","text":"private partial"}}'
+echo '{"type":"item.completed","item":{"id":"c","type":"reasoning","phase":"final_answer","text":"private reasoning"}}'
+echo '{"type":"item.updated","item":{"id":"d","type":"agent_message","phase":"final_answer","text":"The first sentence."}}'
+i=0
+while ! test -e "$HOME/proceed"; do
+    i=$((i+1))
+    test "$i" -lt 100
+    sleep .05
+done
+echo '{"type":"item.updated","item":{"id":"d","type":"agent_message","phase":"final_answer","text":"The first sentence."}}'
+echo '{"type":"item.completed","item":{"id":"d","type":"agent_message","phase":"final_answer","text":"The first sentence. Hello!"}}'
+echo '{"type":"item.updated","item":{"id":"d","type":"agent_message","phase":"final_answer","text":"private replacement"}}'
+echo '{"type":"item.completed","item":{"id":"d","type":"agent_message","phase":"final_answer","text":"The first sentence. Hello! private gap"}}'
+printf '%s' 'The first sentence. Hello!' > "$2"
+"#,
+    );
+    let request = json!({"op":"ask","trust":true,"repo":dir,"key":key,"text":"Question",
+                         "provider":"codex","progress":true,"streamSpeech":true});
+    let mut child = start(dir, request);
+    let mut deltas = Vec::new();
+    loop {
+        let e = event(&mut child);
+        assert!(!e.to_string().contains("private"));
+        match e["event"].as_str() {
+            Some("speech") => {
+                deltas.push(e["text"].clone());
+                if deltas.len() == 1 {
+                    fs::write(dir.join("proceed"), "").unwrap();
+                }
+            }
+            Some("progress") => {}
+            Some("answer") => {
+                assert_eq!(e["text"], "The first sentence. Hello!");
+                break;
+            }
+            _ => panic!("Unexpected event: {e}"),
+        }
+    }
+    assert_eq!(deltas, ["The first sentence.", " Hello!"]);
+    assert!(child.wait().unwrap().success());
+}

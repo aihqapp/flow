@@ -70,6 +70,8 @@ enum Request {
     Ask {
         #[serde(default)]
         progress: bool,
+        #[serde(default, rename = "streamSpeech")]
+        stream_speech: bool,
         grill: Option<crate::ask::Grill>,
         #[serde(default, rename = "localChat")]
         local_chat: bool,
@@ -521,6 +523,7 @@ fn handle(request: Request) -> Result<Value> {
         }
         Request::Ask {
             progress,
+            stream_speech,
             grill,
             local_chat,
             provider,
@@ -534,6 +537,7 @@ fn handle(request: Request) -> Result<Value> {
         } => {
             ensure!(trust, "Trust this checkout before sending a question.");
             let question = words(&text)?;
+            let speak = stream_speech && grill.is_none() && annotation.is_none();
             let interview;
             let question = if let Some(action) = grill {
                 ensure!(
@@ -560,7 +564,7 @@ fn handle(request: Request) -> Result<Value> {
                 crate::providers::reviewed(provider.as_deref())?
             };
             if progress {
-                crate::ask::subscribe(cli);
+                crate::ask::subscribe(cli, speak);
             }
             let answer = if local_chat {
                 workspace.ask_local(

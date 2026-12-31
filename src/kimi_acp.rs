@@ -152,13 +152,12 @@ impl Conversation<'_> {
                         *last = Instant::now();
                         ask::progress(Cli::Kimi, stage);
                     }
-                    let update = &event["params"]["update"];
-                    if update["sessionUpdate"] == "agent_message_chunk" {
-                        self.answer.push_str(
-                            update["content"]["text"]
-                                .as_str()
-                                .context("Invalid Kimi text")?,
-                        );
+                    if let Some(part) = super::answer_part(Cli::Kimi, &event) {
+                        self.answer
+                            .push_str(part["text"].as_str().context("Invalid Kimi text")?);
+                        if self.last_progress.is_some() {
+                            ask::speech(Cli::Kimi, &event);
+                        }
                     }
                 }
                 continue;

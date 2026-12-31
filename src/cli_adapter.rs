@@ -435,6 +435,23 @@ fn stream_result(cli: Cli, output: &str) -> Result<String> {
     checked_answer(result.ok_or_else(invalid)?)
 }
 
+// The same parts form the final answer and its optional spoken prefix.
+// Kimi also checks the prompt and session before calling this helper.
+pub(crate) fn answer_part(cli: Cli, item: &Value) -> Option<&Value> {
+    match cli {
+        Cli::OpenCode if item["type"] == "text" => Some(&item["part"]),
+        Cli::Kiro => {
+            let (update, kind) = kiro_update(item);
+            (kind == Some("agent_message_chunk")).then_some(&update["content"])
+        }
+        Cli::Kimi => {
+            let update = &item["params"]["update"];
+            (update["sessionUpdate"] == "agent_message_chunk").then_some(&update["content"])
+        }
+        _ => None,
+    }
+}
+
 fn answer(cli: Cli, output: &str) -> Result<String> {
     let mut answer = String::new();
     let invalid = || anyhow::anyhow!("{} did not return a valid answer", cli.label());
@@ -461,19 +478,9 @@ fn answer(cli: Cli, output: &str) -> Result<String> {
                     "{}",
                     invalid()
                 );
-                let chunk = if cli == Cli::OpenCode {
-                    if item["type"] != "text" {
-                        continue;
-                    }
-                    item["part"]["text"].as_str()
-                } else {
-                    let (update, kind) = kiro_update(&item);
-                    if kind != Some("agent_message_chunk") {
-                        continue;
-                    }
-                    update["content"]["text"].as_str()
-                };
-                answer.push_str(chunk.ok_or_else(invalid)?);
+                if let Some(part) = answer_part(cli, &item) {
+                    answer.push_str(part["text"].as_str().ok_or_else(invalid)?);
+                }
             }
         }
         _ => bail!("Unexpected CLI output"),

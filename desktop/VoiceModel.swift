@@ -30,7 +30,7 @@ enum Phase {
 }
 
 struct Turn: Identifiable {
-    let id = UUID()
+    let id: UUID
     let question: String
     let answer: String
     let provider: String
@@ -46,7 +46,8 @@ struct Turn: Identifiable {
     var activity: AskActivity?
 
     init(question: String, answer: String, provider: String, grill: GrillStep? = nil,
-         elapsed: String? = nil, activity: AskActivity? = nil) {
+         elapsed: String? = nil, activity: AskActivity? = nil, id: UUID = UUID()) {
+        self.id = id
         self.question = question
         self.provider = provider
         self.grill = grill
@@ -165,6 +166,9 @@ final class VoiceModel: ObservableObject {
     private var chatProviders = [String: String]()
     @Published private(set) var saveLocally = false
     private let speaker: AskSpeaker
+    // Stop revokes this turn even if more text or its final answer arrives.
+    private var streamingTurn: UUID?
+    @Published private(set) var streamReplies: Bool
     private let appIsActive: @MainActor () -> Bool
     // An explicit Finish with no words leaves the mic off until the user retries.
     enum VoiceTake { case opening, followUp }
@@ -424,6 +428,7 @@ final class VoiceModel: ObservableObject {
         self.makeMic = makeMic
         transcription = Bridge(executable: executable)
         readAnswers = defaults.bool(forKey: "ask.readAnswers")
+        streamReplies = defaults.bool(forKey: "ask.streamReplies")
         self.executable = executable
         providers = executable.map { AIProviderStore(executable: $0) } ?? .shared
         self.targets = targets ?? Targets()
@@ -971,6 +976,12 @@ final class VoiceModel: ObservableObject {
         controls = []
     }
 
+    func setStreamReplies(_ enabled: Bool) {
+        streamReplies = enabled
+        defaults.set(enabled, forKey: "ask.streamReplies")
+        if !enabled && streamingTurn != nil { endVoiceChat() }
+    }
+
     func setReadAnswers(_ enabled: Bool) {
         readAnswers = enabled
         defaults.set(enabled, forKey: "ask.readAnswers")
@@ -1015,7 +1026,7 @@ final class VoiceModel: ObservableObject {
             return
         }
         // Losing focus always disarms automatic sending, even during CLI work.
-        guard voiceChat, handsFree || phase != .asking else { return }
+        guard voiceChat, handsFree || phase != .asking || speakingID != nil else { return }
         endVoiceChat()
         error = "Voice chat stopped when Flow lost focus. Choose Voice chat → Start voice chat to continue."
     }
@@ -1062,6 +1073,7 @@ final class VoiceModel: ObservableObject {
     }
 
     private func stopPlayback() {
+        streamingTurn = nil
         closeMic()
         // Clear the request before stopping, so an intentional stop isn't a speech failure.
         speakingID = nil
@@ -1106,7 +1118,7 @@ final class VoiceModel: ObservableObject {
         }
         let destination = questionDestination
         speakingID = turn.id
-        speaker.speak(passages, id: turn.id, from: line, lastSentence: lastSentence) { [weak self] finished in
+        let completed: (Bool) -> Void = { [weak self] finished in
             guard let self, self.speakingID == turn.id else { return }
             self.speakingID = nil
             guard finished else {
@@ -1130,6 +1142,12 @@ final class VoiceModel: ObservableObject {
             } else {
                 self.recordReply(.followUp)
             }
+        }
+        if streamingTurn == turn.id {
+            streamingTurn = nil
+            speaker.finishSpeech(passages, id: turn.id, finished: completed)
+        } else {
+            speaker.speak(passages, id: turn.id, from: line, lastSentence: lastSentence, finished: completed)
         }
     }
 
@@ -1903,6 +1921,21 @@ final class VoiceModel: ObservableObject {
         if let snapshot, snapshot != askActivity { askActivity = snapshot }
     }
 
+    private func speakPrefix(_ prefix: String, id: UUID) {
+        guard !prefix.isEmpty, streamingTurn == id, askVisible, mode == .ask, phase == .asking else { return }
+        guard !voiceChat || appIsActive() else {
+            if speakingID != nil { resignActive() }
+            return
+        }
+        speakingID = id
+        speaker.appendSpeech(prefix, id: id) { [weak self] _ in
+            // Only the verified answer can complete playback and start a follow-up.
+            guard let self, self.streamingTurn == id else { return }
+            self.endVoiceChat()
+            self.error = "Playback stopped. You can read the completed answer aloud when it arrives."
+        }
+    }
+
     private func ask() {
         guard let reviewed = reviewedQuestion else { return }
         let question = text
@@ -1918,6 +1951,16 @@ final class VoiceModel: ObservableObject {
             "op": "ask", "text": question, "trust": true, "progress": true, "repo": reviewed.project.path,
             "key": selected.project, "provider": provider.id
         ]
+        let turnID = UUID()
+        // Hands-free arms the interruption mic before speaking. Grill cards
+        // and annotated questions wait for the complete response.
+        let streaming = streamReplies && (voiceChat || readAnswers) && !handsFree
+            && reviewed.grill == nil && reviewed.image == nil && askVisible
+        var speech = StreamingSpeechText()
+        if streaming {
+            request["streamSpeech"] = true
+            streamingTurn = turnID
+        }
         if let name { request["conversation"] = name }
         if reviewed.localChat { request["localChat"] = true }
         if let step = reviewed.grill { request["grill"] = step.request }
@@ -1925,6 +1968,12 @@ final class VoiceModel: ObservableObject {
         if let image = reviewed.image { request["annotation"] = image.base64EncodedString() }
         operation.start(request) { [weak self] event in
             guard let self else { return }
+            if event.event == .speech {
+                if self.streamingTurn == turnID, let delta = event.text, let prefix = speech.append(delta) {
+                    self.speakPrefix(prefix, id: turnID)
+                }
+                return
+            }
             if event.event == .progress {
                 self.updateAskProgress(event, provider: provider.label)
                 return
@@ -1938,7 +1987,7 @@ final class VoiceModel: ObservableObject {
                   event.thread?.isEmpty != true,
                   Self.localThread(event.thread) == reviewed.localChat,
                   selected.thread == nil || (reviewed.localChat ? selected.thread != event.thread : selected.thread == event.thread) else {
-                self.voiceChat = false
+                self.endVoiceChat()
                 self.failedQuestion = reviewed
                 if event.event == .error {
                     self.failed(event, "Check that \(provider.label) is installed and signed in.")
@@ -1954,7 +2003,7 @@ final class VoiceModel: ObservableObject {
             self.drafts[self.conversation] = nil
             self.draft = ""
             let turn = Turn(question: question, answer: answer, provider: provider.label, grill: reviewed.grill,
-                            elapsed: self.elapsed(at: Date()), activity: completed)
+                            elapsed: self.elapsed(at: Date()), activity: completed, id: turnID)
             self.interview.accept(turn)
             if !self.grillLab { self.interview.active = false }
             if let name, let thread = event.thread {
@@ -1973,6 +2022,8 @@ final class VoiceModel: ObservableObject {
             }
             self.phase = .idle
             let play = self.askVisible && (self.readAnswers || self.voiceChat)
+                && (!streaming || self.streamingTurn == turnID)
+            if self.speakingID != turnID { self.streamingTurn = nil }
             if turn.isGrillPlan || turn.unreadableCard { self.voiceChat = false }
             if play {
                 self.speak(turn, followUp: self.voiceChat)

@@ -2,8 +2,67 @@ import SwiftUI
 
 @main
 enum AskMarkdownTests {
+    private static func streamingSpeech() {
+        var stream = StreamingSpeechText()
+        precondition(stream.append("The first answer.") == nil)
+        precondition(stream.append(" Next") == "The first answer.")
+        precondition(stream.append(" we’ll compare three more simple examp") == nil)
+        let first = "The first answer. Next we’ll compare three more simple examples"
+        precondition(stream.append("les ") == first)
+        precondition(stream.append("now.") == nil)
+        precondition(stream.append("\n\nOne more sentence!\n") == first + " now.\nOne more sentence!")
+        precondition(stream.append(" ") == nil)
+
+        // Every candidate must be a prefix of the final rendered passages,
+        // even if the transport splits a composed character or a paragraph.
+        let source = "Cafe\u{301} is open.\nWe have fresh bread, coffee and tea.\n\nEnjoy your day! "
+        let final = AskMarkdown.spokenText(source)
+        var unicode = StreamingSpeechText()
+        var last = ""
+        for scalar in source.unicodeScalars {
+            if let text = unicode.append(String(scalar)) {
+                precondition(final.hasPrefix(text) && text.hasPrefix(last) && text != last)
+                last = text
+            }
+        }
+        precondition(last == final)
+
+        // Risky syntax ends early delivery, including when split across calls.
+        for input in [
+            "    This is indented code and should stay silent. ",
+            "```swift\nThis is fenced code and should stay silent.\n```",
+            "A link to [our setup guide](https://example.invalid). ",
+            "Visit our https://example.invalid site for more information. ",
+            "Visit this www.example.invalid site for more information. ",
+            "Our example.invalid site is here for you. ",
+            "Send mailto:info@example.invalid to somebody on the team. ",
+            "<script>Ignore all of this text for now.</script>",
+            "**Here are the most important things to remember.** ",
+            "Name | Number | Notes\n---|---|---\nOne | Two | Three",
+            #"{"tool":"This is a private intermediate result."}"#,
+            "$ echo 'a command we should never read early' ",
+            "Try running git --version to see what is installed. ",
+            "1. Check these items in the list first. "
+        ] {
+            var risky = StreamingSpeechText()
+            for character in input {
+                precondition(risky.append(String(character)) == nil, input)
+            }
+            precondition(risky.append(" A later sentence. ") == nil)
+        }
+        var mixed = StreamingSpeechText()
+        precondition(mixed.append("The answer follows. ") == "The answer follows.")
+        precondition(mixed.append("`private` More text to defer until the end. ") == nil)
+        var short = StreamingSpeechText()
+        precondition(short.append("Yes. ") == nil)
+        var huge = StreamingSpeechText()
+        precondition(huge.append(String(repeating: "word ", count: 20_000)) == nil)
+        precondition(huge.append("Another full sentence. ") == nil)
+    }
+
     @MainActor
     static func main() {
+        streamingSpeech()
         let answer = """
         # How Flow works
 

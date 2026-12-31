@@ -132,12 +132,12 @@ struct DesktopEvent: Decodable {
     }
 
     enum Kind: String, Decodable {
-        case recording, transcribing, preview, paused, progress, question, approval, review
+        case recording, transcribing, preview, paused, progress, speech, question, approval, review
         case controls, status, list, history, deleted, answer, transcript, ready, result, cancelled, error, providers, byok
 
         var terminal: Bool {
             switch self {
-            case .recording, .transcribing, .preview, .paused, .progress, .question, .approval, .review: return false
+            case .recording, .transcribing, .preview, .paused, .progress, .speech, .question, .approval, .review: return false
             case .controls, .status, .list, .history, .deleted, .answer, .transcript, .ready, .result, .cancelled, .error, .providers, .byok: return true
             }
         }

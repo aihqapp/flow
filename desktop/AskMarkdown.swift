@@ -108,6 +108,69 @@ struct AskMarkdown: View {
     }
 }
 
+// Only release complete plain-prose words. Once formatting becomes ambiguous,
+// let the final Markdown reader handle the rest of this answer.
+struct StreamingSpeechText {
+    private var prefix = ""
+    private var pending = ""
+    private var word = ""
+    private var words = 0
+    private var indentation = 0
+    // Bound memory and repeated Markdown parsing even for single-character deltas.
+    private var bytesLeft = 4096
+    private var updatesLeft = 16
+
+    mutating func append(_ delta: String) -> String? {
+        guard bytesLeft > 0, updatesLeft > 0 else { return nil }
+        bytesLeft -= delta.utf8.count
+        guard bytesLeft >= 0 else { return nil }
+        let previous = prefix.utf8.count
+        for scalar in delta.unicodeScalars {
+            pending.unicodeScalars.append(scalar)
+            if scalar != " " && scalar != "\n" {
+                // Reject markup, paths, shell syntax and control characters
+                // immediately, even if their token straddles two deltas.
+                guard CharacterSet.alphanumerics.contains(scalar) || "’'.!?,;".unicodeScalars.contains(scalar) else {
+                    bytesLeft = 0
+                    return nil
+                }
+                word.unicodeScalars.append(scalar)
+                continue
+            }
+            if let last = word.last {
+                // Periods inside words can be a hostname. A number followed
+                // by a period at the beginning of a line may start a list.
+                let boundary = ".!?,;".contains(last)
+                let body = boundary ? word.dropLast() : word[...]
+                guard body.first?.isLetter == true || body.first?.isNumber == true,
+                      !body.contains(where: { ".!?,;".contains($0) }),
+                      !(indentation >= 0 && word.hasSuffix(".") && body.allSatisfy(\.isNumber)) else {
+                    bytesLeft = 0
+                    return nil
+                }
+                indentation = -1
+                word.removeAll(keepingCapacity: true)
+                words += 1
+                if words >= 7 || (words >= 3 && boundary) {
+                    prefix += pending
+                    pending.removeAll(keepingCapacity: true)
+                    words = 0
+                }
+            } else if indentation >= 0 && scalar == " " {
+                indentation += 1
+                if indentation >= 4 {
+                    bytesLeft = 0
+                    return nil
+                }
+            }
+            if scalar == "\n" { indentation = 0 }
+        }
+        guard prefix.utf8.count > previous else { return nil }
+        updatesLeft -= 1
+        return AskMarkdown.spokenText(prefix)
+    }
+}
+
 // Map spoken passages to the rendered blocks and table rows, skipping silent content.
 private struct Reading {
     let blocks: [Block]

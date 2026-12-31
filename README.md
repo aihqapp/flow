@@ -99,10 +99,24 @@ bundled voice. Flow trims leading quiet while keeping a short lead-in.
 Kanti estimates word positions for playback controls and echo handling.
 
 The **Voice chat** menu also offers **Read new answers aloud** for
-automatic playback without recording. Flow skips code blocks and reads tables row by row. **Copy
-answer** keeps the original Markdown. The player highlights the text being
+automatic playback without recording. Flow skips code blocks and reads
+tables row by row. **Copy answer** keeps the original Markdown. The player highlights the text being
 read. Use **Pause**, **Resume** or **Repeat sentence** to control playback.
 **Reply** pauses and opens the mic.
+
+For earlier playback, turn on **Voice chat → Stream spoken replies**.
+Use it with **Read new answers aloud** or standard **Voice chat**. It
+starts off and works with both Apple voices and Kanti Tiny. You may hear
+part of an answer before the CLI revises it or reports an error. **Stop
+reading** stops the voice and lets the request finish. **Cancel** stops
+both. The follow-up mic waits for the completed answer and playback.
+
+Flow reads plain text as Kiro CLI, Kimi Code or OpenCode deliver answer
+chunks. Codex needs an explicitly labelled final answer. Unlabelled
+Codex messages, Claude, Antigravity, hands-free, Grill me and annotated
+questions wait for the complete answer. Short replies and complex
+formatting may also wait. Only completed answers enter chat history.
+Streaming does not change the pause detector.
 
 While dictating a reply, try “Continue”, “Repeat the last sentence” or
 “Stop reading”. These English commands control the player locally.
