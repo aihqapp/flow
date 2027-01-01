@@ -401,6 +401,12 @@ pub(crate) fn terminate_group(child: &mut Child) {
     let _ = child.wait();
 }
 
+// Reserve the synthetic process workload for the two subsecond deadline
+// tests. Their real descendants must write within 200–250 ms, including
+// during parallel executable scanning. Other fixtures share the read side.
+#[cfg(all(test, windows))]
+static FIXTURE_TIMING: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 // On high-core Windows hosts dozens of freshly written test executables
 // competing for startup can exceed even the shortest pipe idle deadline.
 // Bound only external fixture workloads before the test starts its clock.
@@ -410,7 +416,9 @@ pub(crate) fn fixture_slot() -> impl Drop {
     use std::sync::{Condvar, Mutex};
     static FREE: Mutex<usize> = Mutex::new(3);
     static READY: Condvar = Condvar::new();
-    struct Slot;
+    struct Slot {
+        _timing: std::sync::RwLockReadGuard<'static, ()>,
+    }
     impl Drop for Slot {
         fn drop(&mut self) {
             *FREE.lock().unwrap() += 1;
@@ -421,7 +429,10 @@ pub(crate) fn fixture_slot() -> impl Drop {
         .wait_while(FREE.lock().unwrap(), |count| *count == 0)
         .unwrap();
     *slots -= 1;
-    Slot
+    drop(slots);
+    Slot {
+        _timing: FIXTURE_TIMING.read().unwrap_or_else(|e| e.into_inner()),
+    }
 }
 
 #[cfg(test)]
@@ -467,7 +478,12 @@ mod tests {
                 .success()
         );
         // Keep first-run executable scanning outside the timing measurement.
-        assert!(Command::new(&bin).arg("probe").status().unwrap().success());
+        let mut probe = Command::new(&bin);
+        probe.arg("probe");
+        assert_eq!(
+            capture(probe, Duration::from_secs(3), "probe", 5).unwrap(),
+            ""
+        );
         let mut cmd = Command::new(bin);
         cmd.arg(mode);
         (dir, cmd)
@@ -476,7 +492,7 @@ mod tests {
     #[test]
     fn progress_extends_capture_beyond_the_idle_window() -> Result<()> {
         #[cfg(windows)]
-        let _slot = crate::process::fixture_slot();
+        let _timing = FIXTURE_TIMING.write().unwrap_or_else(|e| e.into_inner());
         let (_dir, active) = native_fixture("letters");
         let mut observed = Vec::new();
         let output = capture_active(
@@ -498,7 +514,7 @@ mod tests {
     #[test]
     fn inherited_stdout_cannot_bypass_either_deadline() {
         #[cfg(windows)]
-        let _slot = crate::process::fixture_slot();
+        let _timing = FIXTURE_TIMING.write().unwrap_or_else(|e| e.into_inner());
         for (progress, expected) in [
             (false, "test timed out due to inactivity"),
             (true, "test timed out"),
