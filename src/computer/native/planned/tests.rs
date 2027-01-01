@@ -580,7 +580,6 @@ fn a20_full_canvas_pixel_requests_require_explicit_local_permission_and_a_draw_s
     draw.op = "draw_rectangle".into();
     draw.rect = Some([140, 90, 80, 80]);
     draw.expect.kind = "rectangle_at".into();
-    let deadline = Instant::now() + Duration::from_secs(3);
     let (_dir, path) = controller(vec![
         health(),
         evidence.clone(),
@@ -588,6 +587,7 @@ fn a20_full_canvas_pixel_requests_require_explicit_local_permission_and_a_draw_s
         evidence,
         json!({"dispatched":true}),
     ]);
+    let deadline = Instant::now() + Duration::from_secs(3);
     let mut a = Planned::open(&path, 64, None, false, Arc::new(AtomicBool::new(false))).unwrap();
     assert!(a.observe(None, true, deadline).is_err());
     assert!(a.observe(Some(&draw), false, deadline).is_err());
@@ -641,23 +641,11 @@ fn offered() -> Value {
 
 #[test]
 fn a05_a10_switch_requires_opt_in_and_rebinds_exact_window_before_undo() {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    for (allow, buttons) in [(false, false), (true, true)] {
-        let (_dir, path) = controller(vec![health(), offered()]);
-        let mut a = Planned::open(&path, 64, None, buttons, Arc::new(AtomicBool::new(false)))
-            .unwrap()
-            .allow_switch(allow);
-        assert!(!a.supports(&switching()));
-        assert!(a.observe(Some(&switching()), false, deadline).is_err());
-        assert_eq!(
-            fs::read_to_string(path.with_extension("requests"))
-                .unwrap()
-                .lines()
-                .count(),
-            1
-        );
-    }
-    for fault in ["", "lost", "front", "replaced", "transient"] {
+    // Set up the seven disposable executables before starting the shared
+    // deadline. Every controller launch and operation remains timed.
+    let disabled =
+        [(false, false), (true, true)].map(|case| (case, controller(vec![health(), offered()])));
+    let cases = ["", "lost", "front", "replaced", "transient"].map(|fault| {
         let mut result = destination();
         match fault {
             "front" => result["frontmost"] = json!(false),
@@ -672,6 +660,24 @@ fn a05_a10_switch_requires_opt_in_and_rebinds_exact_window_before_undo() {
             json!({"dispatched":fault!="lost"}),
             result,
         ]);
+        (fault, _dir, path)
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    for ((allow, buttons), (_dir, path)) in disabled {
+        let mut a = Planned::open(&path, 64, None, buttons, Arc::new(AtomicBool::new(false)))
+            .unwrap()
+            .allow_switch(allow);
+        assert!(!a.supports(&switching()));
+        assert!(a.observe(Some(&switching()), false, deadline).is_err());
+        assert_eq!(
+            fs::read_to_string(path.with_extension("requests"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+    }
+    for (fault, _dir, path) in cases {
         let mut a = Planned::open(&path, 64, None, false, Arc::new(AtomicBool::new(false)))
             .unwrap()
             .allow_switch(true);
@@ -706,16 +712,19 @@ fn a05_a10_switch_requires_opt_in_and_rebinds_exact_window_before_undo() {
 
 #[test]
 fn a06_a16_share_one_layout_for_admitted_controls_only() {
-    let deadline = Instant::now() + Duration::from_secs(3);
     let context = json!({"controls":[{"name":"Visible","role":"switch","enabled":true}],"omitted":true,"repair":false});
     let png = "iVBORw0KGgoAAAANSUhEUgAAAUA";
-    for status in ["masked", "withheld"] {
+    let cases = ["masked", "withheld"].map(|status| {
         let reply = if status == "masked" {
             json!({"status":status,"width":320,"height":240,"png":png})
         } else {
             json!({"status":status})
         };
-        let (_dir, path) = controller(vec![health(), snapshot(), reply]);
+        let (dir, path) = controller(vec![health(), snapshot(), reply]);
+        (status, dir, path)
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    for (status, _dir, path) in cases {
         let mut a =
             Planned::open(&path, 64, None, false, Arc::new(AtomicBool::new(false))).unwrap();
         let f = a.observe(None, false, deadline).unwrap();

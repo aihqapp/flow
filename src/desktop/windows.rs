@@ -9,15 +9,10 @@ use std::{
     path::Path,
     sync::OnceLock,
 };
-use windows_sys::{
-    Wdk::Storage::FileSystem::{
-        FILE_PIPE_LOCAL_INFORMATION, FilePipeLocalInformation, NtQueryInformationFile,
-    },
-    Win32::{
-        Foundation::{FILETIME, WAIT_TIMEOUT},
-        Storage::FileSystem::*,
-        System::{IO::IO_STATUS_BLOCK, Threading::*},
-    },
+use windows_sys::Win32::{
+    Foundation::{FILETIME, WAIT_TIMEOUT},
+    Storage::FileSystem::*,
+    System::Threading::*,
 };
 
 static PARENT: OnceLock<OwnedHandle> = OnceLock::new();
@@ -56,26 +51,42 @@ pub fn disconnected() -> bool {
         .is_some_and(|p| unsafe { WaitForSingleObject(p.as_raw_handle(), 0) != WAIT_TIMEOUT })
 }
 
-pub(crate) fn progress_ready() -> bool {
-    let stdout = io::stdout();
-    let handle = stdout.as_raw_handle();
-    // SAFETY: the query is synchronous on the desktop's stdout pipe. The
-    // result is used only on completion, never on failure or STATUS_PENDING.
-    unsafe {
-        if GetFileType(handle) != FILE_TYPE_PIPE {
-            return true;
-        }
-        let mut info = FILE_PIPE_LOCAL_INFORMATION::default();
-        let mut status = IO_STATUS_BLOCK::default();
-        NtQueryInformationFile(
-            handle,
-            &mut status,
-            (&raw mut info).cast(),
-            size_of_val(&info) as _,
-            FilePipeLocalInformation,
-        ) == 0
-            && info.WriteQuotaAvailable >= 4096
+// Windows anonymous pipes can report zero write quota even when a .NET
+// reader is draining stdout. Keep intermediate events off the provider
+// supervision thread. Each desktop process serves one request and the
+// foreground writer joins this bounded queue before any terminal event.
+struct Preview {
+    tx: std::sync::mpsc::SyncSender<serde_json::Value>,
+    writer: std::thread::JoinHandle<()>,
+}
+
+thread_local! {
+    static PREVIEW: std::cell::RefCell<Option<Preview>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn try_progress(event: serde_json::Value) -> bool {
+    PREVIEW.with_borrow_mut(|slot| {
+        let preview = slot.get_or_insert_with(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel(32);
+            let writer = std::thread::spawn(move || {
+                for frame in rx {
+                    if super::write_event(frame).is_err() {
+                        break;
+                    }
+                }
+            });
+            Preview { tx, writer }
+        });
+        preview.tx.try_send(event).is_ok()
+    })
+}
+
+pub(super) fn flush_progress() -> Result<()> {
+    if let Some(Preview { tx, writer }) = PREVIEW.take() {
+        drop(tx);
+        ensure!(writer.join().is_ok(), "Desktop preview writer stopped");
     }
+    Ok(())
 }
 
 pub(crate) fn windows_identity(path: &Path) -> Result<(u64, u64, (i64, i64))> {

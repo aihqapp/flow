@@ -25,7 +25,7 @@ use std::sync::OnceLock;
 #[cfg(windows)]
 pub use windows::disconnected;
 #[cfg(windows)]
-pub(crate) use windows::{progress_ready, windows_identity};
+pub(crate) use windows::{try_progress, windows_identity};
 #[cfg(unix)]
 static PARENT: OnceLock<libc::pid_t> = OnceLock::new();
 
@@ -187,17 +187,25 @@ fn read() -> Result<Request> {
 // writer, so a full desktop pipe can skip intermediate snapshots without
 // blocking the provider's cancellation and timeout checks.
 #[cfg(unix)]
-pub(crate) fn progress_ready() -> bool {
+pub(crate) fn try_progress(event: Value) -> bool {
     let mut stdout = libc::pollfd {
         fd: libc::STDOUT_FILENO,
         events: libc::POLLOUT,
         revents: 0,
     };
     // SAFETY: one valid pollfd remains borrowed for the synchronous poll.
-    unsafe { libc::poll(&mut stdout, 1, 0) == 1 && stdout.revents & libc::POLLOUT != 0 }
+    let ready =
+        unsafe { libc::poll(&mut stdout, 1, 0) == 1 && stdout.revents & libc::POLLOUT != 0 };
+    ready && send(event).is_ok()
 }
 
 pub(crate) fn send(event: Value) -> Result<()> {
+    #[cfg(windows)]
+    windows::flush_progress()?;
+    write_event(event)
+}
+
+fn write_event(event: Value) -> Result<()> {
     history::event(&event)?;
     let mut writer = io::stdout().lock();
     writeln!(writer, "{event}")?;

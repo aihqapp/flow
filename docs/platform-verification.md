@@ -71,7 +71,7 @@ synthetic package revision upgrade and a headless render. Both packages
 are for validation only. Use `desktop/build.sh` and
 `desktop/tests/rebuild.sh` on macOS.
 
-## Windows workspace · 0.1.8 development build
+## Windows workspace · 0.1.9 development build
 
 After onboarding, open **Flow Ask** or **Computer Use** in the sidebar
 or tray. Both open the same native workspace. Switching panes stops active
@@ -117,10 +117,25 @@ tests passed. Chromium undo once stopped on an unconfirmed action. It passed
 alone and all five browser tests passed on rerun. The cause is unresolved.
 Do not retry an unconfirmed effect automatically.
 
-The unsigned per-user MSI upgraded 0.1.6 to 0.1.7. All six application
+Windows anonymous pipes reported no writable quota during Ask even with
+a reader attached. A bounded worker now delivers preview events in order.
+The packaged UI test holds the test CLI open until the first preview is
+visible, rejects commentary in that preview and checks the saved turn count.
+If previews back up, the helper can discard intermediate activity and
+stop the speech preview without dropping the validated answer.
+
+The unsigned per-user MSI upgraded 0.1.6 through 0.1.7 and 0.1.8 to 0.1.9. All six application
 files matched the expanded package. The onboarding marker and three model
-hashes matched, and settings.json remained absent on both sides. Repeat
-on an isolated profile with customized settings before release.
+hashes matched, and settings.json remained absent on both sides. A separate
+fixture installation preserved a nondefault release-microphone preference
+across upgrade from 0.1.7 to 0.1.8 and removal. Repeat with a signed build
+before release.
+
+On this 32-thread machine the default parallel suite hit intermittent
+controller deadline and child-output timing failures. Fixture construction
+now precedes the timed launch checks. No deadline or assertion changed.
+Repeat both default concurrency and `cargo +stable test --locked -- --test-threads=4`
+on a quiet Windows runner and investigate contention before release.
 
 ## Windows observations
 

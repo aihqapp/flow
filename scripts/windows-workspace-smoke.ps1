@@ -55,6 +55,16 @@ class Fixture {
         var question=Console.In.ReadToEnd();
         if(question.Contains("slow")) System.Threading.Thread.Sleep(20000);
         Console.WriteLine("{\"type\":\"thread.started\",\"thread_id\":\"01930000-1111-7222-aaaa-deadbeef0000\"}");
+        if (Array.IndexOf(args,"resume")<0) {
+            Console.WriteLine("{\"type\":\"item.updated\",\"item\":{\"id\":\"a\",\"type\":\"agent_message\",\"phase\":\"commentary\",\"text\":\"private trace\"}}");
+            Console.WriteLine("{\"type\":\"item.updated\",\"item\":{\"id\":\"b\",\"type\":\"agent_message\",\"phase\":\"final_answer\",\"text\":\"Blue notebook\"}}");
+            Console.Out.Flush();
+            for(int attempt=0;attempt<300;attempt++) {
+                if(File.Exists("preview-observed")) break;
+                System.Threading.Thread.Sleep(100);
+            }
+            if(!File.Exists("preview-observed")) return 3;
+        }
         File.WriteAllText(args[i+1],"**Blue notebook**\n\n" + (Array.IndexOf(args,"resume")>=0?"Resumed":"First reply") + " · café");
         string answer = File.ReadAllText(args[i+1]);
         const string id = "01930000-1111-7222-aaaa-deadbeef0000";
@@ -102,6 +112,11 @@ class Fixture {
         if ((Find-Control Send).Current.IsEnabled) { throw 'Missing per-turn trust gate' }
         (Find-Control 'I trust this checkout').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
         Press-Control Send
+        if ($reply -eq 'First reply') {
+            Wait-Until { (Read-Chat).Contains('Blue notebook') } 'streaming preview'
+            if ((Read-Chat).Contains('private trace')) { throw 'Commentary leaked into preview' }
+            Set-Content -LiteralPath "$qa/demo/preview-observed" -Value 'ready'
+        }
         if ($reply -eq 'slow') {
             Wait-Until { Get-Process codex -ErrorAction Ignore | Where-Object Path -eq "$qa\tools\codex.exe" } 'cancellable provider'
             Press-Control Cancel
@@ -128,6 +143,7 @@ class Fixture {
     $entry.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-Until { (Read-Chat).Contains('Resumed · café') } 'saved history'
     if ((Read-Chat).Contains('slow')) { throw 'Cancelled turn was saved' }
+    if ([regex]::Matches((Read-Chat),'Blue notebook').Count -ne 2) { throw 'Duplicate or missing reply' }
     Press-Control 'Computer Use'
     Wait-Until { Find-Control 'Ready for a reviewed task' } 'Computer Use'
     'PASS Windows workspace, trust, Unicode, continuation, cancel and Computer Use'

@@ -595,6 +595,8 @@ namespace Flow
                         return;
                     }
                     if (chat == null) {
+                        // Previous one-off questions are not part of the new linked thread.
+                        log.Document.Blocks.Clear();
                         changing = true;
                         chat = id;
                         thread = returned;
