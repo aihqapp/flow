@@ -14,25 +14,45 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  rust:
-    name: ${{ matrix.check }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            check: Linux runtime
-          - os: macos-26
-            check: macOS desktop
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'macos-26' && 110 || 65 }}
+  linux:
+    name: Linux runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - &rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Check the source pin and commit gate
+        run: |
+          integration/source.sh verify
+          node .githooks/commit-gate.mjs --self-test
+      - &fmt
+        run: cargo +stable fmt --all -- --check
+      - &clippy
+        run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - &test
+        run: cargo +stable test --locked
+      - &plans
+        name: Check Computer Use plans
+        run: |
+          cargo +stable clippy --locked --all-targets --features computer-plans -- -D warnings
+          cargo +stable test --locked --features computer-plans
+      - name: Build Linux helpers
+        run: cargo +stable build --locked --release
+
+  builds:
+    name: macOS builds
+    runs-on: macos-26
+    timeout-minutes: 110
+    env:
+      ENGINE_PROFILE: release
+    steps:
+      - *checkout
+      - *rust
       - name: Verify hosted code signing before compiling the desktop
-        if: runner.os == 'macOS'
         run: |
           /usr/bin/python3 -B desktop/tests/signing_test.py
           stage=$(mktemp -d "$RUNNER_TEMP/signing.XXXXXXXX")
@@ -41,41 +61,78 @@ jobs:
           printf 'int main(void) { return 0; }\n' | xcrun clang -x c - -o "$stage/Contents/MacOS/flow"
           /usr/bin/python3 desktop/sign.py --check-cli "$stage"
           /usr/bin/python3 -B desktop/tests/sign_fixture.py --probe "$stage/other-signer" "$stage"
-      - name: Check the source pin and commit gate
-        if: runner.os == 'Linux'
+      - *fmt
+      - *clippy
+      - *test
+      - *plans
+      - &toolchain
+        name: Identify the engine toolchain
+        id: toolchain
         run: |
-          integration/source.sh verify
-          node .githooks/commit-gate.mjs --self-test
-      - run: cargo +stable fmt --all -- --check
-      - run: cargo +stable clippy --locked --all-targets -- -D warnings
-      - run: cargo +stable test --locked
-      - name: Check Computer Use plans
-        run: |
-          cargo +stable clippy --locked --all-targets --features computer-plans -- -D warnings
-          cargo +stable test --locked --features computer-plans
-      - name: Build Linux helpers
-        if: runner.os == 'Linux'
-        run: cargo +stable build --locked --release
+          echo "id=$ImageVersion-$(rustc -Vv | shasum -a 256 | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - &dependencies
+        name: Cache compiled engine dependencies
+        id: dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: engine-v1-${{ runner.arch }}-${{ env.ENGINE_PROFILE }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('integration/source.lock', 'upstream/hex/Cargo.lock', 'integration/build.sh') }}
+          path: |
+            target/engine/${{ env.ENGINE_PROFILE }}/deps
+            target/engine/${{ env.ENGINE_PROFILE }}/build
+            target/engine/${{ env.ENGINE_PROFILE }}/.fingerprint
       - name: Test the floating conversation before compiling both release builds
-        if: runner.os == 'macOS'
         env:
           FLOW_COMPUTER_PLANS: '1'
         run: desktop/test.sh
       - name: Build, sign locally and check upgrade identity
-        if: runner.os == 'macOS'
         run: |
           desktop/test.sh
           desktop/build.sh
           desktop/tests/rebuild.sh
       - name: Check the matched floating conversation build
-        if: runner.os == 'macOS'
         env:
           FLOW_COMPUTER_PLANS: '1'
         run: |
-          integration/test.sh
           desktop/build.sh
           desktop/tests/rebuild.sh
           python3 scripts/plan-acceptance.py
+      - &prune
+        name: Exclude staged workspace crates before the cache save
+        if: steps.dependencies.outputs.cache-hit != 'true'
+        working-directory: target/engine/${{ env.ENGINE_PROFILE }}
+        run: |
+          # Keep in sync with source-less packages in the pinned Cargo.lock.
+          for crate in hex hex-console capture-core scrawl-capture scrawl-router; do
+            stem=${crate//-/_}
+            rm -rf .fingerprint/"$crate"-* build/"$crate"-* deps/"$stem"-* deps/lib"$stem"-*
+          done
+
+  integration:
+    name: macOS integration
+    runs-on: macos-26
+    timeout-minutes: 65
+    env:
+      ENGINE_PROFILE: debug
+      FLOW_COMPUTER_PLANS: '1'
+    steps:
+      - *checkout
+      - *rust
+      - *toolchain
+      - *dependencies
+      - run: integration/test.sh
+      - *prune
+
+  desktop:
+    name: macOS desktop
+    needs: [builds, integration]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require both Mac jobs to pass
+        run: |
+          test "${{ needs.builds.result }}" = success
+          test "${{ needs.integration.result }}" = success
 
   windows:
     name: Windows portable tests

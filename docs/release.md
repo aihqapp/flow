@@ -9,12 +9,17 @@ and the release date are [open decisions](roadmap.md#proposed-work).
 
 [Check](../.github/workflows/check.yml) runs on pull requests, pushes to
 `main` and manual dispatch. It has read-only repository access and publishes
-no release. Inspect all three jobs for the revision under review. Rerun any
+no release. Inspect every job for the revision under review. Rerun any
 cancelled job and verify its result before counting it as passed.
+
+The two Mac jobs run in parallel. The required `macOS desktop` check runs
+on Ubuntu and passes only when both `macOS builds` and `macOS integration`
+succeed.
 
 | Job | Coverage | Remaining boundary |
 | --- | --- | --- |
-| macOS desktop | Rust checks, Swift tests, integrated app build, local signing and a changed-build signature check | Runner identity checks cannot verify user permissions or distribution trust. |
+| macOS builds | Rust checks, Swift tests, local signing and upgrade identity checks for both default and Computer Use plans builds, plus plan acceptance | Runner identity checks cannot verify user permissions or distribution trust. |
+| macOS integration | Staged engine tests with the Swift bridge via `FLOW_COMPUTER_PLANS=1 integration/test.sh` | Live microphone and provider checks remain opt-in. |
 | Linux runtime | Hex source pin, commit gate self-test, Rust formatting, lint, locked tests and release builds of the helpers | The macOS Swift and AppKit workspace has no Linux desktop bundle. |
 | Windows portable tests | Locked MSVC dependency resolution and [standalone tests](../.github/scripts/test-portable.sh) for privacy and shortcut logic | The Windows job does not compile the full runtime or produce an installer. |
 
