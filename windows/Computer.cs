@@ -59,6 +59,28 @@ namespace Flow
         Stage stage;
         string token, goal, controller;
         int turn, audio;
+        bool voiceConsent;
+        volatile bool locked;
+
+        bool VisibleSession()
+        {
+            var window = Window.GetWindow(panel);
+            return !locked && panel.IsVisible && window != null && window.WindowState != WindowState.Minimized;
+        }
+
+        public void SessionChanged(bool unavailable)
+        {
+            locked = unavailable;
+            if (unavailable) Dispatcher.BeginInvoke(new Action(Cancel));
+        }
+
+        public void VisibilityChanged()
+        {
+            if (VisibleSession()) return;
+            voiceConsent = false;
+            handsFree.IsChecked = false;
+            Silence();
+        }
         bool speaking;
         bool Native { get { return mode.SelectedIndex == 1; } }
 
@@ -102,12 +124,27 @@ namespace Flow
             status.TextWrapping = TextWrapping.Wrap;
             status.Margin = new Thickness(0, 4, 0, 6);
             Add(status, Dock.Top);
-            speak = Kit.Btn("Talk", Talk);
+            speak = Kit.Btn("Talk", () => Talk(false));
             submit = Kit.Btn("Send", SendInput, true);
             read.Unchecked += delegate { if (speaking) Silence(); };
-            handsFree.Click += delegate {
-                if (handsFree.IsChecked == true) ListenAgain();
-                else if (recording != null) Silence();
+            panel.IsVisibleChanged += delegate { VisibilityChanged(); };
+            handsFree.Checked += delegate {
+                var owner = Window.GetWindow(panel);
+                if (recording != null || !VisibleSession() ||
+                    MessageBox.Show(owner, "Flow will keep listening between turns, including when another app is in front. " +
+                        "Speech is automatically submitted as instructions or answers. In AI browser mode your selected planner can receive these words. " +
+                        "Stop, minimize or uncheck Hands-free to end listening.", "Enable hands-free Computer Use?",
+                        MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes ||
+                    !VisibleSession() || handsFree.IsChecked != true) {
+                    handsFree.IsChecked = false;
+                    return;
+                }
+                voiceConsent = true;
+                ListenAgain(false);
+            };
+            handsFree.Unchecked += delegate {
+                voiceConsent = false;
+                if (recording != null) Silence();
             };
             Add(new WrapPanel { Children = { submit, speak, handsFree, read } }, Dock.Bottom);
             input.MinHeight = 50;
@@ -157,6 +194,7 @@ namespace Flow
                 Topmost = pin.IsChecked == true, ShowActivated = false
             };
             var workspace = Window.GetWindow(this);
+            floating.StateChanged += delegate { VisibilityChanged(); };
             floating.Closed += delegate {
                 floating.Content = null;
                 floating = null;
@@ -219,46 +257,52 @@ namespace Flow
             Change(Stage.Idle, message);
         }
 
-        void ListenAgain()
+        void ListenAgain(bool afterPlayback)
         {
-            if (handsFree.IsChecked == true && !speaking && recording == null &&
-                (stage == Stage.Question || stage == Stage.Idle) && input.Text.Length == 0) Talk();
+            if (voiceConsent && VisibleSession() && handsFree.IsChecked == true && !speaking && recording == null &&
+                (stage == Stage.Question || stage == Stage.Idle) && input.Text.Length == 0) Talk(afterPlayback);
         }
 
         void Reply(string text)
         {
             response.Text = text;
             response.ScrollToHome();
-            if (read.IsChecked != true || String.IsNullOrWhiteSpace(text)) { ListenAgain(); return; }
+            if (read.IsChecked != true || String.IsNullOrWhiteSpace(text)) { ListenAgain(false); return; }
             int current = ++audio;
             speaking = true;
             Voice.Speak(text, delegate {
                 if (audio != current) return;
                 speaking = false;
-                ListenAgain();
+                ListenAgain(true);
             });
         }
 
         void RestoreInput()
         {
             recording = null;
+            handsFree.IsEnabled = true;
             input.IsEnabled = submit.IsEnabled = true;
             mode.IsEnabled = stage == Stage.Idle;
             speak.Content = "Talk";
             status.Text = stage == Stage.Idle ? "Ready" : "Enter new instructions";
         }
 
-        void Talk()
+        void Talk(bool afterPlayback)
         {
+            if (!VisibleSession()) return;
             if (recording != null) { recording.Finish(); return; }
+            afterPlayback |= speaking;
             Silence();
             int current = audio;
             status.Text = "Listening…";
             input.IsEnabled = submit.IsEnabled = mode.IsEnabled = false;
             speak.Content = "Finish voice";
-            recording = Voice.Record(handsFree.IsChecked == true, text => {
+            bool automatic = voiceConsent && handsFree.IsChecked == true;
+            handsFree.IsEnabled = automatic;
+            recording = Voice.Record(automatic, text => {
                 if (audio != current) return;
                 RestoreInput();
+                if (!VisibleSession() || (automatic && !voiceConsent)) return;
                 string command = text.Trim().TrimEnd('.', '!', '?').ToLowerInvariant();
                 if (command == "stop" || command == "cancel") { Cancel(); return; }
                 if (command == "finish") {
@@ -268,13 +312,13 @@ namespace Flow
                 }
                 bool empty = input.Text.Length == 0;
                 input.AppendText((empty ? "" : " ") + text);
-                if (empty && handsFree.IsChecked == true) SendInput();
+                if (empty && automatic && voiceConsent && VisibleSession()) SendInput();
             }, message => {
                 if (audio != current) return;
                 RestoreInput();
                 handsFree.IsChecked = false;
                 status.Text = message;
-            });
+            }, automatic && afterPlayback);
         }
 
         void SendInput()

@@ -45,6 +45,14 @@
      Finish,
      Cancel,
      Levels,
+@@ -2437,6 +2439,7 @@
+                         dictation.2 = Some(audio);
+                         attached.send(id).unwrap();
+                     }
++                    DictationControl::VoicePause { .. } => panic!("unexpected voice pause"),
+                     DictationControl::Heartbeat { reply, .. } => reply.send(Ok(())).unwrap(),
+                     DictationControl::Finish { id, reply, .. } => {
+                         held.retain(|(held_id, _, _)| *held_id != id);
 --- a/src/local_api/dictation.rs
 +++ b/src/local_api/dictation.rs
 @@ -283,6 +283,15 @@
@@ -94,10 +102,22 @@
          id: u64,
          owner_token: String,
          source: String,
-@@ -300,6 +308,21 @@
+@@ -300,6 +308,33 @@
      }
  
      impl ServiceDictations {
++        pub(crate) fn prepare_finish(&self, id: u64, clip: &mut crate::dictation::DictationClip) {
++            if let Some(job) = self.finishing.iter().find(|job| job.id == id)
++                && job.source == "Flow Voice follow-up"
++            {
++                // Pre-encoded samples can still contain playback. Only decode
++                // the trimmed PCM, including on a manual Finish.
++                drop(clip.take_stream());
++                drop(clip.take_pause_chunks());
++                clip.prepare_voice_reply(&job.source);
++            }
++        }
++
 +        pub(crate) fn pause_clip(&mut self, id: u64, capture: &crate::dictation::DictationCapture) -> Option<Vec<f32>> {
 +            let active = self.active.as_mut().filter(|a| a.id == id && a.pause.is_some())?;
 +            let (mut clip, end) = capture.voice_pause(active.checked)?;
@@ -116,7 +136,7 @@
          /// The listener supplies its shortcut capture (including opening and
          /// release tail) and accepted output jobs; this owner adds SDK work.
          pub(crate) fn snapshot(
-@@ -359,6 +382,8 @@
+@@ -359,6 +394,8 @@
                          "service dictation started"
                      );
                      self.active = Some(Active {
@@ -125,7 +145,7 @@
                          id: self.next_id,
                          owner_token,
                          source,
-@@ -417,6 +442,21 @@
+@@ -417,6 +454,21 @@
                      };
                      let _ = reply.send(answer);
                      Effect::None
@@ -147,7 +167,7 @@
                  }
                  DictationControl::Finish {
                      id,
-@@ -668,6 +708,42 @@
+@@ -668,6 +720,42 @@
      use super::*;
  
      #[test]
@@ -200,7 +220,7 @@
      let (service_results, service_finished) = mpsc::channel::<(u64, Result<String, String>)>();
      events.emit(&VoiceEvent::SessionStarted {
          timestamp_ms: now_ms(),
-@@ -638,6 +639,23 @@
+@@ -638,11 +639,29 @@
                          input.request_open();
                      }
                  }
@@ -224,7 +244,13 @@
                  Effect::Finish(id) => {
                      // The client's finish is its exact end: no tail.
                      match capture.finish_with_tail(captured_through, Duration::ZERO) {
-@@ -675,6 +693,9 @@
+                         Finish::Discard => service.complete(id, Err("capture-discarded".into())),
+                         Finish::Transcribe(mut clip) => {
++                            service.prepare_finish(id, &mut clip);
+                             service.transcribing(id, clip.duration_ms());
+                             match engine.finish(
+                                 clip.take_stream(),
+@@ -675,6 +694,9 @@
              );
              // A client's dictation ended here before too.
              release_microphone!();
@@ -256,13 +282,3 @@
   "tokio",
   "tracing",
   "tracing-subscriber",
---- a/src/local_api.rs
-+++ b/src/local_api.rs
-@@ -2439,6 +2439,7 @@
-                         dictation.2 = Some(audio);
-                         attached.send(id).unwrap();
-                     }
-+                    DictationControl::VoicePause { .. } => panic!("unexpected voice pause"),
-                     DictationControl::Heartbeat { reply, .. } => reply.send(Ok(())).unwrap(),
-                     DictationControl::Finish { id, reply, .. } => {
-                         held.retain(|(held_id, _, _)| *held_id != id);

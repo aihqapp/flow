@@ -146,6 +146,50 @@ class Fixture {
     if ([regex]::Matches((Read-Chat),'Blue notebook').Count -ne 2) { throw 'Duplicate or missing reply' }
     Press-Control 'Computer Use'
     Wait-Until { Find-Control 'Ready for a reviewed task' } 'Computer Use'
+    # The server cannot see a request before explicit approval. Exercise
+    # cancellation in the workspace and an approved read in the floating editor.
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+    $listener.Start()
+    try {
+        $url = "http://127.0.0.1:$($listener.LocalEndpoint.Port)/fixture"
+        function Start-BrowserReview {
+            Set-Field 'Computer instruction' "Open $url then read page"
+            Press-Control Send
+            Wait-Until { (Find-Control 'Approve once').Current.IsEnabled } 'browser review'
+            if ($listener.Pending()) { throw 'Browser requested the page before approval' }
+        }
+        Start-BrowserReview
+        Press-Control Stop
+        Wait-Until { Find-Control 'Stopped' } 'browser cancellation'
+        Press-Control 'Start on desktop'
+        Wait-Until { $p.Refresh(); $p.MainWindowTitle -like '*Reviewed tasks*' } 'floating window'
+        $w = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+        Start-BrowserReview
+        Press-Control 'Approve once'
+        Wait-Until { $listener.Pending() } 'approved navigation'
+        $client = $listener.AcceptTcpClient()
+        try {
+            $client.ReceiveTimeout = 5000
+            $stream = $client.GetStream()
+            $reader = [IO.StreamReader]::new($stream)
+            if ($reader.ReadLine() -notlike 'GET /fixture HTTP/*') { throw 'Wrong destination' }
+            while ($reader.ReadLine()) {}
+            $body = '<title>Flow fixture</title><link rel="icon" href="data:,"><h1>Blue Notebook 417</h1>'
+            $response = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: $($body.Length)`r`nContent-Type: text/html`r`nConnection: close`r`n`r`n$body")
+            $stream.Write($response,0,$response.Length)
+        } finally { $client.Dispose() }
+        Wait-Until {
+            (Find-Control 'Computer Use results and action review').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains('Blue Notebook 417')
+        } 'page readback'
+        Press-Control Pause
+        Wait-Until { Find-Control Resume } 'pause'
+        Press-Control Resume
+        Wait-Until { Find-Control Finish } 'resume'
+        Press-Control Finish
+        Wait-Until { Find-Control Finished } 'finish'
+        if (!$p.CloseMainWindow()) { throw 'Could not close floating task' }
+        Wait-Until { $p.Refresh(); $p.MainWindowTitle -eq 'Flow Computer Use' } 'return to editor'
+    } finally { $listener.Stop() }
     'PASS Windows workspace, trust, Unicode, continuation, cancel and Computer Use'
 } finally {
     if ($p -and !$p.HasExited) {

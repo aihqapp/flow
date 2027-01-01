@@ -71,7 +71,7 @@ synthetic package revision upgrade and a headless render. Both packages
 are for validation only. Use `desktop/build.sh` and
 `desktop/tests/rebuild.sh` on macOS.
 
-## Windows workspace · 0.1.9 development build
+## Windows workspace · 0.1.10 development build
 
 After onboarding, open **Flow Ask** or **Computer Use** in the sidebar
 or tray. Both open the same native workspace. Switching panes stops active
@@ -91,6 +91,13 @@ sharing decision. Windows buttons requires a foreground window containing
 only standard push buttons. Switch to it within three seconds of sending
 and again after approving. **Start on desktop** floats the reviewed editor.
 Esc works while that window has focus. Pin keeps it above other windows.
+Computer Use hands-free requires separate
+consent to auto-submit, including when another window is in front.
+Minimizing disarmed the synthetic session and restoring did not rearm it.
+A manual recording blocked enabling automatic submission mid-turn.
+Test physical lock and reconnect separately. The packaged browser smoke
+test covers cancellation before approval, floating readback, pause, resume
+and finish with a loopback-only page.
 There is no global emergency stop or general desktop automation in this
 build. Do not use it for unattended tasks.
 
@@ -124,7 +131,7 @@ visible, rejects commentary in that preview and checks the saved turn count.
 If previews back up, the helper can discard intermediate activity and
 stop the speech preview without dropping the validated answer.
 
-The unsigned per-user MSI upgraded 0.1.6 through 0.1.7 and 0.1.8 to 0.1.9. All six application
+The unsigned per-user MSI upgraded 0.1.6 through 0.1.7 and 0.1.8 and 0.1.9 to 0.1.10. All six application
 files matched the expanded package. The onboarding marker and three model
 hashes matched, and settings.json remained absent on both sides. A separate
 fixture installation preserved a nondefault release-microphone preference

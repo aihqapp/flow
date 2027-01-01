@@ -3,6 +3,7 @@ using System.Text;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Threading;
+using Microsoft.Win32;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -28,7 +29,18 @@ namespace Flow {
             root.Children.Add(nav);
             root.Children.Add(view);
             Content=root;
-            Closed += delegate { ask.Stop(); computer.Stop(); Voice.Stop(); };
+            StateChanged += delegate { computer.VisibilityChanged(); };
+            SystemEvents.SessionSwitch += OnSessionSwitch;
+            Closed += delegate {
+                SystemEvents.SessionSwitch -= OnSessionSwitch;
+                ask.Stop(); computer.Stop(); Voice.Stop();
+            };
+        }
+        void OnSessionSwitch(object sender, SessionSwitchEventArgs e) {
+            bool resume = e.Reason==SessionSwitchReason.SessionUnlock ||
+                e.Reason==SessionSwitchReason.ConsoleConnect || e.Reason==SessionSwitchReason.RemoteConnect;
+            computer.SessionChanged(!resume);
+            if (!resume) Dispatcher.BeginInvoke(new Action(ask.Stop));
         }
         void Open(string mode) {
             bool chat = mode=="ask";

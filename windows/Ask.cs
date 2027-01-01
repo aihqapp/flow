@@ -749,6 +749,7 @@ namespace Flow
                 return;
             }
             timer.Stop();
+            afterPlayback |= pause.IsEnabled && (automatic || voiceChat.IsChecked == true);
             StopPlayback();
             busy = listening = true;
             status.Text = automatic ? "Hands-free · Listening…" : "Listening… Finish to review your question.";
