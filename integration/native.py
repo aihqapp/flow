@@ -22,6 +22,14 @@ def windows(dest):
         cwd=dest,
         check=True,
     )
+    # A failed GPU marker lookup reports a profile error through eyre.
+    # Install the hook once, before this optional probe can initialize it.
+    replace(src / "windows.rs", "    color_eyre::install()?;\n", "")
+    replace(
+        src / "main.rs",
+        "    windows::attach_parent_console();",
+        "    windows::attach_parent_console();\n    color_eyre::install()?;",
+    )
     replace(src / "control/cli/completions.rs", 'command, "hex",', 'command, "FlowVoice.exe",')
     replace(src / "windows.rs", "`hex ", "`FlowVoice.exe ")
     replace(src / "windows.rs", "Hex over its owner-only pipe", "Flow Voice over its owner-only pipe")

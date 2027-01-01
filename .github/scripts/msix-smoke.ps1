@@ -15,7 +15,9 @@ try {
     Import-Certificate -FilePath $public.FullName -CertStoreLocation Cert:\LocalMachine\TrustedPeople
     $env:FLOW_ENGINE_DIR = "$env:RUNNER_TEMP/fixture-engine"
     $env:FLOW_DATA_DIR = "$env:RUNNER_TEMP/fixture-data"
-    New-Item -ItemType Directory -Path $env:FLOW_ENGINE_DIR
+    # The application must create its own owner-only profile, including
+    # under an elevated token. Never substitute an inherited directory.
+    if (Test-Path -LiteralPath $env:FLOW_ENGINE_DIR) { throw "Expected a clean profile" }
     $probe = "$env:FLOW_ENGINE_DIR/probe"
     foreach ($version in "0.1.0.0","0.1.0.1") {
         $package = "$env:RUNNER_TEMP/$version.msix"
@@ -32,8 +34,22 @@ try {
             Get-Content -LiteralPath $err -TotalCount 10
             throw ("Installed CLI failed (0x{0:X8})" -f $process.ExitCode)
         }
+        if (!(Get-Acl -LiteralPath $env:FLOW_ENGINE_DIR).AreAccessRulesProtected) {
+            throw "Profile inherited permissions"
+        }
         if ($version -eq "0.1.0.0") { Set-Content -LiteralPath $probe -Value "fixture" }
         if ((Get-Content -LiteralPath $probe) -ne "fixture") { throw "Missing profile marker" }
+    }
+    # The CLI must still be able to explain usage if app data cannot be
+    # accessed. A real profile operation must reject the same unsafe root.
+    $env:FLOW_ENGINE_DIR = "$env:RUNNER_TEMP/inherited"
+    New-Item -ItemType Directory -Path $env:FLOW_ENGINE_DIR
+    $exe = "$($app.InstallLocation)/FlowVoice.exe"
+    $process = Start-Process -FilePath $exe -ArgumentList "--help" -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/inherited-help.txt"
+    if ($process.ExitCode -ne 0) { throw "CLI failed before parsing --help" }
+    $process = Start-Process -FilePath $exe -ArgumentList "status --json" -WindowStyle Hidden -Wait -PassThru
+    if ($process.ExitCode -eq 0 -or (Test-Path "$env:FLOW_ENGINE_DIR/local-api.json")) {
+        throw "Unexpected active service on an inherited directory"
     }
 } finally {
     try {
