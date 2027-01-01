@@ -32,6 +32,7 @@ namespace Flow {
         }
         void Open(string mode) {
             bool chat = mode=="ask";
+            if (!chat && computer.IsFloating) { computer.Float(); return; }
             Title=chat?"Flow Ask":"Flow Computer Use";
             if (view.Content != null && (view.Content == ask) != chat) {
                 if (chat) computer.Stop(); else ask.Stop();

@@ -21,11 +21,12 @@ namespace Flow
         readonly TextBlock status = Kit.Label("Choose a trusted Git checkout.");
         readonly TextBlock notice = Kit.Label("", 12);
         readonly TextBlock effective = Kit.Label("", 12);
-        readonly Button configure;
+        readonly Button configure, attach;
+        string annotation;
         object selectedProvider;
         readonly ComboBox providers = Picker(145), chats = Picker(210), decisions = Picker(195);
         readonly CheckBox trust = Toggle("I trust this checkout"), grill = Toggle("Grill me"),
-            clarify = Toggle("Clarify"), aloud = Toggle("Read replies");
+            voiceChat = Toggle("Voice chat"), clarify = Toggle("Clarify"), aloud = Toggle("Read replies");
         readonly StackPanel options = new StackPanel();
         readonly WrapPanel interview;
         readonly RichTextBox log = new RichTextBox();
@@ -120,8 +121,18 @@ namespace Flow
                 pause.Content = paused ? "Resume" : "Pause";
             });
             pause.IsEnabled = false;
-            bottom.Children.Add(Line(trust, grill, aloud, playback, pause, Kit.Btn("Stop audio", EndSpeech)));
-            bottom.Children.Add(Line(send, record, hands, cancel));
+            voiceChat.ToolTip = "Detect pauses, speak the reply and listen again. Each draft waits for Send.";
+            voiceChat.Checked += delegate { Update(); };
+            voiceChat.Unchecked += delegate { Update(); };
+            bottom.Children.Add(Line(trust, grill, voiceChat, aloud, playback, pause, Kit.Btn("Stop audio", EndSpeech)));
+            attach = Kit.Btn("Attach PNG", delegate {
+                trust.IsChecked = false;
+                if (annotation != null) annotation = null;
+                else annotation = Annotation.Review(host,repo,chat ?? name.Text.Trim());
+                Update();
+            });
+            attach.ToolTip = "For named Codex chats. Attach a locally edited PNG up to 1 MiB.";
+            bottom.Children.Add(Line(send, record, hands, attach, cancel));
             log.IsReadOnly = true;
             log.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
             log.Document.PagePadding = new Thickness(12);
@@ -130,8 +141,8 @@ namespace Flow
             log.Document.Blocks.Clear();
             layout.Children.Add(log);
             project.Text = Kit.Load("askRepo");
-            project.TextChanged += delegate { trust.IsChecked = false; Update(); };
-            name.TextChanged += delegate { trust.IsChecked = false; Update(); };
+            project.TextChanged += delegate { annotation = null; trust.IsChecked = false; Update(); };
+            name.TextChanged += delegate { annotation = null; trust.IsChecked = false; Update(); };
             trust.Checked += delegate { Update(); };
             trust.Unchecked += delegate { Update(); };
             grill.Checked += delegate { decisions.SelectedIndex = -1; Update(); };
@@ -144,6 +155,7 @@ namespace Flow
             providers.SelectionChanged += delegate {
                 if (changing || providers.SelectedItem == null) return;
                 trust.IsChecked = false;
+                annotation = null;
                 provider = "";
                 Providers((string)((ComboBoxItem)providers.SelectedItem).Tag, null);
             };
@@ -154,7 +166,7 @@ namespace Flow
             timer.Tick += delegate {
                 if (!Active()) { Stop(); return; }
                 if (--remaining == 0) { timer.Stop(); Ask(null); }
-                else status.Text = "Sending in " + remaining + " seconds. Edit or cancel to keep draft.";
+                else status.Text = "Sending in " + remaining + (remaining == 1 ? " second." : " seconds.") + " Edit or cancel to keep draft.";
             };
             Loaded += delegate {
                 host = Window.GetWindow(this);
@@ -173,7 +185,7 @@ namespace Flow
 
         void Deactivated(object sender, EventArgs args)
         {
-            if (automatic || listening) Stop();
+            if (automatic || listening || voiceChat.IsChecked == true) Stop();
         }
 
         bool Active() { return IsVisible && host != null && host.IsActive; }
@@ -190,15 +202,20 @@ namespace Flow
             chats.IsEnabled = valid;
             remove.IsEnabled = valid && linked;
             trust.IsEnabled = ready && available;
-            grill.IsEnabled = ready && (linked || name.Text.Trim().Length > 0);
+            grill.IsEnabled = ready && annotation == null && (linked || name.Text.Trim().Length > 0);
             interview.Visibility = grill.IsChecked == true && prompt != null ? Visibility.Visible : Visibility.Collapsed;
             interview.IsEnabled = ready;
             clarify.IsEnabled = decisions.SelectedIndex < 0;
             draft.IsReadOnly = busy;
             send.IsEnabled = ready && available && trust.IsChecked == true && draft.Text.Trim().Length != 0;
-            record.IsEnabled = listening || ready;
-            record.Content = listening ? "Finish" : "Speak";
-            hands.IsEnabled = ready && available && trust.IsChecked == true && draft.Text.Length == 0;
+            voiceChat.IsEnabled = ready;
+            bool extend = automatic && !busy && (timer.IsEnabled || pause.IsEnabled);
+            record.IsEnabled = listening || ready || extend;
+            record.Content = listening ? "Finish" : extend ? "Keep talking" : "Speak";
+            attach.IsEnabled = ready && available && provider == "codex" && grill.IsChecked != true &&
+                (linked || name.Text.Trim().Length > 0);
+            attach.Content = annotation == null ? "Attach PNG" : "Remove PNG";
+            hands.IsEnabled = ready && voiceChat.IsChecked != true && available && annotation == null && trust.IsChecked == true && draft.Text.Length == 0;
             cancel.IsEnabled = busy || automatic;
             playback.IsEnabled = ready && !String.IsNullOrEmpty(spoken);
             notice.Text = !valid ? "Open a Git checkout to load chats." :
@@ -227,6 +244,7 @@ namespace Flow
             EndSpeech();
             ClearPreview();
             trust.IsChecked = false;
+            voiceChat.IsChecked = false;
             Update();
         }
 
@@ -234,6 +252,14 @@ namespace Flow
         void Request(object request, string expected, Action<Map> complete)
         {
             int token = ++generation;
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            string stage = "Starting", counts = "";
+            var elapsed = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            elapsed.Tick += delegate {
+                if (token != generation) { elapsed.Stop(); return; }
+                status.Text = provider + " · " + stage + " · " + (int)started.Elapsed.TotalSeconds + "s" + counts;
+            };
+            if (expected == "answer") elapsed.Start();
             busy = true;
             Update();
             Map final = null;
@@ -244,7 +270,18 @@ namespace Flow
                 if (kind == expected) final = data;
                 if (kind == "error") failure = Bridge.Text(data, "text");
                 if (kind == "cancelled") failure = "Cancelled.";
-                if (kind == "progress") status.Text = provider + " · " + Bridge.Text(data, "stage") + "…";
+                if (kind == "progress") {
+                    stage = Bridge.Text(data,"stage");
+                    object activity = Bridge.Get(data,"activity");
+                    if (activity != null) {
+                        counts = "";
+                        foreach (string field in new[] {"command","read","search","agent","tool"}) {
+                            var count = Bridge.Text(activity,field);
+                            if (count != "" && count != "0") counts += "   " + field + " " + count;
+                        }
+                    }
+                    status.Text = provider + " · " + stage + counts;
+                }
                 if (kind == "speech") {
                     if (preview == null) {
                         preview = new Paragraph { Foreground = Brushes.DimGray };
@@ -255,6 +292,7 @@ namespace Flow
                 }
             }, delegate(string error) {
                 if (token != generation) return;
+                elapsed.Stop();
                 current = null;
                 busy = false;
                 ClearPreview();
@@ -451,6 +489,7 @@ namespace Flow
 
         void ResetChat()
         {
+            annotation = null;
             draft.IsUndoEnabled = false;
             draft.IsUndoEnabled = true;
             chat = thread = spoken = prompt = null;
@@ -518,6 +557,10 @@ namespace Flow
             if (action == "wrap" && draft.Text.Length > 0) { status.Text = "Send or clear your draft first."; return; }
             string text = action == "wrap" ? "Wrap up" : draft.Text.Trim();
             string id = chat ?? (name.Text.Trim() == "" ? null : name.Text.Trim());
+            if (annotation != null && (automatic || id == null || provider != "codex" || grill.IsChecked == true)) {
+                status.Text = "Remove the attachment or send manually in a named Codex chat.";
+                return;
+            }
             if (chat == null && id != null && owners.ContainsKey(id)) {
                 Disarm();
                 status.Text = "Select the saved chat to continue or use a new name.";
@@ -541,7 +584,8 @@ namespace Flow
             status.Text = "Asking " + provider + "…";
             Request(new { op = "ask", repo, key, conversation = id, expected = thread, provider, text,
                           localChat = id != null && provider != "codex", trust = true, progress = true,
-                          streamSpeech = true, grill = step }, "answer", delegate(Map result) {
+                          streamSpeech = true, grill = step, annotation }, "answer", delegate(Map result) {
+                annotation = null;
                 if (id != null) {
                     string returned = Bridge.Text(result, "thread");
                     if (String.IsNullOrEmpty(returned) || (provider == "codex" && thread != null && returned != thread)) {
@@ -568,7 +612,7 @@ namespace Flow
                 internalDraft = false;
                 Accept(text, Bridge.Text(result, "text"), step);
                 log.ScrollToEnd();
-                if (automatic || aloud.IsChecked == true) Speak(automatic);
+                if (automatic || voiceChat.IsChecked == true || aloud.IsChecked == true) Speak(automatic || voiceChat.IsChecked == true);
             });
         }
 
@@ -677,7 +721,7 @@ namespace Flow
             Voice.Speak(spoken, delegate {
                 if (token != generation) return;
                 pause.IsEnabled = false;
-                if (loop && automatic && Active()) Record();
+                if (loop && (automatic || voiceChat.IsChecked == true) && Active()) Record(true);
                 else Disarm();
             });
         }
@@ -693,7 +737,7 @@ namespace Flow
             Record();
         }
 
-        void Record()
+        void Record(bool afterPlayback = false)
         {
             if (listening) {
                 listening = false;
@@ -702,12 +746,13 @@ namespace Flow
                 Update();
                 return;
             }
+            timer.Stop();
             StopPlayback();
             busy = listening = true;
             status.Text = automatic ? "Hands-free · Listening…" : "Listening… Finish to review your question.";
             Update();
             int token = ++generation;
-            current = Voice.Record(automatic, delegate(string text) {
+            current = Voice.Record(automatic || voiceChat.IsChecked == true, delegate(string text) {
                 if (token != generation) return;
                 busy = listening = false;
                 current = null;
@@ -737,7 +782,7 @@ namespace Flow
                 busy = listening = false;
                 Disarm();
                 status.Text = error;
-            });
+            }, afterPlayback);
         }
     }
 }

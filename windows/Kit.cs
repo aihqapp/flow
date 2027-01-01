@@ -42,6 +42,13 @@ namespace Flow {
                 BorderBrush=Color("#CFD6D6"), AcceptsReturn=multi, VerticalContentAlignment=multi?VerticalAlignment.Top:VerticalAlignment.Center,
                 VerticalScrollBarVisibility=multi?ScrollBarVisibility.Auto:ScrollBarVisibility.Hidden,
                 TextWrapping=multi?TextWrapping.Wrap:TextWrapping.NoWrap };
+            Brush placeholder = new VisualBrush(new TextBlock {
+                Text=hint, Foreground=Color("#616A6B"), Margin=new Thickness(9,6,5,5), Background=Brushes.White
+            }) { Stretch=Stretch.None, AlignmentX=AlignmentX.Left, AlignmentY=multi?AlignmentY.Top:AlignmentY.Center };
+            Action update = delegate { box.Background=box.Text.Length==0 && !box.IsKeyboardFocused ? placeholder : Brushes.White; };
+            box.TextChanged += delegate { update(); };
+            box.IsKeyboardFocusedChanged += delegate { update(); };
+            update();
             AutomationProperties.SetName(box,hint);
             return box;
         }

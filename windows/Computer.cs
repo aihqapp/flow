@@ -19,6 +19,10 @@ namespace Flow
         [DllImport("kernel32.dll")] static extern uint GetCurrentProcessId();
         IntPtr window;
         public uint Pid { get; private set; }
+        public bool IsWorkspace() {
+            uint process;
+            return GetWindowThreadProcessId(GetForegroundWindow(),out process) != 0 && process == GetCurrentProcessId();
+        }
         public bool Check()
         {
             IntPtr foreground = GetForegroundWindow();
@@ -138,6 +142,7 @@ namespace Flow
             Change(Stage.Idle, "Ready for a reviewed task");
         }
 
+        public bool IsFloating { get { return floating != null; } }
         public void Float()
         {
             if (floating != null) { floating.Activate(); return; }
@@ -331,15 +336,28 @@ namespace Flow
         void SwitchToTarget(Action run)
         {
             Change(Stage.Working, "Switch to the target window now · 3");
-            int current = turn, remaining = 3;
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            int current = turn, remaining = 30;
+            bool selected = false;
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
             timer.Tick += delegate {
-                if (turn == current && --remaining > 0) {
-                    status.Text = "Keep the target in front · " + remaining;
+                if (turn != current) { timer.Stop(); return; }
+                // Allow one transition from Flow. Once a target is observed,
+                // don't accept a switch away and back during the countdown.
+                if (selected || !target.IsWorkspace()) {
+                    if (!target.Check()) {
+                        timer.Stop();
+                        Cancel();
+                        status.Text = "Target changed. Start a new task.";
+                        return;
+                    }
+                    selected = true;
+                }
+                if (--remaining > 0) {
+                    if (remaining % 10 == 0)
+                        status.Text = (selected ? "Keep the target in front · " : "Switch to the target window now · ") + remaining / 10;
                     return;
                 }
                 timer.Stop();
-                if (turn != current) return;
                 if (target.Check()) run();
                 else {
                     Cancel();

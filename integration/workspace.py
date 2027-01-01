@@ -1,6 +1,29 @@
 """Connect the staged Windows voice host to its bundled Flow workspace."""
 
 from pathlib import Path
+import subprocess
+
+
+def voice(dest: Path) -> None:
+    """Use Flow's pause slicing and playback boundary with the Windows service."""
+    here = Path(__file__).resolve().parent
+    subprocess.run(
+        ["git", "apply", "--no-index", "--whitespace=error", "-"],
+        input=(here / "windows-voice.patch").read_bytes().replace(b"\r\n", b"\n"),
+        cwd=dest,
+        check=True,
+    )
+    source = (here / "flow_voice_chat.rs").read_text(encoding="utf-8")
+    # The Mac recognition worker above this impl is AppKit-host specific.
+    shared = source[source.index("impl DictationCapture {"):]
+    imports = source[:source.index("use crate::parakeet")].replace(", audio::DictationAudio", "").replace(
+        "context::ContextSnapshot, ", ""
+    )
+    onset = next(line for line in source.splitlines() if line.startswith("const ONSET_WINDOWS:"))
+    (dest / "src/dictation/voice_chat.rs").write_text(
+        imports + onset + "\n\n" + shared, encoding="utf-8", newline="\n"
+    )
+
 
 
 _WINDOWS = r'''
@@ -74,6 +97,7 @@ def stage(dest: Path) -> None:
     if not (src / "flow_profile.rs").is_file():
         raise ValueError("Expected a staged Flow host")
 
+    voice(dest)
     sidebar = src / "rune_ui/sidebar.rs"
     host = src / "windows/rune.rs"
     changes = {}

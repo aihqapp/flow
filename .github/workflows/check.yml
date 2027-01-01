@@ -223,11 +223,16 @@ jobs:
           $env:HEX_COMMIT = (Get-Content integration/source.lock | Select-String '^commit=').Line.Substring(7)
           Set-Location target/voice
           cargo +stable build --locked --bin hex
+          if ($LASTEXITCODE) { throw "Windows host compilation failed" }
+          cargo +stable test --locked --bin hex voice_
       - name: Validate unsigned MSIX and every extracted payload
         run: |
           foreach ($version in "0.1.0.0","0.1.0.1") {
             ./scripts/windows-package.ps1 -HostBinary target/voice/target/debug/hex.exe -Destination "target/$version" -Version $version
           }
+      - name: Check Windows attachment privacy
+        shell: powershell
+        run: ./scripts/windows-annotation-smoke.ps1 target/0.1.0.1/expanded
       - name: Exercise packaged Windows Ask with a disposable provider
         run: pwsh -NoProfile -File scripts/windows-workspace-smoke.ps1 target/0.1.0.1/expanded
       - name: Test temporary signing, registration, upgrade and removal

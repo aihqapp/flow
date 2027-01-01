@@ -71,13 +71,16 @@ synthetic package revision upgrade and a headless render. Both packages
 are for validation only. Use `desktop/build.sh` and
 `desktop/tests/rebuild.sh` on macOS.
 
-## Windows workspace · 0.1.7 development build
+## Windows workspace · 0.1.8 development build
 
 After onboarding, open **Flow Ask** or **Computer Use** in the sidebar
 or tray. Both open the same native workspace. Switching panes stops active
 work. Choose a trusted Git checkout in Ask and an installed AI CLI. Enter
 a lowercase chat name to save a conversation. A blank name asks once.
-Review the project, provider and sharing scope before checking trust. Model
+Review the project, provider and sharing scope before checking trust.
+Voice chat detects pauses and waits for Send on each turn. A named Codex
+chat accepts a reviewed, locally edited PNG up to 1 MiB. Attachments
+require manual Send and are cleared on project, chat or provider changes. Model
 settings affect the selected CLI. Hands-free mode sends after four seconds,
 then speaks the reply. Switch windows or cancel to stop. Speak and Finish
 let you review text manually. Project path and pin preference use current-user
@@ -97,8 +100,13 @@ CLI and private synthetic session under a temporary profile. The packaged
 and installed builds both passed trust, saved chat, resume, cancellation
 and restart checks. A synthetic WAV through the installed host and local
 Parakeet produced the intended sentence in Ask. Short captures wholly
-inside the looping fixture's silence returned no words. The test provider
-answered and Windows playback accepted pause, resume and stop. Physical
+inside the looping fixture's silence returned no words. Automatic capture initially
+failed with HTTP 404 because the Windows service lacked the voice-pause
+route. The staging patch binds a pause reply to the active owner and
+shares the playback boundary and slicing logic with the Mac implementation.
+The synthetic first turn and playback follow-up both passed. Hands-free
+sent after the countdown, played the reply and listened again until Cancel.
+The test provider answered and Windows playback accepted pause, resume and stop. Physical
 mic capture, acoustic interruption and a live provider remain unverified.
 
 The installed workspace opened a loopback page after review and returned

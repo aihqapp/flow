@@ -115,10 +115,10 @@ namespace Flow {
 
     public static class Voice {
         static SpeechSynthesizer speaker;
-        public static Session Record(bool autoFinish, Action<string> result, Action<string> error) {
+        public static Session Record(bool autoFinish, Action<string> result, Action<string> error, bool afterPlayback = false) {
             Stop();
             bool received = false;
-            return Bridge.Run(new {op="record", autoFinish=autoFinish}, e => {
+            return Bridge.Run(new {op="record", autoFinish, afterPlayback}, e => {
                 string kind = Bridge.Text(e,"event");
                 if (kind == "transcript" || kind == "error" || kind == "cancelled") {
                     received = true;
