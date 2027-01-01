@@ -303,7 +303,7 @@ fn startup_refuses_a_missing_protocol_without_continuing() -> Result<()> {
 fn cold_start_is_separate_from_download_policy() -> Result<()> {
     let (client, mut peer) = Stream::pair()?;
     let pipe = Pipe::connect(client.try_clone()?, client)?;
-    let worker = thread::spawn(move || -> Result<()> {
+    let worker = thread::spawn(move || -> Result<Stream> {
         let mut reader = BufReader::new(peer.try_clone()?);
         for (id, method) in [
             (1, "Browser.getVersion"),
@@ -323,10 +323,12 @@ fn cold_start_is_separate_from_download_policy() -> Result<()> {
             };
             write!(peer, "{}\0", json!({"id":id,"result":result}))?;
         }
-        Ok(())
+        // A real browser stays connected after acknowledging the policy.
+        // Closing now races the reader's disconnect signal against the reply.
+        Ok(peer)
     });
     let result = startup(pipe);
-    worker.join().unwrap()?;
+    let _peer = worker.join().unwrap()?;
     result?;
     Ok(())
 }
