@@ -80,7 +80,10 @@ its own microphone lifetime and interruption rules.
 - Ask formats Markdown from all supported CLIs. Read aloud plays one
   answer with pause, resume and replay. Voice chat keeps listening through
   noise checks. Review each draft before Send. Leaving the chat or pane
-  ends the loop.
+  ends the loop. On macOS, users can preview and choose an Apple voice
+  or Kanti Tiny and opt into streaming supported replies. The
+  [voice benchmark record](voice-benchmarks.md) explains why the
+  experimental pause detectors stayed out of the app.
 - **Hands-free conversation** is an optional Mac Lab. Starting it in Ask
   lets speech interrupt playback and sends spoken questions automatically
   after a brief preview. Further speech extends the question. Cancel keeps
