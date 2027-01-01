@@ -120,6 +120,24 @@ $merge.Invoke($from,@($device,$empty,$records))
 $text=$serialize.Invoke($null,@((Read-PlanField $from Outgoing)))
 if($text -match 'private-') {throw 'Private engine fields reached the replica'}
 $records['A']=$read.Invoke($null,@($text))
+$withoutDocs=$destination.Replace(',{"name":"Docs","transformations":["local-tool"],"post_processing":{"enabled":true,"model":"local-model"}}','')
+$safe=New-Plan $withoutDocs
+$merge.Invoke($safe,@($other,$empty,$records))
+$ordered=$hostPatch.Invoke($safe,@())['dictation_processing.modes']
+if($ordered[0].name -ne 'Docs' -or $ordered[1].name -ne 'Local'){throw 'Portable ordering failed'}
+$destination=$destination.Replace('{"name":"Local"},{"name":"Docs"', '{"name":"Docs","applications":["test"],"browser_hosts":["local.invalid"]').Replace('"local-model"}}]', '"local-model"}},{"name":"Local"}]')
+foreach ($unsafe in @(
+    $destination.Replace('local.invalid','other.invalid').Replace('"enabled":true','"enabled":false'),
+    $destination.Replace('["test"]','["another"]').Replace('["local-tool"]','[]')
+)) {
+    $guard=New-Plan $unsafe
+    $merge.Invoke($guard,@($other,$empty,$records))
+    $blocked=$false
+    try { $null=$hostPatch.Invoke($guard,@()) } catch {
+        $blocked=$_.Exception.GetBaseException().Message -like 'Sync paused. Review local commands*'
+    }
+    if(!$blocked){throw 'Remote routing reached a private command or provider'}
+}
 $to=New-Plan $destination
 $include.Invoke($to,@($empty))
 $merge.Invoke($to,@($other,$empty,$records))
@@ -143,7 +161,7 @@ $include.Invoke($edited,@($read.Invoke($null,@('{"Draft":"New"}'))))
 $merge.Invoke($edited,@($other,(Read-PlanField $to Baseline),$records))
 $published=(Read-PlanField $edited Outgoing).edits
 if($published['mode/Docs'].value.mode._0.style -ne 'notes' -or $published['prompt/Draft'].value.choice._0 -ne 'New') {throw 'Style lost on edit'}
-$delete=New-Plan ($destination.Replace(',{"name":"Docs","transformations":["local-tool"],"post_processing":{"enabled":true,"model":"local-model"}}','').Replace(':35',':43').Replace(':0.5',':0.25'))
+$delete=New-Plan ($withoutDocs.Replace(':35',':43').Replace(':0.5',':0.25'))
 $include.Invoke($delete,@($empty))
 $merge.Invoke($delete,@($other,(Read-PlanField $to Baseline),$records))
 $revisions=(Read-PlanField $delete Outgoing).edits
@@ -151,7 +169,7 @@ foreach($key in 'mode/Docs','prompt/Draft'){
     if(!$revisions.ContainsKey($key) -or $revisions[$key].ContainsKey('value') -or $revisions[$key].seen.Count -ne 2) {throw 'Missing deletion clock'}
 }
 $records['B']=Read-PlanField $delete Outgoing
-$return=New-Plan $sourceProfile
+$return=New-Plan ($sourceProfile.Replace(',"private-command"','').Replace('"enabled":true','"enabled":false'))
 $include.Invoke($return,@($read.Invoke($null,@('{"Draft":"A\nB"}'))))
 $merge.Invoke($return,@($device,(Read-PlanField $from Baseline),$records))
 if((Read-PlanField $return Target).ContainsKey('prompt/Draft') -or $hostPatch.Invoke($return,@())['dictation_processing.modes'][0].name -ne 'Local') {throw 'Deletion did not reach source'}

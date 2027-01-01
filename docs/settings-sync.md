@@ -38,6 +38,9 @@ survives edits but the Windows engine does not apply those presets. Windows
 does not yet contribute usage totals or run Transform from this library.
 Shortcut keys, history, permissions, provider settings, commands and credentials
 stay local. Each computer updates only its own v2 replica.
+If a remote update changes app rules or mode order while a local mode uses
+a custom command or an enabled rewrite provider, sync pauses before applying
+or publishing changes. Review routing and permissions locally before retrying.
 The Windows checkpoint and local preference backup use current-user DPAPI.
 A successful read-only check does not verify a live two-way transfer.
 

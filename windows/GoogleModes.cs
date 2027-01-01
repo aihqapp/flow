@@ -109,6 +109,20 @@ namespace Flow {
             return result;
         }
         internal Map HostPatch() {
+            // Routing also depends on precedence and on fallback to the
+            // global mode. A remote change must never silently redirect
+            // dictation to an existing local executable or rewrite service.
+            bool routing=Patch.ContainsKey("modeOrder");
+            foreach(var pair in Patch.Where(p=>p.Key=="global" || p.Key.StartsWith("mode/",StringComparison.Ordinal))) {
+                var before=Bridge.Get(Local,pair.Key) as Map;
+                var after=pair.Value as Map;
+                if(before==null || after==null || !SameValue(before["applications"],after["applications"]) ||
+                    !SameValue(before["hosts"],after["hosts"])) routing=true;
+            }
+            if(routing && originals.Values.Cast<Map>().Any(m=>
+                Items(m,"transformations").Any(t=>!Builtins.Contains(t)) ||
+                Object.Equals(Bridge.Get(Bridge.Get(m,"post_processing"),"enabled"),true)))
+                throw new SyncError("Sync paused. Review local commands and enabled rewrite providers before syncing changes to app rules or mode order.");
             var changes=HostOnly(Patch);
             if(changes.Remove("global")) changes[Global]=ApplyMode("global");
             bool reorder=changes.Remove("modeOrder");
