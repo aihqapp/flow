@@ -36,6 +36,8 @@ jobs:
         run: cargo +stable clippy --locked --all-targets -- -D warnings
       - &test
         run: cargo +stable test --locked
+      - name: Check isolated browser guards and editor integrity
+        run: node --test src/computer/browser/planned/guard.test.js
       - name: Build Linux helpers
         run: cargo +stable build --locked --release
       - name: Smoke test isolated Linux helpers
@@ -155,6 +157,8 @@ jobs:
       - *fmt
       - *clippy
       - *test
+      - name: Check isolated browser guards and editor integrity
+        run: node --test src/computer/browser/planned/guard.test.js
       - name: Build both MSVC helpers
         run: cargo +stable build --release --locked --bins
       - name: Smoke test isolated Windows helpers

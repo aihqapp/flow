@@ -1,3 +1,5 @@
 upstream/hex/** -text -whitespace linguist-vendored
 desktop/kanti/engine/* -text -whitespace linguist-vendored
 integration/*.patch -whitespace
+# Browser CSP pins require identical editor bytes on every checkout.
+src/computer/browser/editor/*.js text eol=lf
