@@ -85,6 +85,9 @@ struct Target {
 }
 
 fn window(controller: &mut Controller, pid: u32) -> Result<Window> {
+    #[cfg(windows)]
+    let response = controller.request(json!({"cmd":"ax_windows","pid":pid}))?;
+    #[cfg(unix)]
     let response = controller.request(json!({"cmd":"ax_windows"}))?;
     let roots = response["roots"]
         .as_array()

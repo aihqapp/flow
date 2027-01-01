@@ -98,16 +98,23 @@ fn exact_scoped_protocol_and_single_approval() -> Result<()> {
     assert_eq!(fake.presses(), 0);
     task.approve()?;
     assert!(task.approve().is_err());
+    let list = |id: u32| {
+        #[cfg(windows)]
+        let frame = json!({"cmd":"ax_windows","id":id,"pid":42});
+        #[cfg(unix)]
+        let frame = json!({"cmd":"ax_windows","id":id});
+        frame
+    };
     assert_eq!(
         fake.requests(),
         vec![
             json!({"cmd":"health","id":1}),
-            json!({"cmd":"ax_windows","id":2}),
+            list(2),
             json!({"cmd":"ax_snapshot","pid":42,"max_nodes":MAX_NODES,"id":3}),
-            json!({"cmd":"ax_windows","id":4}),
-            json!({"cmd":"ax_windows","id":5}),
+            list(4),
+            list(5),
             json!({"cmd":"ax_snapshot","pid":42,"max_nodes":MAX_NODES,"id":6}),
-            json!({"cmd":"ax_windows","id":7}),
+            list(7),
             json!({"cmd":"ax_press","ref":"c2","id":8}),
         ]
     );

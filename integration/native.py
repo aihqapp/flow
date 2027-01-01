@@ -96,7 +96,7 @@ def windows(dest):
 
 def stage(dest):
     subprocess.run([sys.executable, "integration/export.py", dest], check=True)
-    patch = Path("integration/identity.patch").read_bytes().replace(b"\r\n", b"\n")
+    patch = (Path("integration/identity.patch").read_bytes() + Path("integration/hud.patch").read_bytes()).replace(b"\r\n", b"\n")
     subprocess.run(
         ["git", "apply", "--no-index", "--whitespace=error", "-"],
         input=patch,

@@ -1,0 +1,65 @@
+--- a/src/rune_hud.rs
++++ b/src/rune_hud.rs
+@@ -1183,7 +1183,7 @@
+     /// only when the HUD drew nothing since it started.
+     generation: u64,
+     /// The generation a release thread already waits on.
+-    releasing: Option<u64>,
++    releasing: Option<(u64, Instant)>,
+ }
+ 
+ /// The painter that draws `f`, made on its device, format, and blend space
+@@ -1225,24 +1225,40 @@
+ fn release_painter(gpu: &Arc<Mutex<GpuSlot>>) {
+     let mut slot = gpu.lock().unwrap_or_else(|error| error.into_inner());
+     let generation = slot.generation;
+-    if slot.painter.is_none() || slot.releasing == Some(generation) {
++    if slot.painter.is_none() || slot.releasing.is_some_and(|(g, _)| g == generation) {
+         return;
+     }
+-    slot.releasing = Some(generation);
+-    drop(slot);
+-    let slot = gpu.clone();
+-    let _ = std::thread::Builder::new()
++    // A later hide can only extend the deadline. Reuse the sleeper and let
++    // it recheck the current generation before releasing any GPU resources.
++    let pending = (generation, Instant::now() + PAINTER_IDLE);
++    if slot.releasing.replace(pending).is_some() {
++        return;
++    }
++    let gpu = gpu.clone();
++    if std::thread::Builder::new()
+         .name("hud-release".into())
+-        .spawn(move || {
+-            std::thread::sleep(PAINTER_IDLE);
+-            let mut slot = slot.lock().unwrap_or_else(|error| error.into_inner());
+-            if slot.generation == generation {
++        .spawn(move || loop {
++            let mut slot = gpu.lock().unwrap_or_else(|error| error.into_inner());
++            let Some((generation, deadline)) = slot.releasing else {
++                return;
++            };
++            if slot.generation != generation {
++                slot.releasing = None;
++                return;
++            }
++            let delay = deadline.saturating_duration_since(Instant::now());
++            if delay.is_zero() {
+                 slot.painter = None;
+-            }
+-            if slot.releasing == Some(generation) {
+                 slot.releasing = None;
+-            }
+-        });
++                return;
++            }
++            drop(slot);
++            std::thread::sleep(delay);
++        })
++        .is_err()
++    {
++        slot.releasing = None;
++    }
+ }
+ 
+ /// Writes the frame's dots through `painter` and draws them.

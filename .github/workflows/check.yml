@@ -174,10 +174,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libssl-dev libwayland-dev libxkbcommon-dev \
-            libxkbcommon-x11-dev libvulkan-dev glslc glslang-tools libx11-dev libx11-xcb-dev \
+            libxkbcommon-x11-dev libvulkan-dev glslc glslang-tools libx11-dev libx11-xcb-dev spirv-headers \
             libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev libfontconfig1-dev \
             libfreetype6-dev libdbus-1-dev libudev-dev libpipewire-0.3-dev clang libclang-dev \
-            libopenblas-dev cmake ninja-build pkg-config dpkg-dev desktop-file-utils
+            libopenblas-dev cmake ninja-build pkg-config dpkg-dev desktop-file-utils xvfb xauth mesa-vulkan-drivers
       - name: Build Flow and its verified speech host
         run: |
           cargo +stable build --release --locked --bins
@@ -188,3 +188,34 @@ jobs:
           cp target/debug/hex ../FlowVoice
       - name: Assemble, extract and smoke test the Debian package
         run: bash scripts/linux-package.sh target/FlowVoice target/release/flow target/release/flow-control
+
+      - name: Install, render, upgrade and remove on the disposable runner
+        run: bash .github/scripts/deb-smoke.sh target/flow-voice_*.deb
+
+  windows-package:
+    name: Windows voice host and MSIX
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      HEX_LOCAL_BUILD: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - *checkout
+      - *rust
+      - name: Stage the pinned Vulkan compiler without installing it
+        run: |
+          curl.exe --fail --location --retry 3 https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkansdk-windows-X64-1.4.370.0.exe -o "$env:RUNNER_TEMP/sdk.exe"
+          if ($LASTEXITCODE) { throw "SDK download failed" }
+          python .github/scripts/vulkan.py "$env:RUNNER_TEMP/sdk.exe" "$env:RUNNER_TEMP/sdk"
+      - run: cargo +stable build --release --locked --bins
+      - run: python integration/native.py target/voice
+      - name: Compile the staged Windows host
+        run: |
+          $env:VULKAN_SDK = "$env:RUNNER_TEMP/sdk"
+          $env:CMAKE_PREFIX_PATH = $env:VULKAN_SDK
+          $env:Path = "$env:VULKAN_SDK/Bin;$env:Path"
+          $env:HEX_COMMIT = (Get-Content integration/source.lock | Select-String '^commit=').Line.Substring(7)
+          Set-Location target/voice
+          cargo +stable build --locked --bin hex
+      - name: Validate unsigned MSIX and every extracted payload
+        run: ./scripts/windows-package.ps1 -HostBinary target/voice/target/debug/hex.exe -Destination target/validation

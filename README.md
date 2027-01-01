@@ -531,5 +531,6 @@ approval to verified completion. It does not time OCR, rendering or people.
 
 The default suite uses fixtures and a loopback test server. For real
 Flow Voice, Codex and controller trials using synthetic speech, follow the
-[compatibility procedure](docs/compatibility.md). Current platform code
-uses Unix process groups and file identities. Windows support is pending.
+[compatibility procedure](docs/compatibility.md). See the [platform matrix and native build steps](docs/platform-verification.md)
+for Windows MSVC, Linux and macOS. Windows and Linux packages are
+development builds of the voice host with the Flow helpers.

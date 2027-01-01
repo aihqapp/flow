@@ -4,13 +4,18 @@ use std::io::{self, BufRead, Read, Write};
 
 #[cfg(target_os = "macos")]
 mod control;
-#[cfg(target_os = "macos")]
+#[cfg(windows)]
+mod windows_control;
+#[cfg(windows)]
+use windows_control::Session;
+#[cfg(any(target_os = "macos", windows))]
+#[cfg_attr(windows, allow(dead_code))]
 #[path = "../privacy.rs"]
 mod privacy;
 #[cfg(target_os = "macos")]
 #[path = "../shortcut.rs"]
 mod shortcut;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[path = "../takeover.rs"]
 mod takeover;
 #[cfg(target_os = "macos")]
@@ -19,13 +24,13 @@ mod visual;
 #[cfg(target_os = "macos")]
 use control::Session;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 #[derive(Default)]
 struct Session {
     _private: (),
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 impl Session {
     fn request(&mut self, _: &Value) -> Result<Value, &'static str> {
         Err("unsupported_platform")
