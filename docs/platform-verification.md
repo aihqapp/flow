@@ -22,7 +22,10 @@ BLOCKED needs a resource or authorization. NOT TESTED makes no claim.
 | Dictation history, tray, notifications, login and themes | NOT TESTED | NOT TESTED | NOT TESTED |
 | Settings after payload swap and forced process exit | PASS | NOT TESTED | NOT TESTED |
 | Ask protocol, history and cancellation fixtures | PASS | PASS | PASS |
-| Ask workspace, formatted streaming, interviews, Grill me, speech and interruption | FAIL | NOT TESTED | FAIL |
+| Ask workspace, named conversation, restart, cancellation, synthetic voice and playback controls | PASS x64 fixture | NOT TESTED | FAIL |
+| Complete formatting, interview with live provider and voice interruption | FAIL | NOT TESTED | FAIL |
+| Reviewed browser and native button through installed workspace | PASS x64 fixtures | NOT TESTED | FAIL |
+| Complete floating conversation and general app actions | FAIL | NOT TESTED | FAIL |
 | Live providers, AI transforms and Google sync | BLOCKED opt-in | BLOCKED opt-in | BLOCKED opt-in |
 | Home, usage and Google workspace UI | FAIL | NOT TESTED | FAIL |
 | Reviewed native button, stale approval and sensitive targets | PASS limited Win32 fixture | NOT TESTED | FAIL no controller |
@@ -44,7 +47,7 @@ revision separately. The native writer fixture retains the same deadlines.
 Windows now checks for Media Foundation before starting video work.
 
 Windows and Linux stage the pinned Rune dictation UI with adjacent Flow
-helpers. The integrated Swift/AppKit Ask and Computer Use experience remains
+helpers. Windows adds a bundled WPF workspace. The Swift/AppKit interface remains
 Mac-specific. Windows uses Job Objects, local pipes, ACLs and Win32 controls.
 Unix retains process groups and Unix file identities. Linux has no hardware
 takeover signal in the shared controller. Do not rely on unattended input. Windows x64 uses
@@ -67,6 +70,49 @@ The MSIX combines a debug host with release helpers. Ubuntu checks a
 synthetic package revision upgrade and a headless render. Both packages
 are for validation only. Use `desktop/build.sh` and
 `desktop/tests/rebuild.sh` on macOS.
+
+## Windows workspace · 0.1.7 development build
+
+After onboarding, open **Flow Ask** or **Computer Use** in the sidebar
+or tray. Both open the same native workspace. Switching panes stops active
+work. Choose a trusted Git checkout in Ask and an installed AI CLI. Enter
+a lowercase chat name to save a conversation. A blank name asks once.
+Review the project, provider and sharing scope before checking trust. Model
+settings affect the selected CLI. Hands-free mode sends after four seconds,
+then speaks the reply. Switch windows or cancel to stop. Speak and Finish
+let you review text manually. Project path and pin preference use current-user
+DPAPI in the registry. Conversation content stays with the existing helper.
+
+Computer Use starts in a disposable browser. AI planning requires a separate
+sharing decision. Windows buttons requires a foreground window containing
+only standard push buttons. Switch to it within three seconds of sending
+and again after approving. **Start on desktop** floats the reviewed editor.
+Esc works while that window has focus. Pin keeps it above other windows.
+There is no global emergency stop or general desktop automation in this
+build. Do not use it for unattended tasks.
+
+Run `pwsh -NoProfile -File scripts/windows-workspace-smoke.ps1 <expanded-directory>`
+on an interactive Windows desktop with Git. It creates its own project,
+CLI and private synthetic session under a temporary profile. The packaged
+and installed builds both passed trust, saved chat, resume, cancellation
+and restart checks. A synthetic WAV through the installed host and local
+Parakeet produced the intended sentence in Ask. Short captures wholly
+inside the looping fixture's silence returned no words. The test provider
+answered and Windows playback accepted pause, resume and stop. Physical
+mic capture, acoustic interruption and a live provider remain unverified.
+
+The installed workspace opened a loopback page after review and returned
+its unique heading. Browser follow-up, pause, resume and finish passed.
+The Win32 fixture counted exactly one approved press. Missing focus
+stopped the first attempt. Two controller tests and 44 desktop and adapter
+tests passed. Chromium undo once stopped on an unconfirmed action. It passed
+alone and all five browser tests passed on rerun. The cause is unresolved.
+Do not retry an unconfirmed effect automatically.
+
+The unsigned per-user MSI upgraded 0.1.6 to 0.1.7. All six application
+files matched the expanded package. The onboarding marker and three model
+hashes matched, and settings.json remained absent on both sides. Repeat
+on an isolated profile with customized settings before release.
 
 ## Windows observations
 

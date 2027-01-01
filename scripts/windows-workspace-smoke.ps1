@@ -1,0 +1,144 @@
+﻿# Run in a fresh PowerShell process. Target only the bundled workspace launched here.
+param([Parameter(Mandatory)][string]$Layout)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$bin = (Resolve-Path -LiteralPath $Layout).Path
+$base = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$qa = Join-Path $base ("Flow café " + [guid]::NewGuid())
+$p = $null
+function Wait-Until($Condition,$Label) {
+    $deadline = [datetime]::UtcNow.AddSeconds(40)
+    while (!( & $Condition )) {
+        if ($p.HasExited -or [datetime]::UtcNow -gt $deadline) { throw "Failed waiting for $Label" }
+        Start-Sleep -Milliseconds 100
+    }
+}
+function Find-Control($Name) {
+    $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Name)
+    $w.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
+}
+function Set-Field($Name,$Value) {
+    (Find-Control $Name).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Value)
+}
+function Press-Control($Name) {
+    (Find-Control $Name).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+function Read-Chat {
+    $filter = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Document)
+    $doc = $w.FindFirst([Windows.Automation.TreeScope]::Descendants,$filter)
+    if (!$doc) { return "" }
+    $doc.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(512)
+}
+try {
+    New-Item -ItemType Directory $qa | Out-Null
+    foreach ($folder in 'tools','codex','AppData/Local','AppData/Roaming') {
+        New-Item -ItemType Directory "$qa/$folder" | Out-Null
+    }
+    git init --quiet "$qa/demo"
+    if ($LASTEXITCODE) { throw 'Could not create disposable checkout' }
+    $git = Split-Path (Get-Command git.exe).Source
+    $env:FLOW_ENGINE_DIR="$qa\engine"
+    $env:FLOW_DATA_DIR="$qa\data"
+    $env:CODEX_HOME="$qa\codex"
+    $env:USERPROFILE=$qa
+    $env:HOME=$qa
+    $env:APPDATA="$qa\AppData\Roaming"
+    $env:LOCALAPPDATA="$qa\AppData\Local"
+    $env:Path="$qa\tools;$git;$env:WINDIR\System32;$env:WINDIR"
+    @'
+using System;
+using System.IO;
+class Fixture {
+    static int Main(string[] args) {
+        int i = Array.IndexOf(args,"--output-last-message");
+        if(i<0) return 2;
+        var question=Console.In.ReadToEnd();
+        if(question.Contains("slow")) System.Threading.Thread.Sleep(20000);
+        Console.WriteLine("{\"type\":\"thread.started\",\"thread_id\":\"01930000-1111-7222-aaaa-deadbeef0000\"}");
+        File.WriteAllText(args[i+1],"**Blue notebook**\n\n" + (Array.IndexOf(args,"resume")>=0?"Resumed":"First reply") + " · café");
+        string answer = File.ReadAllText(args[i+1]);
+        const string id = "01930000-1111-7222-aaaa-deadbeef0000";
+        string turn = Array.IndexOf(args,"resume")>=0?"2":"1";
+        string cwd = @"\\?\" + Directory.GetCurrentDirectory();
+        string folder = Path.Combine(Environment.GetEnvironmentVariable("CODEX_HOME").Replace(@"\\?\",""),@"sessions\2026\12\27");
+        Directory.CreateDirectory(folder);
+        var path = Path.Combine(folder,"rollout-fixture-"+id+".jsonl");
+        var acl = new System.Security.AccessControl.FileSecurity();
+        var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+        acl.SetOwner(user);
+        acl.SetAccessRuleProtection(true,false);
+        acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(user,System.Security.AccessControl.FileSystemRights.FullControl,System.Security.AccessControl.AccessControlType.Allow));
+        var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+        using(var file=new FileStream(path,FileMode.OpenOrCreate, System.Security.AccessControl.FileSystemRights.FullControl, FileShare.None,4096,FileOptions.None,acl))
+        using(var log=new StreamWriter(file)) {
+            file.Seek(0,SeekOrigin.End);
+            if(turn=="1") log.WriteLine(json.Serialize(new {type="session_meta",payload=new {id,source="exec",cwd}}));
+            log.WriteLine(json.Serialize(new {type="event_msg",payload=new {type="task_started",turn_id=turn}}));
+            log.WriteLine(json.Serialize(new {type="turn_context",payload=new {turn_id=turn,cwd}}));
+            log.WriteLine(json.Serialize(new {type="event_msg",payload=new {type="item_completed",thread_id=id,turn_id=turn,item=new {type="UserMessage",content=new[]{new {type="text",text=question}}}}}));
+            log.WriteLine(json.Serialize(new {type="event_msg",payload=new {type="task_complete",turn_id=turn,last_agent_message=answer}}));
+        }
+        Console.WriteLine("{\"type\":\"turn.completed\"}");
+        return 0;
+    }
+}
+'@ | Set-Content "$qa/fixture.cs" -Encoding utf8
+    & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /r:System.Web.Extensions.dll /codepage:65001 "/out:$qa\tools\codex.exe" "$qa\fixture.cs"
+    if ($LASTEXITCODE) { throw 'Fixture compiler failed' }
+    $catalog = '{"op":"providers"}' | & "$bin/flow.exe" desktop | ConvertFrom-Json
+    if (($catalog.providers | Where-Object id -eq codex).path -ne "$qa\tools\codex.exe") { throw 'Fixture provider was not selected' }
+    $p = Start-Process "$bin/FlowWorkspace.exe" -ArgumentList ask -PassThru
+    Wait-Until { $p.Refresh(); $p.MainWindowTitle -eq 'Flow Ask' -and $p.MainWindowHandle -ne 0 } 'workspace'
+    $null = $p.WaitForInputIdle(10000)
+    Start-Sleep -Milliseconds 600
+    $w = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+    Wait-Until { (Find-Control 'Open').Current.IsEnabled } 'provider scan'
+    Set-Field 'Path to a trusted Git checkout' "$qa\demo"
+    Press-Control Open
+    Wait-Until { Find-Control Ready } 'project'
+    Set-Field 'Optional chat name' 'notebook'
+    foreach ($reply in 'First reply','Resumed','slow') {
+        Set-Field 'Ask about this project' "Synthetic question $reply"
+        if ((Find-Control Send).Current.IsEnabled) { throw 'Missing per-turn trust gate' }
+        (Find-Control 'I trust this checkout').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Press-Control Send
+        if ($reply -eq 'slow') {
+            Wait-Until { Get-Process codex -ErrorAction Ignore | Where-Object Path -eq "$qa\tools\codex.exe" } 'cancellable provider'
+            Press-Control Cancel
+            Wait-Until { Find-Control 'Stopped. Review the draft before sending.' } 'cancelled turn'
+            Start-Sleep -Milliseconds 750
+            if (Get-Process codex -ErrorAction Ignore | Where-Object Path -eq "$qa\tools\codex.exe") { throw 'Provider survived cancellation' }
+        } else {
+            Wait-Until { (Read-Chat).Contains("$reply · café") } $reply
+        }
+    }
+    if (!$p.CloseMainWindow() -or !$p.WaitForExit(10000)) { throw 'Could not close Ask' }
+    $p = Start-Process "$bin/FlowWorkspace.exe" -ArgumentList ask -PassThru
+    Wait-Until { $p.Refresh(); $p.MainWindowTitle -eq 'Flow Ask' -and $p.MainWindowHandle -ne 0 } 'restarted workspace'
+    $null = $p.WaitForInputIdle(10000)
+    Start-Sleep -Milliseconds 600
+    $w = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+    Wait-Until { (Find-Control 'Open').Current.IsEnabled } 'provider scan'
+    Set-Field 'Path to a trusted Git checkout' "$qa\demo"
+    Press-Control Open
+    Wait-Until { Find-Control Ready } 'reopened project'
+    $picker = Find-Control 'Saved conversations'
+    $container = $picker.GetCurrentPattern([Windows.Automation.ItemContainerPattern]::Pattern)
+    $entry = $container.FindItemByProperty($null,[Windows.Automation.AutomationElement]::NameProperty,'notebook · codex')
+    $entry.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-Until { (Read-Chat).Contains('Resumed · café') } 'saved history'
+    if ((Read-Chat).Contains('slow')) { throw 'Cancelled turn was saved' }
+    Press-Control 'Computer Use'
+    Wait-Until { Find-Control 'Ready for a reviewed task' } 'Computer Use'
+    'PASS Windows workspace, trust, Unicode, continuation, cancel and Computer Use'
+} finally {
+    if ($p -and !$p.HasExited) {
+        $null = $p.CloseMainWindow()
+        if (!$p.WaitForExit(10000)) { throw 'Workspace failed to exit' }
+    }
+    if (Test-Path -LiteralPath $qa) {
+        $resolved = (Resolve-Path -LiteralPath $qa).Path
+        if ($resolved -ne $qa -or [IO.Path]::GetDirectoryName($resolved) -ne $base.TrimEnd('\')) { throw 'Unexpected fixture directory' }
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+}

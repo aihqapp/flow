@@ -1,0 +1,447 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace Flow
+{
+    // Never enumerate, activate or inject input into other windows. The helper
+    // independently verifies the foreground window, process and controls.
+    internal sealed class ComputerTarget
+    {
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+        [DllImport("kernel32.dll")] static extern uint GetCurrentProcessId();
+        IntPtr window;
+        public uint Pid { get; private set; }
+        public bool Check()
+        {
+            IntPtr foreground = GetForegroundWindow();
+            uint process;
+            if (foreground == IntPtr.Zero || GetWindowThreadProcessId(foreground, out process) == 0 ||
+                process == 0 || process == GetCurrentProcessId()) return false;
+            if (window != IntPtr.Zero) return foreground == window && process == Pid;
+            window = foreground;
+            Pid = process;
+            return true;
+        }
+    }
+
+    public sealed class ComputerPane : Grid
+    {
+        enum Stage { Idle, Working, Consent, Review, Question, Paused }
+        readonly DockPanel panel = new DockPanel { Margin = new Thickness(14) };
+        readonly ComboBox mode = new ComboBox { MinWidth = 175, Padding = new Thickness(7, 4, 7, 4) };
+        readonly TextBlock status = Kit.Label("", 14, true);
+        readonly TextBlock guide = Kit.Label("", 13);
+        readonly TextBox response = new TextBox {
+            IsReadOnly = true, TextWrapping = TextWrapping.Wrap, BorderThickness = new Thickness(0),
+            FontSize = 15, Padding = new Thickness(12), VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+        readonly TextBox input = Kit.Field("Computer instruction", true);
+        readonly CheckBox pin = Option("Pin");
+        readonly CheckBox handsFree = Option("Hands-free");
+        readonly CheckBox read = Option("Read aloud");
+        readonly WrapPanel decisions = new WrapPanel();
+        readonly Button start, speak, submit;
+        Window floating;
+        Session helper, recording;
+        ComputerTarget target;
+        Stage stage;
+        string token, goal, controller;
+        int turn, audio;
+        bool speaking;
+        bool Native { get { return mode.SelectedIndex == 1; } }
+
+        static CheckBox Option(string title)
+        {
+            return new CheckBox { Content = title, VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, 6, 6, 6) };
+        }
+
+        void Add(UIElement item, Dock side)
+        {
+            DockPanel.SetDock(item, side);
+            panel.Children.Add(item);
+        }
+
+        public ComputerPane()
+        {
+            Children.Add(panel);
+            start = Kit.Btn("Start on desktop", Float, true);
+            Button stop = Kit.Btn("Stop", Cancel);
+            stop.Foreground = Brushes.Firebrick;
+            pin.Visibility = Visibility.Collapsed;
+            pin.IsChecked = Kit.Load("computerPin") != "off";
+            RoutedEventHandler changePin = delegate {
+                bool on = pin.IsChecked == true;
+                if (floating != null) floating.Topmost = on;
+                Kit.Save("computerPin", on ? "on" : "off");
+            };
+            pin.Checked += changePin;
+            pin.Unchecked += changePin;
+            mode.Items.Add("Browser · offline");
+            mode.Items.Add("Windows buttons");
+            mode.Items.Add("Browser · AI planner");
+            AutomationProperties.SetName(mode, "Computer Use mode");
+            mode.SelectedIndex = 0;
+            mode.SelectionChanged += delegate { Instructions(); };
+            Add(new WrapPanel { Children = { mode, start, pin, stop } }, Dock.Top);
+            guide.TextWrapping = TextWrapping.Wrap;
+            guide.Margin = new Thickness(0, 8, 0, 8);
+            Add(guide, Dock.Top);
+            status.TextWrapping = TextWrapping.Wrap;
+            status.Margin = new Thickness(0, 4, 0, 6);
+            Add(status, Dock.Top);
+            speak = Kit.Btn("Talk", Talk);
+            submit = Kit.Btn("Send", SendInput, true);
+            read.Unchecked += delegate { if (speaking) Silence(); };
+            handsFree.Click += delegate {
+                if (handsFree.IsChecked == true) ListenAgain();
+                else if (recording != null) Silence();
+            };
+            Add(new WrapPanel { Children = { submit, speak, handsFree, read } }, Dock.Bottom);
+            input.MinHeight = 50;
+            input.MaxHeight = 85;
+            input.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            input.PreviewKeyDown += (s, e) => {
+                if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None) {
+                    e.Handled = true;
+                    SendInput();
+                }
+            };
+            Add(input, Dock.Bottom);
+            Add(decisions, Dock.Bottom);
+            AutomationProperties.SetName(response, "Computer Use results and action review");
+            panel.Children.Add(response);
+            panel.PreviewKeyDown += (s, e) => {
+                if (e.Key == Key.Escape) { e.Handled = true; Cancel(); }
+            };
+            Instructions();
+        }
+
+        void Instructions()
+        {
+            Silence();
+            handsFree.IsChecked = false;
+            guide.Text = Native
+                ? "Use a window containing only standard Win32 buttons. Try “Click Blue then press Green”. Switch to it within three seconds of sending and again after approval."
+                : mode.SelectedIndex == 0
+                ? "Use a temporary browser without an AI planner. Try “Open https://example.org then read page”. Follow up with “Show controls”, “Undo last” or “Redo”."
+                : "Plan in a temporary browser with your configured CLI. Review the destination before sharing the request and page observations.";
+            response.Clear();
+            Change(Stage.Idle, "Ready for a reviewed task");
+        }
+
+        public void Float()
+        {
+            if (floating != null) { floating.Activate(); return; }
+            Children.Remove(panel);
+            start.Visibility = Visibility.Collapsed;
+            pin.Visibility = Visibility.Visible;
+            Rect work = SystemParameters.WorkArea;
+            floating = new Window {
+                Title = "Flow · Computer Use · Reviewed tasks", Content = panel, Background = Brushes.WhiteSmoke,
+                Width = 440, Height = Math.Min(530, work.Height), MinWidth = 390, MinHeight = 395,
+                Left = Math.Max(work.Left, work.Right - 460), Top = Math.Max(work.Top, work.Bottom - 550),
+                Topmost = pin.IsChecked == true, ShowActivated = false
+            };
+            var workspace = Window.GetWindow(this);
+            floating.Closed += delegate {
+                floating.Content = null;
+                floating = null;
+                pin.Visibility = Visibility.Collapsed;
+                start.Visibility = Visibility.Visible;
+                Children.Add(panel);
+                if (workspace != null && workspace.IsLoaded) workspace.Show();
+                Cancel();
+            };
+            floating.Show();
+            if (workspace != null) workspace.Hide();
+        }
+
+        public void Stop()
+        {
+            if (floating != null) floating.Close();
+            else Cancel();
+        }
+
+        void Change(Stage next, string message)
+        {
+            stage = next;
+            status.Text = message;
+            decisions.Children.Clear();
+            bool editable = next == Stage.Idle || next == Stage.Question || next == Stage.Paused;
+            mode.IsEnabled = next == Stage.Idle && recording == null;
+            input.IsEnabled = submit.IsEnabled = editable && recording == null;
+            speak.IsEnabled = editable;
+            speak.Content = recording == null ? "Talk" : "Finish voice";
+            submit.Content = next == Stage.Paused ? "Replan" : "Send";
+        }
+
+        void Silence()
+        {
+            audio++;
+            if (speaking) Voice.Stop();
+            speaking = false;
+            if (recording != null) {
+                recording.Cancel();
+                RestoreInput();
+            }
+        }
+
+        void Cancel()
+        {
+            handsFree.IsChecked = false;
+            Silence();
+            if (helper != null) helper.Cancel();
+            if (stage != Stage.Idle) response.Clear();
+            Reset("Stopped");
+        }
+
+        void Reset(string message)
+        {
+            Silence();
+            turn++;
+            helper = null;
+            target = null;
+            token = goal = controller = null;
+            Change(Stage.Idle, message);
+        }
+
+        void ListenAgain()
+        {
+            if (handsFree.IsChecked == true && !speaking && recording == null &&
+                (stage == Stage.Question || stage == Stage.Idle) && input.Text.Length == 0) Talk();
+        }
+
+        void Reply(string text)
+        {
+            response.Text = text;
+            response.ScrollToHome();
+            if (read.IsChecked != true || String.IsNullOrWhiteSpace(text)) { ListenAgain(); return; }
+            int current = ++audio;
+            speaking = true;
+            Voice.Speak(text, delegate {
+                if (audio != current) return;
+                speaking = false;
+                ListenAgain();
+            });
+        }
+
+        void RestoreInput()
+        {
+            recording = null;
+            input.IsEnabled = submit.IsEnabled = true;
+            mode.IsEnabled = stage == Stage.Idle;
+            speak.Content = "Talk";
+            status.Text = stage == Stage.Idle ? "Ready" : "Enter new instructions";
+        }
+
+        void Talk()
+        {
+            if (recording != null) { recording.Finish(); return; }
+            Silence();
+            int current = audio;
+            status.Text = "Listening…";
+            input.IsEnabled = submit.IsEnabled = mode.IsEnabled = false;
+            speak.Content = "Finish voice";
+            recording = Voice.Record(handsFree.IsChecked == true, text => {
+                if (audio != current) return;
+                RestoreInput();
+                string command = text.Trim().TrimEnd('.', '!', '?').ToLowerInvariant();
+                if (command == "stop" || command == "cancel") { Cancel(); return; }
+                if (command == "finish") {
+                    handsFree.IsChecked = false;
+                    if (stage == Stage.Question) Answer("Finish"); else Cancel();
+                    return;
+                }
+                bool empty = input.Text.Length == 0;
+                input.AppendText((empty ? "" : " ") + text);
+                if (empty && handsFree.IsChecked == true) SendInput();
+            }, message => {
+                if (audio != current) return;
+                RestoreInput();
+                handsFree.IsChecked = false;
+                status.Text = message;
+            });
+        }
+
+        void SendInput()
+        {
+            string text = input.Text.Trim();
+            if (!submit.IsEnabled || text.Length == 0) return;
+            Silence();
+            input.Clear();
+            if (stage == Stage.Question) { Answer(text); return; }
+            if (stage == Stage.Paused) {
+                if (Native) SwitchToTarget(delegate { Continue(new { op = "replan", token, text }); });
+                else Continue(new { op = "resume", text });
+                return;
+            }
+            goal = text;
+            response.Text = goal;
+            if (Native) {
+                target = new ComputerTarget();
+                try { controller = Bridge.Controller; }
+                catch (System.IO.IOException) { Reset("Check the bundled Flow controller installation."); return; }
+                catch (UnauthorizedAccessException) { Reset("Cannot access the bundled Flow controller."); return; }
+                StartHelper(new { op = "controller", controller });
+            } else if (mode.SelectedIndex == 0) Browser("offline");
+            else StartHelper(new { op = "providers" });
+        }
+
+        void Browser(string provider)
+        {
+            StartHelper(new { op = "browser", text = goal, provider });
+        }
+
+        void StartHelper(object request)
+        {
+            int current = ++turn;
+            Change(Stage.Working, "Preparing…");
+            helper = Bridge.Run(request, item => {
+                if (turn == current) Receive(item);
+            }, error => {
+                if (turn == current) {
+                    handsFree.IsChecked = false;
+                    Reset(error ?? "The helper closed before confirming the result.");
+                }
+            });
+        }
+
+        void Continue(object command)
+        {
+            Change(Stage.Working, "Working…");
+            token = null;
+            helper.Send(command);
+        }
+
+        void Answer(string text)
+        {
+            Silence();
+            Continue(new { op = "answer", token, text });
+        }
+
+        void SwitchToTarget(Action run)
+        {
+            Change(Stage.Working, "Switch to the target window now · 3");
+            int current = turn, remaining = 3;
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            timer.Tick += delegate {
+                if (turn == current && --remaining > 0) {
+                    status.Text = "Keep the target in front · " + remaining;
+                    return;
+                }
+                timer.Stop();
+                if (turn != current) return;
+                if (target.Check()) run();
+                else {
+                    Cancel();
+                    status.Text = "Target unavailable or changed. Start a new task.";
+                }
+            };
+            timer.Start();
+        }
+
+        void Receive(Dictionary<string, object> item)
+        {
+            string kind = Bridge.Text(item, "event"), text = Bridge.Text(item, "text");
+            token = Bridge.Text(item, "token");
+            if (kind == "error" || kind == "cancelled") {
+                handsFree.IsChecked = false;
+                response.Text = text;
+                Reset(kind == "error" ? "Task failed" : "Stopped");
+            } else if (kind == "result") {
+                Reset("Finished");
+                Reply(text);
+            } else if (kind == "providers") {
+                turn++;
+                helper = null;
+                string provider = Bridge.Text(item, "selected");
+                if (String.IsNullOrEmpty(provider)) { Reset("Choose a provider in settings."); return; }
+                Change(Stage.Consent, "Share this task and browser observations with " + provider + "?");
+                decisions.Children.Add(Kit.Btn("Share with " + provider, delegate { Browser(provider); }));
+            } else if (kind == "ready") {
+                turn++;
+                helper = null;
+                string identity = Bridge.Text(item, "identity");
+                SwitchToTarget(delegate {
+                    StartHelper(new { op = "computer", controller, identity, pid = target.Pid, text = goal });
+                });
+            } else if (kind == "paused" || (kind == "progress" && true.Equals(Bridge.Get(item, "paused")))) {
+                Change(Stage.Paused, "Paused · Resume or enter new instructions");
+                response.Text = text;
+                decisions.Children.Add(Kit.Btn("Resume", delegate {
+                    Silence();
+                    if (Native) SwitchToTarget(delegate { Continue(new { op = "resume", token }); });
+                    else Continue(new { op = "resume" });
+                }));
+            } else if (kind == "progress") {
+                Change(Stage.Working, text);
+                if (!Native) decisions.Children.Add(Kit.Btn("Pause", delegate { Continue(new { op = "pause" }); }));
+            } else if (kind == "question") {
+                Change(Stage.Question, "Ready for a follow-up");
+                decisions.Children.Add(Kit.Btn("Finish", delegate { handsFree.IsChecked = false; Answer("Finish"); }));
+                decisions.Children.Add(Kit.Btn("Pause", delegate { Silence(); Continue(new { op = "pause" }); }));
+                Reply(text);
+            } else if (kind == "preview" || kind == "approval") {
+                Review(item, text);
+            } else {
+                Cancel();
+                status.Text = "Unexpected helper response. Task stopped.";
+            }
+        }
+
+        void Review(Dictionary<string, object> item, string text)
+        {
+            if (String.IsNullOrEmpty(token) || String.IsNullOrWhiteSpace(text)) {
+                Cancel();
+                status.Text = "Missing review details. Task stopped.";
+                return;
+            }
+            Change(Stage.Review, "Review the next action");
+            if (Native) {
+                object[] steps = Bridge.Get(item, "steps") as object[];
+                if (steps != null) text += "\n\nPlan\n" + String.Join("\n", steps);
+                text += "\n\nAfter approval, switch back to the same window.";
+            } else {
+                object[] actions = Bridge.Get(item, "actions") as object[];
+                if (actions == null || actions.Length != 1 ||
+                    String.IsNullOrEmpty(Bridge.Text(actions[0], "details"))) {
+                    Cancel();
+                    status.Text = "Missing browser action details. Task stopped.";
+                    return;
+                }
+                text = Bridge.Text(actions[0], "details") + "\n\nPage\n" + text;
+            }
+            response.Text = text;
+            response.ScrollToHome();
+            string reviewToken = token;
+            Button approve = Kit.Btn("Approve once", delegate {
+                if (stage != Stage.Review || token != reviewToken) return;
+                if (Native) SwitchToTarget(delegate { Continue(new { op = "approve", token = reviewToken }); });
+                else Continue(new { op = "approve", token = reviewToken });
+            }, true);
+            decisions.Children.Add(approve);
+            // A double-click on the previous decision must never confirm the next one.
+            approve.IsEnabled = false;
+            var delay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(System.Windows.Forms.SystemInformation.DoubleClickTime) };
+            delay.Tick += delegate {
+                delay.Stop();
+                approve.IsEnabled = stage == Stage.Review && reviewToken == token;
+            };
+            delay.Start();
+            if (!Native) decisions.Children.Add(Kit.Btn("Skip", delegate { Continue(new { op = "deny", token }); }));
+            decisions.Children.Add(Kit.Btn("Pause", delegate {
+                if (Native) Continue(new { op = "pause", token });
+                else Continue(new { op = "pause" });
+            }));
+        }
+    }
+}

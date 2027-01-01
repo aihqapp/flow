@@ -42,6 +42,7 @@ $package = "$root/$name-$Version-x64.msi"
       <File Id="HostExe" Source="`$(var.Payload)\FlowVoice.exe"/>
       <File Id="Helper" Source="`$(var.Payload)\flow.exe"/>
       <File Id="Controller" Source="`$(var.Payload)\flow-control.exe"/>
+      <File Id="Workspace" Source="`$(var.Payload)\FlowWorkspace.exe"/>
       <File Id="License" Source="`$(var.Payload)\LICENSE"/>
       <File Id="Notices" Source="`$(var.Payload)\THIRD_PARTY_NOTICES.md"/>
       <RegistryValue Root="HKCU" Key="Software\aihqapp\$name\Installer" Name="Version" Type="string" Value="[ProductVersion]" KeyPath="yes"/>

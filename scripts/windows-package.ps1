@@ -13,6 +13,7 @@ if (!$tool) { throw "Windows SDK MakeAppx is required" }
 if (Test-Path -LiteralPath $Destination) { throw "Choose a fresh output directory" }
 $root = (New-Item -ItemType Directory -Path $Destination).FullName
 $layout = (New-Item -ItemType Directory -Path "$root/layout").FullName
+& "$PSScriptRoot/windows-workspace.ps1" -Output "$layout/FlowWorkspace.exe"
 Copy-Item -LiteralPath $HostBinary -Destination "$layout/FlowVoice.exe"
 foreach ($file in "flow.exe","flow-control.exe") {
     Copy-Item -LiteralPath "$Helpers/$file" -Destination $layout
