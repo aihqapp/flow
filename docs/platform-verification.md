@@ -30,7 +30,8 @@ BLOCKED needs a resource or authorization. NOT TESTED makes no claim.
 | Home, usage and Google workspace UI | FAIL | NOT TESTED | FAIL |
 | Reviewed native button, stale approval and sensitive targets | PASS limited Win32 fixture | NOT TESTED | FAIL no controller |
 | Browser helper with disposable local pages | PASS visible Chromium | NOT TESTED | NOT TESTED |
-| Screen understanding, general keyboard and mouse actions, floating follow-ups and emergency stop | FAIL | NOT TESTED | FAIL |
+| Screen understanding, general keyboard and mouse actions and cross-app floating follow-ups | FAIL | NOT TESTED | FAIL |
+| Global Computer Use stop registration, conflict and cancellation message | PASS x64 fixture | NOT TESTED | NOT TESTED |
 | Private storage and process cleanup tests | PASS | PASS | PASS |
 | OS credential store and permission prompts | NOT TESTED | NOT TESTED | NOT TESTED |
 | Network interruption during real session | NOT TESTED | NOT TESTED | NOT TESTED |
@@ -71,7 +72,7 @@ synthetic package revision upgrade and a headless render. Both packages
 are for validation only. Use `desktop/build.sh` and
 `desktop/tests/rebuild.sh` on macOS.
 
-## Windows workspace · 0.1.10 development build
+## Windows workspace · 0.1.12 development build
 
 After onboarding, open **Flow Ask** or **Computer Use** in the sidebar
 or tray. Both open the same native workspace. Switching panes stops active
@@ -98,8 +99,13 @@ A manual recording blocked enabling automatic submission mid-turn.
 Test physical lock and reconnect separately. The packaged browser smoke
 test covers cancellation before approval, floating readback, pause, resume
 and finish with a loopback-only page.
-There is no global emergency stop or general desktop automation in this
-build. Do not use it for unattended tasks.
+While Computer Use is open, **Ctrl+Shift+F11** stops the current task
+from another window on the same desktop. Check the registration indicator.
+If another program owns the shortcut, use Stop or focus Flow and press Esc.
+Stopping cannot reverse an action already dispatched. The packaged test
+checks a conflict and delivers WM_HOTKEY to the hidden owner during floating
+review. Verify physical key delivery separately. General desktop automation
+remains incomplete. Do not use this build for unattended tasks.
 
 Run `pwsh -NoProfile -File scripts/windows-workspace-smoke.ps1 <expanded-directory>`
 on an interactive Windows desktop with Git. It creates its own project,
@@ -129,9 +135,11 @@ a reader attached. A bounded worker now delivers preview events in order.
 The packaged UI test holds the test CLI open until the first preview is
 visible, rejects commentary in that preview and checks the saved turn count.
 If previews back up, the helper can discard intermediate activity and
-stop the speech preview without dropping the validated answer.
+stop the speech preview without dropping the validated answer. A saturated
+queue retains the latest cumulative activity before finishing. ARM64 CI
+exposed stale activity after a burst on the previous implementation.
 
-The unsigned per-user MSI upgraded 0.1.6 through 0.1.7 and 0.1.8 and 0.1.9 to 0.1.10. All six application
+The unsigned per-user MSI upgraded 0.1.6 through 0.1.10 to 0.1.12. All six application
 files matched the expanded package. The onboarding marker and three model
 hashes matched, and settings.json remained absent on both sides. A separate
 fixture installation preserved a nondefault release-microphone preference

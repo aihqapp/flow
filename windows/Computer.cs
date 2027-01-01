@@ -43,6 +43,12 @@ namespace Flow
         readonly ComboBox mode = new ComboBox { MinWidth = 175, Padding = new Thickness(7, 4, 7, 4) };
         readonly TextBlock status = Kit.Label("", 14, true);
         readonly TextBlock guide = Kit.Label("", 13);
+        readonly TextBlock shortcut = Kit.Label("", 13, true);
+        public void ShowShortcut(bool armed)
+        {
+            shortcut.Text = armed ? "Stop anywhere · Ctrl+Shift+F11" : "Global stop unavailable · Use Stop or focus Flow and press Esc";
+        }
+        public void EmergencyStop() { Cancel(); }
         readonly TextBox response = new TextBox {
             IsReadOnly = true, TextWrapping = TextWrapping.Wrap, BorderThickness = new Thickness(0),
             FontSize = 15, Padding = new Thickness(12), VerticalScrollBarVisibility = ScrollBarVisibility.Auto
@@ -118,6 +124,8 @@ namespace Flow
             mode.SelectedIndex = 0;
             mode.SelectionChanged += delegate { Instructions(); };
             Add(new WrapPanel { Children = { mode, start, pin, stop } }, Dock.Top);
+            shortcut.TextWrapping = TextWrapping.Wrap;
+            Add(shortcut, Dock.Top);
             guide.TextWrapping = TextWrapping.Wrap;
             guide.Margin = new Thickness(0, 8, 0, 8);
             Add(guide, Dock.Top);

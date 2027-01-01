@@ -144,8 +144,27 @@ class Fixture {
     Wait-Until { (Read-Chat).Contains('Resumed · café') } 'saved history'
     if ((Read-Chat).Contains('slow')) { throw 'Cancelled turn was saved' }
     if ([regex]::Matches((Read-Chat),'Blue notebook').Count -ne 2) { throw 'Duplicate or missing reply' }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class StopFixture {
+    [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+    [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr window, int id);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr id, IntPtr data);
+}
+'@
+    $main = $p.MainWindowHandle
+    if (![StopFixture]::RegisterHotKey(0, 7, 6, 0x7a)) { throw 'Test needs Ctrl+Shift+F11 free' }
+    try {
+        Press-Control 'Computer Use'
+        Wait-Until { Find-Control 'Ready for a reviewed task' } 'Computer Use'
+        Wait-Until { Find-Control 'Global stop unavailable · Use Stop or focus Flow and press Esc' } 'shortcut conflict'
+        Press-Control Ask
+        Wait-Until { Find-Control 'Saved conversations' } 'back to Ask'
+    } finally { [void][StopFixture]::UnregisterHotKey(0, 7) }
     Press-Control 'Computer Use'
-    Wait-Until { Find-Control 'Ready for a reviewed task' } 'Computer Use'
+    Wait-Until { Find-Control 'Stop anywhere · Ctrl+Shift+F11' } 'global stop registration'
+    Wait-Until { Find-Control 'Stopped' } 'task stopped on pane switch'
     # The server cannot see a request before explicit approval. Exercise
     # cancellation in the workspace and an approved read in the floating editor.
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
@@ -164,6 +183,11 @@ class Fixture {
         Press-Control 'Start on desktop'
         Wait-Until { $p.Refresh(); $p.MainWindowTitle -like '*Reviewed tasks*' } 'floating window'
         $w = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+        Start-BrowserReview
+        # Deliver WM_HOTKEY only to the disposable workspace. No system-wide input.
+        if (![StopFixture]::PostMessage($main, 0x312, 0x464c, 0x7a0006)) { throw 'Stop message failed' }
+        Wait-Until { Find-Control 'Stopped' } 'floating emergency stop'
+        if ($listener.Pending()) { throw 'Cancelled navigation reached the fixture' }
         Start-BrowserReview
         Press-Control 'Approve once'
         Wait-Until { $listener.Pending() } 'approved navigation'

@@ -7,9 +7,31 @@ using Microsoft.Win32;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Interop;
+using System.Runtime.InteropServices;
 
 namespace Flow {
     public sealed class Workspace : Window {
+        [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint key);
+        [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hwnd, int id);
+        const int StopId = 0x464c, HotKeyMessage = 0x0312;
+        const uint CtrlShiftNoRepeat = 0x4006, F11 = 0x7a;
+        IntPtr handle;
+        bool registered;
+        IntPtr OnMessage(IntPtr hwnd, int message, IntPtr id, IntPtr data, ref bool handled) {
+            if (registered && message == HotKeyMessage && id == (IntPtr)StopId && view.Content == computer) {
+                handled = true;
+                computer.EmergencyStop();
+            }
+            return IntPtr.Zero;
+        }
+        void ArmStop(bool enable) {
+            if (enable && !registered)
+                registered = RegisterHotKey(handle, StopId, CtrlShiftNoRepeat, F11);
+            if (!enable && registered && UnregisterHotKey(handle, StopId))
+                registered = false;
+            computer.ShowShortcut(registered);
+        }
         readonly AskPane ask = new AskPane();
         readonly ComputerPane computer = new ComputerPane();
         readonly ContentControl view = new ContentControl { HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch };
@@ -29,6 +51,12 @@ namespace Flow {
             root.Children.Add(nav);
             root.Children.Add(view);
             Content=root;
+            // Keep the hook on the main HWND even while the floating editor owns the panel.
+            SourceInitialized += delegate {
+                handle = new WindowInteropHelper(this).Handle;
+                HwndSource.FromHwnd(handle).AddHook(OnMessage);
+            };
+            Closing += delegate { ArmStop(false); };
             StateChanged += delegate { computer.VisibilityChanged(); };
             SystemEvents.SessionSwitch += OnSessionSwitch;
             Closed += delegate {
@@ -56,6 +84,7 @@ namespace Flow {
             computerTab.Background=chat?Brushes.White:Kit.Color("#D7EEE8");
             if (WindowState==WindowState.Minimized) WindowState=WindowState.Normal;
             Show(); Activate();
+            ArmStop(!chat);
             if(mode=="float") computer.Float();
         }
         [STAThread]
