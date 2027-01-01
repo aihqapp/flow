@@ -9,6 +9,7 @@ use std::{
     io::{ErrorKind, Write},
     path::PathBuf,
 };
+#[cfg(unix)]
 use tempfile::NamedTempFile;
 
 #[derive(Default, Serialize, Deserialize)]
@@ -88,6 +89,10 @@ impl Locked {
     }
 
     fn save(&self) -> Result<()> {
+        #[cfg(windows)]
+        let mut next =
+            tempfile::Builder::new().make_in(&self.dir, crate::private_fs::create_new)?;
+        #[cfg(unix)]
         let mut next = NamedTempFile::new_in(&self.dir)?;
         next.write_all(&serde_json::to_vec(&self.data)?)?;
         next.as_file().sync_all()?;

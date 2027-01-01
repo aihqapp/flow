@@ -47,6 +47,11 @@ fn run(root: &Path, request: &Value) -> Value {
     event
 }
 
+fn write_private(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> std::io::Result<()> {
+    #[cfg(windows)]
+    private_fs::open_or_create(path.as_ref())?;
+    fs::write(path, data)
+}
 fn setup(root: &Path) -> (Value, PathBuf, String) {
     #[cfg(windows)]
     private_fs::create_dir_all(&root.join("home")).unwrap();
@@ -149,7 +154,7 @@ fn previous_and_current_ask_turns_reopen_together_without_prompt_instructions() 
     let transcript = session(repo)
         + &turn(repo, 1, old, "First answer")
         + &turn(repo, 2, &current, "Second answer");
-    fs::write(path, transcript).unwrap();
+    write_private(path, transcript).unwrap();
     assert_eq!(
         run(root, &history)["turns"],
         json!([
@@ -211,7 +216,7 @@ fn codex_grill_reopens_clean_questions_with_their_interview_actions() {
         transcript += &turn(&repo, turns.len() + 1, &input, answer);
         turns.push(json!({"question":text, "answer":answer, "grill":action}));
     }
-    fs::write(path, transcript).unwrap();
+    write_private(path, transcript).unwrap();
     assert_eq!(run(root, &history)["turns"], json!(turns));
     let list = run(root, &json!({"op":"list","repo":repo,"previews":true}));
     assert_eq!(
@@ -243,7 +248,7 @@ fn reads_only_ask_turns_in_order_without_starting_codex_or_copying_content() {
         "Second",
     );
     text += "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"unfinished\"}}\n";
-    fs::write(path, text).unwrap();
+    write_private(path, text).unwrap();
     assert_eq!(
         run(root, &request),
         json!({"event":"history","thread":ID,"turns":[{"question":"Question\nQuestion:\nTwo","answer":"First\nanswer"},{"question":"Follow-up","answer":"Second"}]})
@@ -273,7 +278,7 @@ fn deleting_a_reviewed_codex_link_keeps_the_session_even_without_codex_installed
     let (mut delete, path, question) = setup(root);
     let repo = delete["repo"].clone();
     let transcript = session(&repo) + &turn(&repo, 1, &question, "SECRET_SENTINEL");
-    fs::write(&path, &transcript).unwrap();
+    write_private(&path, &transcript).unwrap();
     fs::remove_file(root.join(format!("codex{}", std::env::consts::EXE_SUFFIX))).unwrap();
     delete["op"] = json!("delete");
     assert_eq!(run(root, &delete), json!({"event":"deleted","thread":ID}));
@@ -366,7 +371,7 @@ fn preview_batch_verifies_the_checkout_once_and_isolates_ambiguous_sessions() {
     let (request, path, question) = setup(root);
     let cwd = &request["repo"];
     let text = session(cwd) + &turn(cwd, 1, &question, "SECRET_SENTINEL");
-    fs::write(&path, &text).unwrap();
+    write_private(&path, &text).unwrap();
     let binding = root.join("links/review.json");
     let mut link: Value = serde_json::from_slice(&fs::read(&binding).unwrap()).unwrap();
     for i in 1..=4 {
@@ -375,12 +380,13 @@ fn preview_batch_verifies_the_checkout_once_and_isolates_ambiguous_sessions() {
         let target = root.join(format!("links/{name}.json"));
         link["name"] = json!(name);
         link["thread"] = json!(id);
+        #[cfg(unix)]
         fs::copy(&binding, &target).unwrap();
-        fs::write(target, link.to_string()).unwrap();
+        write_private(target, link.to_string()).unwrap();
         let day = root.join(format!("home/sessions/2025/01/{i:02}"));
         fs::create_dir_all(&day).unwrap();
         let rollout = day.join(format!("rollout-saved-{id}.jsonl"));
-        fs::write(&rollout, text.replace(ID, &id).replace("Two", &name)).unwrap();
+        write_private(&rollout, text.replace(ID, &id).replace("Two", &name)).unwrap();
         if i == 3 {
             for n in [1, 2] {
                 fs::copy(
@@ -391,7 +397,7 @@ fn preview_batch_verifies_the_checkout_once_and_isolates_ambiguous_sessions() {
             }
         } else if i == 4 {
             #[cfg(windows)]
-            fs::hard_link(&rollout, root.join("unsafe")).unwrap();
+            set_public_read(&rollout, true);
             #[cfg(unix)]
             fs::set_permissions(&rollout, fs::Permissions::from_mode(0o666)).unwrap();
         }
@@ -448,7 +454,7 @@ fn rejects_wrong_or_unsafe_session_and_stale_selection() {
         text.clone() + "SECRET_SENTINEL malformed JSON\n",
         text.clone() + &session(cwd),
     ] {
-        fs::write(&path, invalid).unwrap();
+        write_private(&path, invalid).unwrap();
         reject();
     }
     let other = root.join("other");
@@ -457,7 +463,7 @@ fn rejects_wrong_or_unsafe_session_and_stale_selection() {
     unsafe_link(&other, &path).unwrap();
     reject();
     fs::remove_file(&path).unwrap();
-    fs::write(&path, text).unwrap();
+    write_private(&path, text).unwrap();
     for field in ["expected", "conversation", "key"] {
         let mut changed = request.clone();
         changed[field] = json!("wrong");
@@ -499,6 +505,9 @@ fn large_histories_continue_on_turn_boundaries() {
     let root = tmp.path();
     let (mut request, path, q) = setup(root);
     let cwd = &request["repo"];
+    #[cfg(windows)]
+    let mut file = private_fs::create_new(&path).unwrap();
+    #[cfg(unix)]
     let mut file = fs::File::create(path).unwrap();
     write!(file, "{}", session(cwd)).unwrap();
     for i in 0..13 {
@@ -572,7 +581,25 @@ fn reviewed_still_goes_only_to_selected_codex_chat_and_history_stays_text_only()
             &format!(r#""content":[{image},{{"text""#),
         );
         assert!(text.contains(&image.to_string()));
-        fs::write(&path, session(cwd) + &text).unwrap();
+        write_private(&path, session(cwd) + &text).unwrap();
         assert_eq!(run(root, &history)["turns"][0]["answer"], "Answer");
     }
+}
+
+#[cfg(windows)]
+fn set_public_read(path: &std::path::Path, enable: bool) {
+    let args = if enable {
+        ["/grant", "*S-1-1-0:(R)"]
+    } else {
+        ["/remove:g", "*S-1-1-0"]
+    };
+    assert!(
+        std::process::Command::new("icacls.exe")
+            .arg(path)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
 }

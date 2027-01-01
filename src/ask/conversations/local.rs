@@ -12,6 +12,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, path::PathBuf};
+#[cfg(unix)]
 use tempfile::NamedTempFile;
 
 pub(super) const PREFIX: &str = "local-";
@@ -332,6 +333,10 @@ impl Workspace {
         getrandom::fill(&mut bytes)
             .map_err(|_| anyhow::anyhow!("Cannot create a conversation ID."))?;
         chat.thread = format!("{PREFIX}{:032x}", u128::from_ne_bytes(bytes));
+        #[cfg(windows)]
+        let mut temp =
+            tempfile::Builder::new().make_in(&store.dir, crate::private_fs::create_new)?;
+        #[cfg(unix)]
         let mut temp = NamedTempFile::new_in(&store.dir)?;
         serde_json::to_writer(&mut temp, &chat)?;
         ensure!(

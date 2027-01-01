@@ -12,6 +12,7 @@ use std::{
     io::{BufRead, BufReader, ErrorKind, Write},
     path::{Path, PathBuf},
 };
+#[cfg(unix)]
 use tempfile::NamedTempFile;
 
 const LIMIT: usize = 1000;
@@ -54,10 +55,12 @@ pub(crate) fn open(path: &Path, create: bool) -> Result<File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
+        if create {
+            return Ok(crate::private_fs::open_or_create(path)?);
+        }
         let file = File::options()
             .read(true)
             .write(true)
-            .create(create)
             .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
         crate::private_fs::check(&file)?;
@@ -236,13 +239,15 @@ impl Catalog {
     pub fn create(&self, head: &Summary) -> Result<File> {
         // Give the journal its final name before writing any private data.
         // If the process dies mid-header, clear/retention can still remove it.
-        let mut options = File::options();
-        options.create_new(true).read(true).write(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let mut file = options.open(self.path(&head.id)?)?;
         #[cfg(windows)]
-        crate::private_fs::check(&file)?;
+        let mut file = crate::private_fs::create_new(&self.path(&head.id)?)?;
+        #[cfg(unix)]
+        let mut file = File::options()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(self.path(&head.id)?)?;
         #[cfg(windows)]
         ensure!(!busy(&file)?, "Task journal already locked.");
         #[cfg(unix)]
@@ -327,6 +332,10 @@ impl Catalog {
         if forget {
             super::super::undo::forget(None)?;
         }
+        #[cfg(windows)]
+        let mut file =
+            tempfile::Builder::new().make_in(&self.dir, crate::private_fs::create_new)?;
+        #[cfg(unix)]
         let mut file = NamedTempFile::new_in(&self.dir)?;
         serde_json::to_writer(&mut file, &settings)?;
         file.as_file().sync_all()?;

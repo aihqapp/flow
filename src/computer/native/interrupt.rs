@@ -1,11 +1,11 @@
 //! One private, one-shot cancellation socket per controller. No messages
 //! on this channel can authorize input. IDs are local to this child.
 #[cfg(windows)]
-use crate::local_pipe::Endpoint as UnixStream;
+use crate::local_pipe::Endpoint;
 #[cfg(unix)]
 use std::os::{
     fd::AsRawFd,
-    unix::{net::UnixStream, process::CommandExt},
+    unix::{net::UnixStream as Endpoint, process::CommandExt},
 };
 use std::{
     io::{self, Read, Write},
@@ -40,7 +40,7 @@ impl Interrupt {
         cancel: Arc<AtomicBool>,
         spawn: impl FnOnce(&mut Command) -> io::Result<C>,
     ) -> io::Result<(C, Self)> {
-        let (socket, peer) = UnixStream::pair()?;
+        let (socket, peer) = Endpoint::pair()?;
         let interrupt = Self::watch(socket, cancel)?;
         #[cfg(unix)]
         {
@@ -67,7 +67,7 @@ impl Interrupt {
         Ok((child, interrupt))
     }
 
-    pub fn watch(socket: UnixStream, cancel: Arc<AtomicBool>) -> io::Result<Self> {
+    pub fn watch(socket: Endpoint, cancel: Arc<AtomicBool>) -> io::Result<Self> {
         #[cfg(unix)]
         socket.set_write_timeout(Some(Duration::from_millis(1)))?;
         let active = Arc::new(AtomicU64::new(0));
@@ -132,7 +132,7 @@ impl Drop for Interrupt {
     }
 }
 
-fn revoke(mut socket: UnixStream, request: u64) -> io::Result<Cleanup> {
+fn revoke(mut socket: Endpoint, request: u64) -> io::Result<Cleanup> {
     let deadline = Instant::now() + GRACE;
     socket.write_all(&request.to_be_bytes())?;
     let mut response = [0; 9];

@@ -28,6 +28,9 @@ fn save(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
             .mode(0o700)
             .create(dir)?;
     }
+    #[cfg(windows)]
+    let mut file = tempfile::Builder::new().make_in(dir, crate::private_fs::create_new)?;
+    #[cfg(unix)]
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(bytes)?;
     file.as_file().sync_all()?;

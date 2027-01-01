@@ -279,6 +279,8 @@ fn retention_prunes_expired_tasks_and_leaves_other_files_alone() {
     failed(dir, "Click Blue");
     let root = dir.join("data/tasks");
     let old = root.join(format!("{}.jsonl", "0".repeat(48)));
+    #[cfg(windows)]
+    private_fs::create_new(&old).unwrap();
     fs::write(&old, "expired").unwrap();
     #[cfg(unix)]
     fs::set_permissions(&old, fs::Permissions::from_mode(0o600)).unwrap();

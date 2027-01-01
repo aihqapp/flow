@@ -149,7 +149,7 @@ fn a22_blocked_command_in_another_process() {
     #[cfg(unix)]
     let (mut events, mut command) = {
         use std::os::fd::OwnedFd;
-        let (mut events, peer) = UnixStream::pair().unwrap();
+        let (events, peer) = UnixStream::pair().unwrap();
         events
             .set_read_timeout(Some(Duration::from_secs(4)))
             .unwrap();

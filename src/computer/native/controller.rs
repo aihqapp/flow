@@ -2,11 +2,11 @@
 //! in this process, so never reconnect or retry a command.
 use super::interrupt::{Cleanup, Interrupt};
 #[cfg(windows)]
-use crate::local_pipe::Endpoint as UnixStream;
+use crate::local_pipe::Endpoint;
 use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::{Value, json};
 #[cfg(unix)]
-use std::os::{fd::OwnedFd, unix::net::UnixStream};
+use std::os::{fd::OwnedFd, unix::net::UnixStream as Endpoint};
 use std::{
     io::{ErrorKind, Read, Write},
     path::Path,
@@ -16,7 +16,7 @@ use std::{
 
 pub(crate) struct Controller {
     child: crate::process::GroupChild,
-    socket: UnixStream,
+    socket: Endpoint,
     sequence: u32,
     interrupt: Option<Interrupt>,
 }
@@ -39,20 +39,10 @@ impl Controller {
     ) -> Result<Self> {
         ensure!(path.is_absolute(), "Specify an absolute controller path.");
         ensure!(!crate::interrupted(), "Cancelled");
-        let (socket, peer) = UnixStream::pair()?;
+        let (socket, peer) = Endpoint::pair()?;
         #[cfg(unix)]
         socket.set_nonblocking(true)?;
         let mut command = crate::process::command(path, Path::new("/"));
-        #[cfg(all(test, windows))]
-        if path.extension().is_none() {
-            command = crate::process::test_shell();
-            command.arg(
-                path.as_os_str()
-                    .to_str()
-                    .context("Invalid fixture path")?
-                    .replace('\\', "/"),
-            );
-        }
         #[cfg(windows)]
         {
             socket.nonblocking();

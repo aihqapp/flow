@@ -595,6 +595,8 @@ fn refresh_is_explicit_scoped_and_keeps_only_displayable_metadata() {
     let home = tmp.path();
     #[cfg(windows)]
     private_fs::protect(home).unwrap();
+    #[cfg(windows)]
+    private_fs::create_new(&home.join("models_cache.json")).unwrap();
     fs::write(
         home.join("models_cache.json"),
         r#"{"models":[
@@ -689,6 +691,8 @@ fn effective_defaults_are_displayed_without_pinning_profile_values() {
     "#,
     )
     .unwrap();
+    #[cfg(windows)]
+    private_fs::create_new(&home.join("models_cache.json")).unwrap();
     fs::write(
         home.join("models_cache.json"),
         r#"{"models":[
@@ -1057,7 +1061,7 @@ fn only_the_reviewed_chat_provider_checkout_and_revision_can_send_or_delete() {
     fs::remove_file(&file).unwrap();
     fs::rename(&backup, &file).unwrap();
     #[cfg(windows)]
-    fs::hard_link(&file, &backup).unwrap();
+    set_public_read(&file, true);
     #[cfg(unix)]
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
     reject(ask.clone());
@@ -1068,7 +1072,7 @@ fn only_the_reviewed_chat_provider_checkout_and_revision_can_send_or_delete() {
     assert_eq!(unsafe_list["threads"], json!({}));
     assert_eq!(unsafe_list["summaries"], json!({}));
     #[cfg(windows)]
-    fs::remove_file(&backup).unwrap();
+    set_public_read(&file, false);
     #[cfg(unix)]
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     let mut failed = ask.clone();
@@ -1167,4 +1171,22 @@ fn speech_stops_on_bad_streams_and_interview_cards_stay_private_until_validated(
         json!({"op":"list","repo":ask["repo"],"previews":true}),
     );
     assert!(list["threads"]["invalid-stream"].is_null());
+}
+
+#[cfg(windows)]
+fn set_public_read(path: &std::path::Path, enable: bool) {
+    let args = if enable {
+        ["/grant", "*S-1-1-0:(R)"]
+    } else {
+        ["/remove:g", "*S-1-1-0"]
+    };
+    assert!(
+        std::process::Command::new("icacls.exe")
+            .arg(path)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
 }

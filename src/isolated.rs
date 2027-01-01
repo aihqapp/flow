@@ -159,8 +159,12 @@ pub(crate) fn request_for(
     }
     let home = codex_home()?;
     let auth = home.join("auth.json");
-    if auth.is_file() {
-        symlink(auth, dir.join("auth.json"))?;
+    // An explicit key needs no access to the account file. Never copy
+    // a refresh token into temporary storage to work around Windows policy.
+    if auth.is_file() && env::var_os("CODEX_API_KEY").is_none_or(|key| key.is_empty()) {
+        symlink(auth, dir.join("auth.json")).context(
+            "Could not link Codex authentication. Check symlink permissions or use CODEX_API_KEY.",
+        )?;
     }
     let path = env::var_os("PATH").unwrap_or_default();
     let executable = cli.executable()?;

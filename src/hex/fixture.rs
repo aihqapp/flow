@@ -55,6 +55,11 @@ pub fn with_capture_source(
     let directory = tempfile::tempdir().unwrap();
     #[cfg(windows)]
     crate::private_fs::protect(directory.path()).unwrap();
+    #[cfg(windows)]
+    let mut file = tempfile::Builder::new()
+        .make_in(directory.path(), crate::private_fs::create_new)
+        .unwrap();
+    #[cfg(unix)]
     let mut file = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
     write!(
         file,

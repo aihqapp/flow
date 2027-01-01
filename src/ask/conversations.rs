@@ -13,6 +13,7 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
 };
+#[cfg(unix)]
 use tempfile::NamedTempFile;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,18 +241,7 @@ impl Store {
         // Hold a nonblocking lock through the provider call and commit, including
         // resume turns. Never queue another question behind a running turn.
         #[cfg(windows)]
-        let lock = {
-            use std::os::windows::fs::OpenOptionsExt;
-            let file = File::options()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(self.dir.join(".conversations.lock"))?;
-            crate::private_fs::check(&file)?;
-            file
-        };
+        let lock = crate::private_fs::open_or_create(&self.dir.join(".conversations.lock"))?;
         #[cfg(unix)]
         let lock = File::options()
             .read(true)
@@ -385,6 +375,10 @@ impl Conversation {
             );
             return Ok(id);
         }
+        #[cfg(windows)]
+        let mut temp = tempfile::Builder::new()
+            .make_in(self.path.parent().unwrap(), crate::private_fs::create_new)?;
+        #[cfg(unix)]
         let mut temp = NamedTempFile::new_in(self.path.parent().unwrap())?;
         serde_json::to_writer(
             &mut temp,

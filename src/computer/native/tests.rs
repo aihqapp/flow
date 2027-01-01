@@ -32,26 +32,32 @@ impl Fixture {
     fn new(mut replies: Vec<Value>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let executable = dir.path().join("controller");
+        #[cfg(unix)]
         let log = dir.path().join("log");
-        let mut script = String::from("#!/bin/sh\nset -e\n");
-        for (index, reply) in replies.iter_mut().enumerate() {
-            reply["id"] = json!(index + 1);
-            if reply["ok"].is_null() {
-                reply["ok"] = json!(true);
-            }
-            script.push_str(&format!(
-                r#"IFS= read -r line
+        #[cfg(windows)]
+        let log = executable.with_extension("requests");
+        #[cfg(windows)]
+        install_controller(&executable, &mut replies);
+        #[cfg(unix)]
+        {
+            let mut script = String::from("#!/bin/sh\nset -e\n");
+            for (index, reply) in replies.iter_mut().enumerate() {
+                reply["id"] = json!(index + 1);
+                if reply["ok"].is_null() {
+                    reply["ok"] = json!(true);
+                }
+                script.push_str(&format!(
+                    r#"IFS= read -r line
 printf '%s\n' "$line" >> "${{0%/*}}/log"
 printf '%s\n' '{reply}'
 "#
-            ));
+                ));
+            }
+            script.push_str("IFS= read -r line\nexit 1\n");
+            fs::write(&executable, script).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        script.push_str("IFS= read -r line\nexit 1\n");
-        fs::write(&executable, script).unwrap();
-        #[cfg(unix)]
-        use std::os::unix::fs::PermissionsExt;
-        #[cfg(unix)]
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         Self {
             _dir: dir,
             executable,
@@ -243,4 +249,33 @@ fn missing_visible_title_still_requires_stable_accessibility_title() -> Result<(
     assert!(task.approve().is_err());
     assert_eq!(fake.presses(), 0);
     Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn install_controller(path: &std::path::Path, replies: &mut [Value]) {
+    static EXE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let bytes = EXE.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("controller.exe");
+        assert!(
+            std::process::Command::new("rustc")
+                .args(["--edition=2024", "tests/fixtures/controller.rs", "-o"])
+                .arg(&out)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::read(out).unwrap()
+    });
+    let mut lines = String::new();
+    for (index, reply) in replies.iter_mut().enumerate() {
+        reply["id"] = json!(index + 1);
+        if reply["ok"].is_null() {
+            reply["ok"] = json!(true);
+        }
+        lines.push_str(&reply.to_string());
+        lines.push('\n');
+    }
+    fs::write(path.with_extension("replies"), lines).unwrap();
+    fs::write(path, bytes).unwrap();
 }
