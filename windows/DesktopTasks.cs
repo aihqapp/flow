@@ -33,6 +33,7 @@ namespace Flow
             desktopBar.Children.Add(Kit.Btn("Show controls", delegate { DesktopCommand("Show controls"); }));
             desktopBar.Children.Add(Kit.Btn("Ask about image", AskWindowImage));
             desktopBar.Children.Add(Kit.Btn("Plan with AI", PlanWorkflow));
+            desktopBar.Children.Add(Kit.Btn("Codex account", IsolatedAccount));
             desktopBar.Children.Add(Kit.Btn("Clear windows", Cancel));
             Add(desktopBar, Dock.Top);
             var worker = new Thread(delegate() {

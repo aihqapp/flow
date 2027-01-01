@@ -2,6 +2,9 @@
 
 #[path = "cli_adapter.rs"]
 pub(crate) mod cli_adapter;
+#[cfg(windows)]
+#[path = "isolated_login.rs"]
+pub(crate) mod login;
 use crate::process::{bounded_text, command, terminate_group};
 use crate::provider::Cli;
 use crate::providers::Options;
@@ -158,15 +161,22 @@ pub(crate) fn request_for(
         return cli_adapter::structured(cli, &work, instructions, data, &schema, cancelled);
     }
     let home = codex_home()?;
-    let auth = home.join("auth.json");
+    #[cfg(windows)]
+    let session = login::active()?;
+    #[cfg(windows)]
+    let account = session.as_ref().map(|s| s.home.as_path());
+    #[cfg(unix)]
+    let account: Option<&Path> = None;
     // An explicit key needs no access to the account file. Never copy
     // a refresh token into temporary storage to work around Windows policy.
-    if auth.is_file() && env::var_os("CODEX_API_KEY").is_none_or(|key| key.is_empty()) {
-        symlink(auth, dir.join("auth.json")).context(
+    if account.is_none()
+        && home.join("auth.json").is_file()
+        && env::var_os("CODEX_API_KEY").is_none_or(|key| key.is_empty())
+    {
+        symlink(home.join("auth.json"), dir.join("auth.json")).context(
             "Could not link Codex authentication. Check symlink permissions or use CODEX_API_KEY.",
         )?;
     }
-    let path = env::var_os("PATH").unwrap_or_default();
     let executable = cli.executable()?;
     let mut input = tempfile::tempfile()?;
     writeln!(input, "{instructions}\n{data}")?;
@@ -175,47 +185,33 @@ pub(crate) fn request_for(
     let spec = dir.join("schema.json");
     fs::write(&spec, schema.to_string())?;
     let mut cmd = command(&executable, &work);
-    // Isolate HOME too: Codex can otherwise discover skills outside CODEX_HOME.
-    // Permit account auth via the link above or the CLI's API key environment.
-    cmd.env_clear()
-        .env("HOME", dir)
-        .env("PATH", path)
-        .env("PWD", &work);
-    #[cfg(windows)]
+    environment(&mut cmd, dir, &work, account)?;
+    if account.is_none()
+        && let Some(key) = env::var_os("CODEX_API_KEY")
     {
-        for name in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMP", "TEMP"] {
-            cmd.env(name, dir);
-        }
-        cmd.env(
-            "SystemRoot",
-            env::var_os("SystemRoot").context("Missing SystemRoot")?,
-        );
-    }
-    if let Some(key) = env::var_os("CODEX_API_KEY") {
         cmd.env("CODEX_API_KEY", key);
     }
-    cmd.env("CODEX_HOME", dir)
-        .args([
-            "exec",
-            "--ephemeral",
-            "--ignore-user-config",
-            "--ignore-rules",
-            "--skip-git-repo-check",
-            "--sandbox",
-            "read-only",
-            "-c",
-            "approval_policy=\"never\"",
-            "-c",
-            "web_search=\"disabled\"",
-            "-c",
-            "history.persistence=\"none\"",
-            "-c",
-            "project_doc_max_bytes=0",
-        ])
-        .arg("--output-schema")
-        .arg(&spec)
-        .arg("--output-last-message")
-        .arg(&response);
+    cmd.args([
+        "exec",
+        "--ephemeral",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+        "-c",
+        "approval_policy=\"never\"",
+        "-c",
+        "web_search=\"disabled\"",
+        "-c",
+        "history.persistence=\"none\"",
+        "-c",
+        "project_doc_max_bytes=0",
+    ])
+    .arg("--output-schema")
+    .arg(&spec)
+    .arg("--output-last-message")
+    .arg(&response);
     codex_model(&mut cmd, &home)?;
     for feature in [
         "shell_tool",
@@ -252,6 +248,40 @@ pub(crate) fn request_for(
         File::open(response).context("Missing Codex reply")?,
         64 * 1024,
     )
+}
+
+fn environment(
+    cmd: &mut std::process::Command,
+    dir: &Path,
+    work: &Path,
+    account: Option<&Path>,
+) -> Result<()> {
+    cmd.env_clear()
+        .env("HOME", dir)
+        .env("PATH", env::var_os("PATH").unwrap_or_default())
+        .env("PWD", work)
+        .env("CODEX_HOME", account.unwrap_or(dir));
+    #[cfg(windows)]
+    {
+        for name in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMP", "TEMP"] {
+            cmd.env(name, dir);
+        }
+        cmd.env(
+            "SystemRoot",
+            env::var_os("SystemRoot").context("Missing SystemRoot")?,
+        );
+        if account.is_some() {
+            cmd.args([
+                "-c",
+                "cli_auth_credentials_store=\"keyring\"",
+                "-c",
+                "skills.bundled.enabled=false",
+                "-c",
+                "skills.include_instructions=false",
+            ]);
+        }
+    }
+    Ok(())
 }
 
 fn supervise(

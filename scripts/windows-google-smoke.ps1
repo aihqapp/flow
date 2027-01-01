@@ -18,6 +18,10 @@ foreach ($bad in @($header.Replace('state=s','state=t'),$header.Replace('state=s
     $header.Replace('code=','error=denied&code='),$header.Replace('Host:',"Host: $address`r`nHost:"))) {
     if ($callback.Invoke($null,@($bad,$address,'s'))) { throw 'Accepted invalid callback' }
 }
+$denied=$false
+try { $null=$callback.Invoke($null,@($header.Replace("code=one%2Btwo","error=access_denied"),$address,"s")) }
+catch { $denied=$_.Exception.GetBaseException().Message -like '*access_denied*' }
+if(!$denied){throw 'A matching denial must stop the authorization attempt'}
 $device = [guid]::NewGuid().ToString().ToUpperInvariant()
 $other = [guid]::NewGuid().ToString().ToUpperInvariant()
 $report = '{"settings":[{"key":"sound_effects","available":true,"writable":true,"value":true},
@@ -71,3 +75,25 @@ $pane = $asm.GetType('Flow.GooglePane',$true).GetConstructors($private)[0].Invok
 $login = $pane.GetType().GetField('login',$private).GetValue($pane)
 if ($login.IsEnabled -or $login.Content -cne 'Sign in with Google') { throw 'Expected isolated sign-in protection' }
 Write-Output 'PASS Google callback checks, portable allowlist, two-device edits and restoration, duplicate protection and isolated UI'
+
+# Use the real parser and pager with a deterministic page source, no network.
+$failure=$drive.GetMethod('Failure',$static)
+if ($failure.Invoke($null,@(400,'{"error":"invalid_grant","error_description":"private-marker"}')) -notlike 'invalid_grant.*') {throw 'Missing OAuth error category'}
+if ($failure.Invoke($null,@(403,'{"error":{"message":"private-marker","errors":[{"reason":"private-marker"}]}}')) -like '*private-marker*') {throw 'Untrusted error leaked'}
+$pages=$drive.GetMethod('Pages',$static)
+$delegate=$pages.GetParameters()[0].ParameterType
+$source=[System.Management.Automation.LanguagePrimitives]::ConvertTo([scriptblock]{
+    param($page)
+    if (!$page) {return $read.Invoke($null,@('{"files":[{"id":"one","version":"2"}],"nextPageToken":"a+b/="}'))}
+    if ($page -cne 'a+b/=') {throw 'Pagination token changed'}
+    return $read.Invoke($null,@('{"files":[{"id":"two","version":"7"}]}'))
+},$delegate)
+$listing=$pages.Invoke($null,@($source))
+if($listing.Count -ne 2 -or $listing['two'] -ne '7'){throw 'Missing next page'}
+foreach($badPage in @('{"files":[],"nextPageToken":"loop"}','{"files":[],"incompleteSearch":true}','{"files":[{"id":"a","version":"1"},{"id":"a","version":"2"}]}')){
+    $reject=[System.Management.Automation.LanguagePrimitives]::ConvertTo([scriptblock]{param($page) return $read.Invoke($null,@($badPage))},$delegate)
+    $blocked=$false
+    try { $null=$pages.Invoke($null,@($reject)) } catch {$blocked=$_.Exception.GetBaseException().GetType().Name -eq 'SyncError'}
+    if(!$blocked){throw 'Invalid listing accepted'}
+}
+'PASS paginated listings, incomplete and repeated page refusal, sanitized Google failures'

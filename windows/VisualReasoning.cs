@@ -8,6 +8,35 @@ namespace Flow
 {
     public sealed partial class ComputerPane
     {
+        void IsolatedAccount()
+        {
+            if (!Apps || !VisibleSession() || stage != Stage.Idle || recording != null) return;
+            handsFree.IsChecked = false;
+            Silence();
+            ReviewDesktop("Use a separate Codex login for isolated tasks, including visual questions, plans and rewrites? " +
+                "Sign in through your browser. Flow uses the Windows credential store. Your normal CLI and Ask account stay unchanged. " +
+                "Signing out restores the original authentication method.", "Sign in", delegate { ChangeAccount("login"); });
+            int stamp = generation;
+            decisions.Children.Add(Kit.Btn("Sign out", delegate {
+                if (generation != stamp || !VisibleSession() || stage != Stage.Review) return;
+                ReviewDesktop("Sign out of the separate Codex account for isolated tasks and restore the original authentication method?",
+                    "Confirm sign out", delegate { ChangeAccount("logout"); });
+            }));
+        }
+
+        void ChangeAccount(string action)
+        {
+            int stamp = ++turn;
+            Change(Stage.Working, action == "login" ? "Finish signing in through your browser…" : "Signing out…");
+            response.Clear();
+            helper = Bridge.Run(new { op = "isolatedlogin", action, confirm = true }, item => {
+                if (turn != stamp || !VisibleSession()) return;
+                bool ok = Bridge.Text(item, "event") == "isolatedlogin" && Bridge.Text(item, "action") == action;
+                Reset(ok ? (action == "login" ? "Separate Codex login enabled" : "Separate Codex login removed") :
+                    "Account change unconfirmed. Check Codex, Windows credential storage and browser access.");
+            }, error => { if (turn == stamp) Reset(error ?? "Account change unconfirmed."); });
+        }
+
         void AskWindowImage()
         {
             if (!Apps || !VisibleSession() || stage != Stage.Idle || recording != null) return;
@@ -62,7 +91,7 @@ namespace Flow
                     bool ok = Bridge.Text(item, "event") == "visual";
                     Reset(ok ? "Codex · Interpretation of one still" : "Visual question failed");
                     response.Text = ok ? Bridge.Text(item, "text") :
-                        "Check the Codex provider selection, sign-in, authentication link permissions and image support.";
+                        "Check the Codex provider selection and image support. Use Codex account for a separate Windows login.";
                     response.ScrollToHome();
                 }, error => {
                     if (turn == stamp) Reset(error ?? "No visual reply received.");

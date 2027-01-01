@@ -78,7 +78,7 @@ synthetic package revision upgrade and a headless render. Both packages
 are for validation only. Use `desktop/build.sh` and
 `desktop/tests/rebuild.sh` on macOS.
 
-## Windows workspace · 0.1.16 development build
+## Windows workspace · 0.1.17 development build
 
 The Windows browser checks readiness with a private protocol version
 request before applying the download policy. A cold browser has 15 seconds
@@ -92,6 +92,12 @@ app and check the window numbers. Each inspection shows the target title.
 Review the selected window, field and proposed value before approving.
 Keep the mouse and keyboard still during dispatch. Stop clears the list.
 
+- **Codex account** offers a separate browser sign-in for isolated tasks on
+  Windows when the usual temporary authentication link is unavailable.
+  This uses a private Codex home and the operating system keyring. The
+  normal Ask account remains separate. Sign out in the same menu to
+  restore the original authentication path. Test this boundary with
+  `pwsh -NoProfile -File scripts/windows-login-smoke.ps1 LAYOUT`.
 - **Ask about image** previews one still of the selected read-only app.
   Inspect it for sensitive information. Sharing sends the reviewed image
   and question to the selected Codex CLI in an isolated session. Responses
@@ -135,7 +141,8 @@ or unpacked package. The build uses Windows SDK metadata and the .NET
 Framework UI Automation assemblies.
 
 For [Google sync](settings-sync.md), open the sidebar or tray entry.
-Run `scripts/windows-google-smoke.ps1 LAYOUT` in Windows PowerShell STA.
+Run `scripts/windows-google-smoke.ps1 LAYOUT` and
+`scripts/windows-schema-smoke.ps1 LAYOUT` in Windows PowerShell STA.
 The callback and merge checks use synthetic inputs. Run the Rust suite
 separately from this desktop automation because it detects manual takeover.
 The high-core Windows test suite now schedules at most three simultaneous

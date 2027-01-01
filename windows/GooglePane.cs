@@ -14,10 +14,13 @@ using Map = System.Collections.Generic.Dictionary<string,object>;
 namespace Flow {
     internal sealed class GooglePane : StackPanel {
         const string Root=@"Software\aihqapp\Flow Workspace\Google";
-        const string Session="Linked";
+        string verified;
+        Map previous;
+        DateTime nextCheck;
+        bool syncing;
         readonly TextBlock status=Kit.Label("Signed out"), account=Kit.Label("",16,true);
-        readonly Button login, sync, logout, cancel;
-        readonly DispatcherTimer timer=new DispatcherTimer { Interval=TimeSpan.FromMinutes(1) };
+        readonly Button login, sync, logout, cancel, check;
+        readonly DispatcherTimer timer=new DispatcherTimer { Interval=TimeSpan.FromSeconds(3) };
         readonly bool isolated=!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("FLOW_DATA_DIR"))
             || !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("FLOW_ENGINE_DIR"));
         CancellationTokenSource work;
@@ -39,104 +42,140 @@ namespace Flow {
         }
         static void Save(string key,Map data) {
             using(var store=Registry.CurrentUser.CreateSubKey(Root)) {
-                if(data==null) store.DeleteValue(key,false);
-                else store.SetValue(key,ProtectedData.Protect(Encoding.UTF8.GetBytes(GoogleDrive.Json(data)),
+                store.SetValue(key,ProtectedData.Protect(Encoding.UTF8.GetBytes(GoogleDrive.Json(data)),
                     Encoding.UTF8.GetBytes(key),DataProtectionScope.CurrentUser),RegistryValueKind.Binary);
             }
         }
         internal GooglePane() {
-            Margin=new Thickness(15,28,15,15);
+            Margin=new Thickness(15,14,15,15);
             Children.Add(Kit.Label("Settings sync with Google",23,true));
-            Children.Add(Kit.Label("Use the same Google Desktop OAuth client as on your Mac. Enable the Drive API for that project. Choose the client JSON when signing in, then authorize in your browser."));
-            Children.Add(Kit.Label("Signing in transfers supported sound, dictation, formatting and Labs preferences to private Google Drive app data. Existing cloud values take priority on first connection. Flow saves a local snapshot before applying changes."));
-            Children.Add(Kit.Label("History, audio, projects, permissions, shortcut keys, prompts, writing modes and credentials are excluded. Sync checks every minute while this workspace is open. Signing out removes the saved login and keeps local and cloud preferences."));
+            Children.Add(Kit.Label("Choose the same Google Desktop OAuth client JSON used on your Mac. Enable the Drive API for that project and authorize in your browser. Flow saves your login in Windows Credential Manager."));
+            Children.Add(Kit.Label("Sign-in and connection checks are read-only. They verify refresh, account access and Flow records in private Drive app data. They never change Drive files or local settings."));
             Children.Add(account);
             login=Kit.Btn("Sign in with Google",Choose,true);
-            sync=Kit.Btn("Sync now",()=>Start(null));
+            check=Kit.Btn("Check Google connection",()=>{ if(linked) Start(null,false); else Choose(); });
             logout=Kit.Btn("Sign out",SignOut);
             cancel=Kit.Btn("Cancel",Stop);
-            Children.Add(Kit.Row(login,sync,logout,cancel));
-            Children.Add(status);
-            timer.Tick+=delegate { if(work==null && linked) Start(null); };
+            Children.Add(Kit.Row(login,check,logout,cancel));
+            Children.Add(new ScrollViewer { Content=status, VerticalScrollBarVisibility=ScrollBarVisibility.Auto, MaxHeight=120 });
+            Children.Add(Kit.Label("Optional preference sync",16,true));
+            Children.Add(Kit.Label("After a successful check, you can opt into two-way sync for this workspace session. Only supported sound, dictation, formatting and Labs settings transfer. History, recordings, prompts, writing modes, shortcuts, usage totals and credentials stay out of transfers."));
+            sync=Kit.Btn("Enable sync for this session",EnableSync);
+            Children.Add(Kit.Row(sync));
+            timer.Tick+=delegate { if(work==null && syncing) Start(null,true); };
             RefreshLink();
         }
-        internal void Resume() { if(linked && work==null) Start(null); }
+        internal void Resume() { RefreshLink(); }
         void RefreshLink() {
-            linked=false;
+            if(work==null) linked=false;
             if(isolated) status.Text="Account linking is unavailable in isolated test profiles.";
             else try {
-                var link=Load(Session);
-                linked=link!=null;
-                account.Text=linked ? "Linked · "+Bridge.Text(link,"email") : "";
+                if(work==null) Exclusive(()=>linked=GoogleVault.Load()!=null);
+                account.Text=syncing ? "Two-way sync enabled for this session" :
+                    linked ? "Google linked · Read-only" : "Signed out";
             } catch(Exception) {
                 account.Text="Saved Google sign-in unavailable";
-                status.Text="Sign out to remove the unreadable login before reconnecting.";
+                status.Text="Check Windows Credential Manager and close any other syncing workspace before retrying.";
                 linked=true;
             }
             login.IsEnabled=!isolated&&!linked&&work==null;
-            sync.IsEnabled=logout.IsEnabled=linked&&work==null;
+            check.IsEnabled=!isolated&&work==null&&!syncing;
+            logout.IsEnabled=linked&&work==null;
+            sync.IsEnabled=linked&&verified!=null&&work==null;
+            sync.Content=syncing ? "Pause sync" : "Enable sync for this session";
             cancel.IsEnabled=work!=null;
         }
         internal void Stop() {
             timer.Stop();
+            syncing=false;
             if(work!=null) work.Cancel();
         }
         void SignOut() {
             Stop();
-            try { Exclusive(()=>Save(Session,null)); status.Text="Signed out. Local and cloud preferences were kept."; }
+            verified=null;
+            try { Exclusive(GoogleVault.SignOut); status.Text="Signed out. Local and cloud preferences were kept."; }
             catch(Exception) { status.Text="Could not remove the login. Retry after any current sync finishes."; }
             RefreshLink();
         }
         void Choose() {
             var dialog=new OpenFileDialog {Filter="Desktop OAuth client (*.json)|*.json",CheckFileExists=true};
-            if(dialog.ShowDialog()==true) Start(dialog.FileName);
+            if(dialog.ShowDialog()==true) Start(dialog.FileName,false);
         }
-        async void Start(string path) {
-            if(isolated || work!=null) return;
+        void EnableSync() {
+            if(syncing) { Stop(); status.Text="Sync paused. Connection checks are read-only."; RefreshLink(); return; }
+            if(verified==null || !linked || isolated) return;
+            if(MessageBox.Show("Allow changes to local preferences and this device’s Google Drive app data? Existing cloud settings take priority on first connection. Flow saves a local snapshot before applying changes. Local changes are checked every three seconds and remote changes every minute while this workspace is open.",
+                "Enable two-way sync?",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+            syncing=true;
+            previous=null;
+            Start(null,true);
+        }
+        async void Start(string path,bool write) {
+            if(isolated || work!=null || write!=syncing || (write && verified==null)) return;
             timer.Stop();
             work=new CancellationTokenSource();
+            if(!write) verified=null;
             RefreshLink();
             var stop=work.Token;
-            status.Text=path==null ? "Checking settings…" : "Finish sign-in in your browser…";
-            bool retry=true;
+            if(!write) status.Text=path==null ? "Checking read-only access…" : "Finish sign-in in your browser…";
             try {
                 string result=null;
-                await Task.Run(()=>Exclusive(()=>result=Run(path,stop)));
-                status.Text=result+" · "+DateTime.Now.ToShortTimeString();
+                await Task.Run(()=>Exclusive(()=>result=Run(path,write,stop)));
+                stop.ThrowIfCancellationRequested();
+                if(result!=null) status.Text=result+" · "+DateTime.Now.ToShortTimeString();
             } catch(Exception e) {
-                retry=!stop.IsCancellationRequested && !(e is SyncError);
-                status.Text=stop.IsCancellationRequested ? "Sync paused. Select Sync now to resume." :
-                    e is SyncError ? e.Message : "Sync failed. Check your connection, Desktop OAuth client and Drive API. Sign out and reconnect if access expired.";
+                syncing=false;
+                status.Text=stop.IsCancellationRequested ? "Cancelled. Sync is off." :
+                    e is SyncError ? e.Message : "Google check failed. Check your connection, Desktop OAuth client and Drive API. Sign out and reconnect if access expired.";
             } finally {
                 work.Dispose(); work=null;
                 RefreshLink();
-                if(retry&&linked) timer.Start();
+                if(syncing&&linked) timer.Start();
             }
         }
-        static string Run(string path,CancellationToken stop) {
-            var session=Load(Session);
-            if((session==null)!=(path!=null)) throw new SyncError("Account changed in another workspace. Try again.");
-            if(session==null) {
-                try { session=new Map {{"client",GoogleDrive.Client(path)}}; }
-                catch(Exception) { throw new SyncError("Choose a Google Desktop OAuth client JSON file."); }
-            }
+        static string Identity(Map session) {
+            using(var hash=SHA256.Create()) return BitConverter.ToString(hash.ComputeHash(
+                Encoding.UTF8.GetBytes(((Map)session["client"])["client_id"]+"|"+session["account"])));
+        }
+        static GoogleDrive Connect(Map session,CancellationToken stop) {
             var drive=new GoogleDrive(stop);
-            var client=(Map)session["client"];
-            drive.Connect(client);
-            var info=drive.Account();
-            var id=GoogleDrive.Required(info,"permissionId");
-            if(path==null && id!=(string)session["account"]) throw new SyncError("Google account mismatch. Sign out and reconnect.");
-            session["account"]=id; session["email"]=Bridge.Text(info,"emailAddress");
-            string key;
-            using(var hash=SHA256.Create()) key=BitConverter.ToString(hash.ComputeHash(
-                Encoding.UTF8.GetBytes(client["client_id"]+"|"+id)));
+            drive.Connect((Map)session["client"]);
+            var id=GoogleDrive.Required(drive.Account(),"permissionId");
+            if(session.ContainsKey("account") && id!=(string)session["account"])
+                throw new SyncError("Google account mismatch. Sign out and reconnect.");
+            session["account"]=id;
             stop.ThrowIfCancellationRequested();
-            Save(Session,session);
+            GoogleVault.Save(session);
+            return drive;
+        }
+        string Run(string path,bool write,CancellationToken stop) {
+            var session=GoogleVault.Load();
+            if((session==null)!=(path!=null)) throw new SyncError("Account changed in another workspace. Try again.");
+            if(!write) {
+                if(session==null) {
+                    try { session=new Map {{"client",GoogleDrive.Client(path)}}; }
+                    catch(Exception) { throw new SyncError("Choose a Google Desktop OAuth client JSON file."); }
+                    Connect(session,stop);
+                    session=GoogleVault.Load();
+                }
+                var drive=Connect(session,stop);
+                var summary=drive.CheckConnection();
+                stop.ThrowIfCancellationRequested();
+                verified=Identity(session);
+                return "Google login, refresh and account verified. Read-only check · "+summary;
+            }
+            var key=Identity(session);
+            if(key!=verified) throw new SyncError("Google account changed. Check the connection again.");
+            stop.ThrowIfCancellationRequested();
+            var plan=new GoogleSync(GoogleSync.Settings());
+            if(previous!=null && GoogleSync.Equal(previous,plan.Local) && DateTime.UtcNow<nextCheck) return null;
             var state=Load(key)??new Map {{"device",Guid.NewGuid().ToString().ToUpperInvariant()},{"baseline",new Map()}};
             Save(key,state);
-            var plan=new GoogleSync(GoogleSync.Settings());
-            plan.Exchange(drive,state,stop,local=>Save(key+"-backup",local));
+            plan.Exchange(Connect(session,stop),state,stop,local=>Save(key+"-backup",local));
             Save(key,state);
+            previous=new Map(plan.Local);
+            foreach(var pair in plan.Patch) previous[pair.Key]=pair.Value;
+            nextCheck=DateTime.UtcNow.AddMinutes(1);
             return "Synced "+plan.Local.Count+" preferences · "+plan.Patch.Count+" restored";
         }
     }

@@ -14,18 +14,28 @@ Open **Google sync** from the sidebar, tray or Ask workspace. Select
 **Sign in with Google**, choose a Desktop client JSON for the same project
 used by the Mac and authorize Drive app data access in your browser.
 A web client registered for a different application cannot be used here.
-Keep the file private. Sign-in stores the session with current-user DPAPI.
-The first connection can replace supported local values with cloud values.
-The workspace checks for changes every minute while open. Select **Sync now**
-for an immediate check. A conflict pauses sync. Resolve conflicting settings
-on the Mac before retrying. If the account has only a legacy v1 file,
-migrate it by syncing on a Mac before the first Windows upload.
+Keep the file private. Windows stores the login in Credential Manager.
+Sign-in performs a read-only check. Flow verifies token refresh, confirms
+the Drive account, follows page tokens and validates the Mac v2 records.
+**Check Google connection** repeats the read-only inspection. A report of
+compatible keys describes the portable schema. Some keys may be unavailable
+or read-only on this particular Windows host.
 
-Windows sync covers an explicit subset of writable sound, dictation,
-formatting, shortcut mode and Labs preferences. It excludes shortcut keys,
-usage totals, prompts, writing modes, history, permissions and credentials.
-Each computer updates its own v2 replica. Live Google and two-machine
-verification require the configured client and interactive account consent.
+Two-way sync requires **Enable sync for this session** and a separate
+confirmation. This can replace local values on first connection and publish
+this device's settings to Drive. While enabled, the workspace checks for
+local changes every three seconds and refreshes remote settings every
+minute. Pause or close the workspace to stop. A conflict pauses sync.
+Resolve conflicting settings on the Mac before retrying. If the account
+has only a legacy v1 file, migrate it by syncing on a Mac first.
+
+Windows sync covers a subset of writable sound, dictation, formatting,
+shortcut mode and Labs preferences. It excludes shortcut keys, usage totals,
+prompts, writing modes, history, permissions and credentials. The read-only
+schema check validates modes, prompts, deletions and aggregate usage without
+displaying their contents. Each computer updates only its own v2 replica.
+The Windows checkpoint and local preference backup use current-user DPAPI.
+A successful read-only check does not verify a live two-way transfer.
 
 ## Setup and everyday use on Mac
 

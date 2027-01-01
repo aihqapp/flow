@@ -242,7 +242,11 @@ jobs:
         run: ./scripts/windows-format-smoke.ps1 target/0.1.0.1/expanded
       - name: Validate Google callback and two-device settings merge without credentials
         shell: powershell
-        run: ./scripts/windows-google-smoke.ps1 target/0.1.0.1/expanded
+        run: |
+          ./scripts/windows-google-smoke.ps1 target/0.1.0.1/expanded
+          ./scripts/windows-schema-smoke.ps1 target/0.1.0.1/expanded
+      - name: Verify separate Codex account isolation using a disposable CLI
+        run: pwsh -NoProfile -File scripts/windows-login-smoke.ps1 -Layout target/0.1.0.1/expanded
       - name: Exercise packaged Windows Ask with a disposable provider
         run: pwsh -NoProfile -File scripts/windows-workspace-smoke.ps1 target/0.1.0.1/expanded
       - name: Test temporary signing, registration, upgrade and removal

@@ -49,6 +49,11 @@ pub fn disconnected() -> bool {
 enum Request {
     Status,
     #[cfg(windows)]
+    IsolatedLogin {
+        action: String,
+        confirm: bool,
+    },
+    #[cfg(windows)]
     Workflow {
         goal: String,
         share: bool,
@@ -454,6 +459,10 @@ fn handle(request: Request) -> Result<Value> {
         Request::BrowserSession => browser::run("List tabs", "offline"),
         Request::Browser { text, provider } => browser::run(words(&text)?, &provider),
         Request::Providers(request) => request.settings(),
+        #[cfg(windows)]
+        Request::IsolatedLogin { action, confirm } => {
+            crate::isolated::login::change(&action, confirm)
+        }
         #[cfg(windows)]
         Request::Workflow { goal, share } => workflow::plan(&goal, share),
         #[cfg(windows)]

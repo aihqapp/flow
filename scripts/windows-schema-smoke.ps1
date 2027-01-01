@@ -1,0 +1,61 @@
+# Windows PowerShell. Synthetic Swift Codable records only. No account, CLI or network.
+param([Parameter(Mandatory)][string]$Layout)
+$ErrorActionPreference='Stop'
+$assembly=[Reflection.Assembly]::LoadFile((Resolve-Path "$Layout/FlowWorkspace.exe").Path)
+$static=[Reflection.BindingFlags]'Static,NonPublic'
+$parse=$assembly.GetType('Flow.GoogleDrive',$true).GetMethod('Read',$static)
+$audit=$assembly.GetType('Flow.GoogleSync',$true).GetMethod('Audit',$static)
+$records=[System.Collections.Generic.Dictionary[string,System.Collections.Generic.Dictionary[string,object]]]::new()
+$a=[guid]::NewGuid().ToString().ToUpperInvariant()
+$b=[guid]::NewGuid().ToString().ToUpperInvariant()
+$first=@"
+{"device":"$a","format":2,"deviceLabs":["labs.example"],"edits":{
+ "sound_effects":{"value":{"flag":{"_0":true}},"seen":{"$a":1}},
+ "ui_language":{"value":{"unset":{}},"seen":{"$a":2}},
+ "prompt/Private":{"value":{"choice":{"_0":"Secret body"}},"seen":{"$a":1}},
+ "modeOrder":{"value":{"list":{"_0":["Private mode"]}},"seen":{"$a":1}},
+ "mode/Private mode":{"value":{"mode":{"_0":{"name":"Private mode","neutral":false,"promptRewrite":false,
+ "instructions":"Private instructions","applications":[],"hosts":[],"transformations":["lowercase"],
+ "corrections":[{"matched_phrase":"from","output":"to"}],"vocabulary":[{"term":"test","sounds_like":[]}]}}},"seen":{"$a":1}}
+},"oldFlowV1":{"words":42,"audioMs":12},
+"usage":{"source":"$a","day":3,"total":{"words":9,"dictations":1,"audioMs":12000},
+"today":{"words":2,"dictations":1,"audioMs":12000},"accuracy":{"percent":99,"measuredAt":1700000000000}}}
+"@
+$second=@"
+{"device":"$b","format":2,"edits":{
+ "sound_effects":{"value":{"flag":{"_0":false}},"seen":{"$b":1}},
+ "prompt/Private":{"seen":{"$a":1,"$b":1}},
+ "mode/Private mode":{"seen":{"$b":1,"$a":1}}
+},"usage":{"source":"$a","day":4,"total":{"words":9,"dictations":1,"audioMs":12000},
+"today":{"words":0,"dictations":0,"audioMs":0}}}
+"@
+function Read-Summary {
+    $result=$audit.Invoke($null,@($records))
+    if ($result -match "Private|Secret|$a|$b|1700000000000") { throw 'Audit disclosed data' }
+    return $result
+}
+$records['one']=$parse.Invoke($null,@($first))
+$summary=Read-Summary
+if ($summary -notlike '*Settings 3*Windows allowlist 1*Prompts 1*Modes 1*Deletions 0*Home sources 1*Legacy totals 1*Conflicts 0') { throw 'Incorrect single replica' }
+$records['two']=$parse.Invoke($null,@($second))
+if ((Read-Summary) -notlike '*Prompts 0*Modes 0*Deletions 2*Home sources 1*Legacy totals 1*Conflicts 1') { throw 'Concurrent edits, deletion or usage deduplication failed' }
+$records['two']=$parse.Invoke($null,@($second.Replace('false','true')))
+if ((Read-Summary) -notlike '*Conflicts 0') { throw 'Equal concurrent writes conflict' }
+$concurrent=$second.Replace("""$a"":1,""$b"":1","""$b"":1")
+$records['two']=$parse.Invoke($null,@($concurrent))
+if ((Read-Summary) -notlike '*Deletions 1*Conflicts 2') { throw 'Unseen prompt deletion silently won' }
+$disagree=$second.Replace('"usage":','"oldFlowV1":{"words":43,"audioMs":12},"usage":')
+$records['two']=$parse.Invoke($null,@($disagree))
+if ((Read-Summary) -notlike '*Legacy totals 2*Conflicts 2') { throw 'Conflicting old totals merged' }
+$records.Remove('two') | Out-Null
+foreach($invalid in @($first.Replace('lowercase','shell'),$first.Replace('"percent":99','"percent":101'),
+    $first.Replace('"words":2','"words":10'),$first.Replace('"format":2','"format":1'),
+    $first.Replace('"sound_effects"','"permissions"'),$first.Replace('"value":{"flag":{"_0":true}},',''),
+    $first.Replace('Secret body',''),$first.Replace('"words":42','"words":0'),$first.Replace('"seen":{','"seen":{"invalid":1,'))) {
+    $records['one']=$parse.Invoke($null,@($invalid))
+    $rejected=$false
+    try { $null=Read-Summary }
+    catch { $rejected=$_.Exception.GetBaseException().Message -eq 'Read-only check failed. Invalid or unsupported v2 data.' }
+    if (!$rejected) { throw 'Invalid replica accepted or unredacted error' }
+}
+'PASS read-only Mac v2 schema, vector clocks, settings, prompts, writing modes, deletion, Home metrics, conflicts and redaction'

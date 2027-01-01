@@ -48,6 +48,10 @@ namespace Flow {
                 if(query.ContainsKey(name)) return null;
                 query[name]=WebUtility.UrlDecode(pair[1]);
             }
+            if(query.ContainsKey("state") && query["state"]==state && query.ContainsKey("error") && !query.ContainsKey("code"))
+                throw new SyncError(query["error"]=="access_denied" ?
+                    "Google callback · access_denied. Sign in again to grant app data access." :
+                    "Google callback · authorization failed. Check the Desktop client.");
             return query.ContainsKey("state") && query["state"]==state && !query.ContainsKey("error")
                 && query.ContainsKey("code") ? query["code"] : null;
         }
@@ -85,10 +89,14 @@ namespace Flow {
                                 if(header.Contains("\r\n\r\n")) break;
                             }
                             if(!header.Contains("\r\n\r\n")) continue;
-                            var code=Callback(header.Substring(0,header.IndexOf("\r\n\r\n",StringComparison.Ordinal)),host,state);
+                            string code=null;
+                            SyncError rejection=null;
+                            try { code=Callback(header.Substring(0,header.IndexOf("\r\n\r\n",StringComparison.Ordinal)),host,state); }
+                            catch(SyncError e) { rejection=e; }
                             var reply=Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n"+
                                 (String.IsNullOrEmpty(code)?"Authorization incomplete. Return to Flow to cancel or retry.":"Return to Flow to check sync status."));
                             stream.Write(reply,0,reply.Length);
+                            if(rejection!=null) throw rejection;
                             if(!String.IsNullOrEmpty(code)) return code;
                         } catch(IOException) {}
                     }
@@ -105,14 +113,64 @@ namespace Flow {
             if((int)ServicePointManager.SecurityProtocol!=0)
                 ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
         }
+        internal string Stage="Desktop client";
+        internal int LastStatus;
+        // Google can echo private data. Only expose fixed descriptions.
+        internal static string Failure(int status,string raw) {
+            string kind="";
+            try {
+                var error=Bridge.Get(Read(raw),"error");
+                kind=error as string ?? Bridge.Text(error,"status");
+                var details=Bridge.Get(error,"errors") as object[];
+                if(details!=null && details.Length>0) kind=Bridge.Text(details[0],"reason");
+            } catch(Exception) {}
+            switch(kind) {
+                case "invalid_grant": return "invalid_grant. Authorization expired or revoked. Sign in again.";
+                case "invalid_client": return "invalid_client. Verify the Desktop OAuth client.";
+                case "redirect_uri_mismatch": return "redirect_uri_mismatch. Use the Desktop client.";
+                case "access_denied": return "access_denied. Grant Drive app data access to continue.";
+                case "accessNotConfigured": return "accessNotConfigured. Enable Drive API for this project.";
+                case "insufficientPermissions": return "insufficientPermissions. Confirm Drive app data access.";
+                case "rateLimitExceeded": case "userRateLimitExceeded": return "Rate limit exceeded. Try again later.";
+                case "invalid_scope": return "invalid_scope. Check Drive app data access.";
+            }
+            if(status==401) return "Authentication failed. Reconnect the same account.";
+            if(status==403) return "Access denied. Check Drive API, account and app permissions.";
+            if(status==429 || status>=500) return "Service busy. Try again later.";
+            return "Google request failed. Check the app configuration.";
+        }
         Map Request(string url,string method="GET",string body=null,string type="application/json") {
+            LastStatus=0;
+            if(url.StartsWith(Api+"/drive/v3/about",StringComparison.Ordinal)) Stage="Drive about.get";
+            else if(url.StartsWith(Api+"/drive/v3/files?",StringComparison.Ordinal)) Stage="Drive files.list";
+            else if(url.StartsWith(Api+"/drive/v3/files/",StringComparison.Ordinal)) Stage="Drive files.get";
+            else if(url.StartsWith(Api+"/upload/",StringComparison.Ordinal)) Stage="Drive upload";
+            try { return Send(url,method,body,type); }
+            catch(WebException ex) {
+                stop.ThrowIfCancellationRequested();
+                using(var res=ex.Response as HttpWebResponse) {
+                    if(res==null) throw new SyncError(Stage+" failed before an HTTP response. Check network and TLS.");
+                    LastStatus=(int)res.StatusCode;
+                    string raw="";
+                    try {
+                        using(var reader=new StreamReader(res.GetResponseStream())) {
+                            char[] chars=new char[16384];
+                            raw=new string(chars,0,reader.ReadBlock(chars,0,chars.Length));
+                        }
+                    } catch(IOException) {}
+                    throw new SyncError(Stage+" · HTTP "+LastStatus+" · "+Failure(LastStatus,raw));
+                }
+            }
+            catch(InvalidDataException) { throw new SyncError(Stage+" · HTTP "+LastStatus+" · Invalid response."); }
+        }
+        Map Send(string url,string method,string body,string type) {
             stop.ThrowIfCancellationRequested();
             var request=(HttpWebRequest)WebRequest.Create(url);
             request.AllowAutoRedirect=false;
             request.Timeout=request.ReadWriteTimeout=25000;
             request.CachePolicy=new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.NoCacheNoStore);
             request.Method=method;
-            if(token!=null) request.Headers[HttpRequestHeader.Authorization]="Bearer "+token;
+            if(token!=null && url.StartsWith(Api+"/",StringComparison.Ordinal)) request.Headers[HttpRequestHeader.Authorization]="Bearer "+token;
             using(stop.Register(request.Abort)) {
                 if(body!=null) {
                     var bytes=Encoding.UTF8.GetBytes(body);
@@ -122,6 +180,7 @@ namespace Flow {
                 using(var response=(HttpWebResponse)request.GetResponse())
                 using(var input=response.GetResponseStream())
                 using(var result=new MemoryStream()) {
+                    LastStatus=(int)response.StatusCode;
                     if(response.StatusCode!=HttpStatusCode.OK) throw new InvalidDataException();
                     byte[] block=new byte[8192];
                     int n;
@@ -146,12 +205,17 @@ namespace Flow {
             }
         }
         internal void Connect(Map credentials) {
-            var form=new Map(credentials);
+            Stage="Browser authorization and loopback callback";
+            LastStatus=0;
+            var form=new Map {{"client_id",Required(credentials,"client_id")}};
+            foreach(var key in new[]{"client_secret","refresh_token"})
+                if(credentials.ContainsKey(key)) form.Add(key,Required(credentials,key));
             if(credentials.ContainsKey("refresh_token")) form["grant_type"]="refresh_token";
             else {
                 form["grant_type"]="authorization_code";
                 form["code"]=Authorize(form,stop);
             }
+            Stage=credentials.ContainsKey("refresh_token") ? "Token refresh" : "Authorization code exchange";
             var result=Request("https://oauth2.googleapis.com/token","POST",Form(form),"application/x-www-form-urlencoded");
             token=CheckToken(result,credentials.ContainsKey("refresh_token"));
             if(result.ContainsKey("refresh_token")) credentials["refresh_token"]=Required(result,"refresh_token");
@@ -174,18 +238,39 @@ namespace Flow {
             return current;
         }
         SortedDictionary<string,string> ListNamed(string name) {
-            var result=Request(Api+"/drive/v3/files?spaces=appDataFolder&pageSize=100&fields=incompleteSearch,nextPageToken,files(id,version)&q="+
-                Uri.EscapeDataString("trashed = false and name = '"+name+"'"));
-            var files=(object[])result["files"];
-            if(files.Length>64 || result.ContainsKey("nextPageToken") || Object.Equals(Bridge.Get(result,"incompleteSearch"),true))
-                throw new InvalidDataException();
+            var url=Api+"/drive/v3/files?spaces=appDataFolder&pageSize=100&fields=incompleteSearch,nextPageToken,files(id,version)&q="+
+                Uri.EscapeDataString("trashed = false and name = '"+name+"'");
+            return Pages(page=>Request(url+(page==null?"":"&pageToken="+Uri.EscapeDataString(page))));
+        }
+        internal static SortedDictionary<string,string> Pages(Func<string,Map> fetch) {
             var versions=new SortedDictionary<string,string>(StringComparer.Ordinal);
-            foreach(Map file in files) {
-                var id=Required(file,"id");
-                if(!Regex.IsMatch(id,@"^[A-Za-z0-9_-]{1,512}$")) throw new InvalidDataException();
-                versions.Add(id,Required(file,"version"));
-            }
+            var visited=new HashSet<string>(StringComparer.Ordinal);
+            string page=null;
+            do {
+                if(!visited.Add(page) || visited.Count>128) throw new SyncError("Drive files.list · invalid pagination.");
+                var result=fetch(page);
+                if(Object.Equals(Bridge.Get(result,"incompleteSearch"),true))
+                    throw new SyncError("Drive search incomplete. Try again.");
+                foreach(Map file in (object[])result["files"]) {
+                    var id=Required(file,"id");
+                    if(!Regex.IsMatch(id,@"^[A-Za-z0-9_-]{1,512}$") || versions.ContainsKey(id))
+                        throw new SyncError("Drive files.list · duplicate or invalid file identity.");
+                    versions.Add(id,Required(file,"version"));
+                    if(versions.Count>64) throw new SyncError("Drive records exceed the Mac sync limit of 64.");
+                }
+                page=result.ContainsKey("nextPageToken") ? Required(result,"nextPageToken") : null;
+                if(page!=null && page.Length>8192) throw new InvalidDataException();
+            } while(page!=null);
             return versions;
+        }
+        internal string CheckConnection() {
+            var versions=ListNamed(Name);
+            int legacy=ListNamed("flow-voice-preferences-v1.json").Count;
+            var records=versions.Keys.ToDictionary(k=>k,k=>Fetch(k));
+            Stage="Mac v2 schema";
+            string report=GoogleSync.Audit(records);
+            if(!versions.SequenceEqual(ListNamed(Name))) throw new SyncError("Drive changed during inspection. Check again.");
+            return report+" · Legacy files "+legacy;
         }
         internal Map Fetch(string id) { return Request(Api+"/drive/v3/files/"+id+"?alt=media"); }
         internal string Publish(string id,Map replica) {
