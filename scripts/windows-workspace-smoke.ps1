@@ -215,11 +215,29 @@ public static class StopFixture {
         Wait-Until { Find-Control 'Stopped' } 'floating emergency stop'
         if ($listener.Pending()) { throw 'Cancelled navigation reached the fixture' }
         Start-BrowserReview 'approved read'
-        Press-Control 'Approve once'
-        Wait-Until { $listener.Pending() } 'approved navigation'
-        $client = $listener.AcceptTcpClient()
+        # Chromium may open a speculative connection before the one carrying
+        # the GET. Reproduce that ordering and keep the original read budget.
+        $idle = [Net.Sockets.TcpClient]::new()
+        $clients = [Collections.Generic.List[Net.Sockets.TcpClient]]::new()
         try {
-            $client.ReceiveTimeout = 5000
+            $idle.Connect($listener.LocalEndpoint)
+            $clients.Add($listener.AcceptTcpClient())
+            Press-Control 'Approve once'
+            Wait-Until { $listener.Pending() } 'approved navigation'
+            $clock=[Diagnostics.Stopwatch]::StartNew()
+            $client=$null
+            while (!$client -and $clock.ElapsedMilliseconds -lt 5000) {
+                if ($listener.Pending()) {
+                    if ($clients.Count -ge 16) { throw 'Unexpected connection count' }
+                    $clients.Add($listener.AcceptTcpClient())
+                }
+                foreach ($peer in $clients) {
+                    if ($peer.Available -gt 0) { $client=$peer; break }
+                }
+                if (!$client) { Start-Sleep -Milliseconds 10 }
+            }
+            if (!$client) { throw 'No HTTP request on approved connections' }
+            $client.ReceiveTimeout = [Math]::Max(1L,5000L-$clock.ElapsedMilliseconds)
             $stream = $client.GetStream()
             $reader = [IO.StreamReader]::new($stream)
             if ($reader.ReadLine() -notlike 'GET /fixture HTTP/*') { throw 'Wrong destination' }
@@ -227,7 +245,10 @@ public static class StopFixture {
             $body = '<title>Flow fixture</title><link rel="icon" href="data:,"><h1>Blue Notebook 417</h1>'
             $response = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: $($body.Length)`r`nContent-Type: text/html`r`nConnection: close`r`n`r`n$body")
             $stream.Write($response,0,$response.Length)
-        } finally { $client.Dispose() }
+        } finally {
+            foreach ($peer in $clients) { $peer.Dispose() }
+            $idle.Dispose()
+        }
         Wait-Until {
             (Find-Control 'Computer Use results and action review').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains('Blue Notebook 417')
         } 'page readback'
