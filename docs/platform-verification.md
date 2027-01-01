@@ -107,7 +107,9 @@ Use a non-elevated interactive desktop for the OCR test. Run
 `pwsh -File scripts/windows-controls-smoke.ps1` separately with no other
 focus-changing tests. The last test compiles the adapter directly. The
 desktop test exercises the bundled workspace and independently checks the
-destination application's change log. LAYOUT is the installed directory
+destination application's change log. Repeat it with `-WpfDestination`
+to transfer from WinForms to WPF, toggle a checkbox, select a tab and
+expand a combo box. LAYOUT is the installed directory
 or unpacked package. The build uses Windows SDK metadata and the .NET
 Framework UI Automation assemblies.
 

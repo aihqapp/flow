@@ -174,6 +174,7 @@ public static class StopFixture {
     try {
         $url = "http://127.0.0.1:$($listener.LocalEndpoint.Port)/fixture"
         function Start-BrowserReview($phase) {
+            $elapsed = [Diagnostics.Stopwatch]::StartNew()
             Set-Field 'Computer instruction' "Open $url then read page"
             Press-Control Send
             Wait-Until {
@@ -185,17 +186,21 @@ public static class StopFixture {
                         'Install Chrome' { 'browser unavailable' }
                         'temporary browser is hidden' { 'document hidden' }
                         'did not settle|during startup|one temporary tab|start blank' { 'initial tab' }
-                        'disconnected|lost the browser|pipe|stopped responding' { 'browser transport' }
+                        'stopped responding' { 'browser response deadline' }
+                        'disconnected' { 'browser write' }
+                        'lost the browser' { 'browser read' }
+                        'pipe' { 'browser pipe' }
                         'denied|permissions|private|owner' { 'access control' }
                         'deadline|timed out' { 'timeout' }
                         'invalid|unsupported' { 'validation' }
                         default { 'helper error' }
                     }
-                    throw "Browser $phase failed at $boundary"
+                    throw "Browser $phase failed at $boundary after $($elapsed.ElapsedMilliseconds) ms"
                 }
                 (Find-Control 'Approve once').Current.IsEnabled
             } "browser review ($phase)"
             if ($listener.Pending()) { throw 'Browser requested the page before approval' }
+            Write-Host "Browser $phase ready for review after $($elapsed.ElapsedMilliseconds) ms"
         }
         Start-BrowserReview 'editor cancellation'
         Press-Control Stop

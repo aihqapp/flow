@@ -1,5 +1,5 @@
 ﻿# Run in a fresh PowerShell process. Target only the bundled workspace launched here.
-param([Parameter(Mandatory)][string]$Layout)
+param([Parameter(Mandatory)][string]$Layout,[switch]$WpfDestination)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $bin = (Resolve-Path -LiteralPath $Layout).Path
@@ -103,7 +103,12 @@ class Demo {
 }
 '@ | Set-Content "$qa\Form.cs" -Encoding utf8
     foreach($item in 'Draft','Message','Board'){
-        & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /codepage:65001 /r:System.Drawing.dll /r:System.Windows.Forms.dll "/out:$qa\Fixture$item.exe" "$qa\Form.cs"
+        if($WpfDestination -and $item -eq "Message"){
+            $f="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
+            & "$f\csc.exe" /nologo /target:winexe "/r:$f\WPF\PresentationCore.dll" "/r:$f\WPF\WindowsBase.dll" "/r:$f\WPF\PresentationFramework.dll" /r:System.Xaml.dll "/out:$qa\FixtureMessage.exe" "$PSScriptRoot\..\tests\fixtures\WpfDestination.cs"
+        }else{
+            & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /codepage:65001 /r:System.Drawing.dll /r:System.Windows.Forms.dll "/out:$qa\Fixture$item.exe" "$qa\Form.cs"
+        }
         if($LASTEXITCODE){ throw 'Compilation failed' }
         $children+=Start-Process -FilePath "$qa\Fixture$item.exe" -ArgumentList $item -PassThru
     }
@@ -133,6 +138,17 @@ class Demo {
     Wait-Until { (Read-Result).Contains('Verified Edit') } 'verified write'
     if((Read-Changes) -ne 'Unchanged|Blue café 417'){throw 'Destination mismatch'}
     'PASS two-app transfer'
+    if($WpfDestination){
+        foreach($row in @(@('Toggle Reviewed','Verified Toggle'),@('Select More','Verified Select'),@('Expand Colour','Verified Expand'))){
+            Focus-Fixture $p
+            Set-Field 'Computer instruction' $row[0]
+            Press-Control Send
+            Approve-Step 'Switch and inspect' $children[1]
+            Approve-Step 'Approve once' $children[1]
+            Wait-Until { (Read-Result).Contains($row[1]) } $row[1]
+            "PASS $($row[0])"
+        }
+    }
     Focus-Fixture $p
     Set-Field 'Computer instruction' 'Set Message to Other'
     Press-Control Send
