@@ -499,14 +499,24 @@ fn checked_answer(answer: String) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::fs;
     use tempfile::tempdir;
 
     fn fixture(directory: &Path, script: &str) -> Result<Command> {
         let bin = directory.join("fixture cli");
         fs::write(&bin, format!("#!/bin/sh\nset -eu\n{script}\n"))?;
-        fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
-        Ok(command(&bin, directory))
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
+            Ok(command(&bin, directory))
+        }
+        #[cfg(windows)]
+        {
+            let mut cmd = crate::process::test_shell();
+            cmd.current_dir(directory).arg("fixture cli");
+            Ok(cmd)
+        }
     }
 
     #[test]

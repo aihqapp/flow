@@ -4,11 +4,12 @@
 use super::{Entry, Summary, now};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::{
     env,
-    fs::{self, DirBuilder, File, TryLockError},
+    fs::{self, File},
     io::{BufRead, BufReader, ErrorKind, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
@@ -25,35 +26,59 @@ pub(crate) fn private_dir() -> Result<PathBuf> {
     ensure!(root.is_absolute(), "FLOW_DATA_DIR must be absolute");
     let tasks = root.join("tasks");
     for path in [&root, &tasks] {
-        DirBuilder::new().recursive(true).mode(0o700).create(path)?;
-        let meta = path.symlink_metadata()?;
-        ensure!(
-            meta.is_dir() && private(&meta),
-            "Use a private Flow data directory (0700)."
-        );
+        #[cfg(windows)]
+        crate::private_fs::create_dir_all(path)?;
+        #[cfg(unix)]
+        {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(path)?;
+            let meta = path.symlink_metadata()?;
+            ensure!(
+                meta.is_dir() && private(&meta),
+                "Use a private Flow data directory (0700)."
+            );
+        }
     }
     Ok(tasks)
 }
 
+#[cfg(unix)]
 pub(crate) fn private(meta: &fs::Metadata) -> bool {
     // SAFETY: geteuid takes no arguments and has no preconditions.
     meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0
 }
 
 pub(crate) fn open(path: &Path, create: bool) -> Result<File> {
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .create(create)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let meta = file.metadata()?;
-    ensure!(
-        meta.is_file() && meta.nlink() == 1 && private(&meta),
-        "Unsafe task history file."
-    );
-    Ok(file)
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(create)
+            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        crate::private_fs::check(&file)?;
+        Ok(file)
+    }
+    #[cfg(unix)]
+    {
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(create)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        let meta = file.metadata()?;
+        ensure!(
+            meta.is_file() && meta.nlink() == 1 && private(&meta),
+            "Unsafe task history file."
+        );
+        Ok(file)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -113,7 +138,43 @@ fn valid(id: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
+#[cfg(windows)]
 fn busy(file: &File) -> Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{
+        Foundation::ERROR_LOCK_VIOLATION,
+        Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx},
+        System::IO::OVERLAPPED,
+    };
+    // Windows locks are mandatory. Keep the lock beyond EOF so readers can
+    // still inspect complete lines while an active writer holds the journal.
+    let mut range = OVERLAPPED::default();
+    range.Anonymous.Anonymous.OffsetHigh = 0x40000000;
+    // SAFETY: synchronous file handle, valid offset, no pending operation.
+    if unsafe {
+        LockFileEx(
+            file.as_raw_handle(),
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            &mut range,
+        )
+    } != 0
+    {
+        return Ok(false);
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) {
+        Ok(true)
+    } else {
+        Err(error.into())
+    }
+}
+
+#[cfg(unix)]
+fn busy(file: &File) -> Result<bool> {
+    use std::fs::TryLockError;
     match file.try_lock() {
         Ok(()) => Ok(false),
         Err(TryLockError::WouldBlock) => Ok(true),
@@ -175,15 +236,20 @@ impl Catalog {
     pub fn create(&self, head: &Summary) -> Result<File> {
         // Give the journal its final name before writing any private data.
         // If the process dies mid-header, clear/retention can still remove it.
-        let mut file = File::options()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .mode(0o600)
-            .open(self.path(&head.id)?)?;
+        let mut options = File::options();
+        options.create_new(true).read(true).write(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(self.path(&head.id)?)?;
+        #[cfg(windows)]
+        crate::private_fs::check(&file)?;
+        #[cfg(windows)]
+        ensure!(!busy(&file)?, "Task journal already locked.");
+        #[cfg(unix)]
         file.lock()?;
         writeln!(file, "{}", serde_json::to_string(head)?)?;
         file.sync_all()?;
+        #[cfg(unix)]
         File::open(&self.dir)?.sync_all()?;
         Ok(file)
     }
@@ -266,6 +332,7 @@ impl Catalog {
         file.as_file().sync_all()?;
         file.persist(self.dir.join("settings.json"))
             .map_err(|e| e.error)?;
+        #[cfg(unix)]
         File::open(&self.dir)?.sync_all()?;
         self.settings = settings;
         Ok(())
@@ -281,7 +348,26 @@ impl Catalog {
         for id in ids {
             fs::remove_file(self.path(&id)?)?;
         }
+        #[cfg(unix)]
         File::open(&self.dir)?.sync_all()?;
         Ok(())
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn active_journal_is_readable_but_cannot_be_claimed_twice() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().join("data");
+    crate::private_fs::create_dir_all(&dir)?;
+    let path = dir.join("journal");
+    let mut writer = open(&path, true)?;
+    assert!(!busy(&writer)?);
+    writer.write_all(b"one\n")?;
+    let reader = open(&path, false)?;
+    assert!(busy(&reader)?);
+    assert_eq!(std::io::read_to_string(&reader)?, "one\n");
+    drop(writer);
+    assert!(!busy(&reader)?);
+    Ok(())
 }

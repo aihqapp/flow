@@ -1,22 +1,21 @@
 //! One private JSONL session. AX references belong to the latest snapshot
 //! in this process, so never reconnect or retry a command.
 use super::interrupt::{Cleanup, Interrupt};
+#[cfg(windows)]
+use crate::local_pipe::Endpoint as UnixStream;
 use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::os::{fd::OwnedFd, unix::net::UnixStream};
 use std::{
     io::{ErrorKind, Read, Write},
-    os::{
-        fd::OwnedFd,
-        unix::{net::UnixStream, process::CommandExt},
-    },
     path::Path,
-    process::Child,
     thread,
     time::{Duration, Instant},
 };
 
 pub(crate) struct Controller {
-    child: Child,
+    child: crate::process::GroupChild,
     socket: UnixStream,
     sequence: u32,
     interrupt: Option<Interrupt>,
@@ -41,19 +40,37 @@ impl Controller {
         ensure!(path.is_absolute(), "Specify an absolute controller path.");
         ensure!(!crate::interrupted(), "Cancelled");
         let (socket, peer) = UnixStream::pair()?;
+        #[cfg(unix)]
         socket.set_nonblocking(true)?;
         let mut command = crate::process::command(path, Path::new("/"));
+        #[cfg(all(test, windows))]
+        if path.extension().is_none() {
+            command = crate::process::test_shell();
+            command.arg(
+                path.as_os_str()
+                    .to_str()
+                    .context("Invalid fixture path")?
+                    .replace('\\', "/"),
+            );
+        }
+        #[cfg(windows)]
+        {
+            socket.nonblocking();
+            command
+                .stdin(peer.duplicate()?)
+                .stdout(std::os::windows::io::OwnedHandle::from(peer));
+        }
+        #[cfg(unix)]
         command
-            .process_group(0)
             .stdin(OwnedFd::from(peer.try_clone()?))
             .stdout(OwnedFd::from(peer));
         let (child, interrupt) = if let Some(cancel) = interrupt {
-            let (child, channel) = Interrupt::spawn(&mut command, cancel)?;
+            let (child, channel) =
+                Interrupt::spawn(&mut command, cancel, crate::process::spawn_group)?;
             (child, Some(channel))
         } else {
             (
-                command
-                    .spawn()
+                crate::process::spawn_group(&mut command)
                     .context("Cannot start the native controller.")?,
                 None,
             )
@@ -143,6 +160,7 @@ impl Controller {
                     }
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    #[cfg(unix)]
                     if self.interrupt.is_some() {
                         use std::os::fd::AsRawFd;
                         let mut fd = libc::pollfd {

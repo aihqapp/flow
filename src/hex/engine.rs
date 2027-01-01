@@ -3,12 +3,17 @@
 use anyhow::{Context, Result, ensure};
 use std::{
     env, fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
 };
 
 use crate::flow_profile as profile;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(windows)]
+const ENGINE: &str = "FlowVoice.exe";
+#[cfg(unix)]
+const ENGINE: &str = "FlowVoice";
 
 #[derive(Clone)]
 pub(super) struct Engine {
@@ -37,9 +42,7 @@ impl Engine {
 
     pub fn command(&self) -> Result<Command> {
         ensure!(
-            self.executable
-                .file_name()
-                .is_some_and(|n| n == "FlowVoice"),
+            self.executable.file_name().is_some_and(|n| n == ENGINE),
             "Expected the FlowVoice speech executable."
         );
         // Preserve the distinction between the app default and an explicit
@@ -71,17 +74,31 @@ fn resolve(helper: &Path, dev: Option<PathBuf>) -> Result<PathBuf> {
     let dir = helper
         .parent()
         .context("Missing Flow executable directory.")?;
-    let path = if dir.ends_with("Contents/MacOS") {
+    let sibling = dir.join(ENGINE);
+    let packaged = dir.ends_with("Contents/MacOS")
+        || (!cfg!(target_os = "macos")
+            && (dev.is_none() || sibling.try_exists()? || !cfg!(debug_assertions)));
+    let path = if packaged {
         // A bundled helper must never honor a development override, even when
         // the sibling is missing, damaged or a link outside the application.
-        dir.join("FlowVoice")
+        sibling
     } else {
         dev.context("Set FLOW_ENGINE_PATH to the absolute FlowVoice executable for development.")?
     };
     ensure!(path.is_absolute(), "Use an absolute Flow engine path.");
     let metadata = fs::symlink_metadata(&path).context("FlowVoice executable unavailable.")?;
+    #[cfg(unix)]
+    let executable = metadata.permissions().mode() & 0o111 != 0;
+    #[cfg(windows)]
+    let executable = {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            == 0
+            && path.extension().is_some_and(|n| n == "exe")
+    };
     ensure!(
-        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
+        metadata.is_file() && executable,
         "FlowVoice must be an executable file, not a link."
     );
     Ok(path.canonicalize()?)
@@ -101,7 +118,33 @@ fn running_executable(pid: u32) -> Option<PathBuf> {
     Some(PathBuf::from(OsStr::from_bytes(&path[..end])))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn running_executable(pid: u32) -> Option<PathBuf> {
+    use std::{
+        ffi::OsString,
+        os::windows::{
+            ffi::OsStringExt,
+            io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        },
+    };
+    use windows_sys::Win32::System::Threading::*;
+    let mut buf = vec![0u16; 32768];
+    let mut size = buf.len() as u32;
+    // SAFETY: read-only process handle and writable buffer measured in UTF-16 units.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let h = OwnedHandle::from_raw_handle(h);
+        if QueryFullProcessImageNameW(h.as_raw_handle(), 0, buf.as_mut_ptr(), &mut size) == 0 {
+            return None;
+        }
+    }
+    Some(OsString::from_wide(&buf[..size as usize]).into())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn running_executable(pid: u32) -> Option<PathBuf> {
     fs::read_link(format!("/proc/{pid}/exe")).ok()
 }
@@ -116,13 +159,20 @@ mod tests {
         let mac = root.join("Example.app/Contents/MacOS");
         fs::create_dir_all(&mac)?;
         let helper = mac.join("flow");
-        let sibling = mac.join("FlowVoice");
+        let sibling = mac.join(ENGINE);
         let dev = env::current_exe()?;
         assert!(resolve(&helper, Some(dev.clone())).is_err());
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&dev, &sibling)?;
+        #[cfg(windows)]
+        fs::create_dir(&sibling)?;
         assert!(resolve(&helper, Some(dev.clone())).is_err());
+        #[cfg(unix)]
         fs::remove_file(&sibling)?;
+        #[cfg(windows)]
+        fs::remove_dir(&sibling)?;
         fs::write(&sibling, "fixture")?;
+        #[cfg(unix)]
         fs::set_permissions(&sibling, fs::Permissions::from_mode(0o700))?;
         assert_eq!(resolve(&helper, Some(dev.clone()))?, sibling);
         assert!(resolve(&root.join("flow"), None).is_err());
@@ -147,10 +197,13 @@ fn profiles_do_not_overlap() {
     let data = tempfile::tempdir().unwrap();
     let stock = data.path().join("hex");
     std::fs::create_dir(&stock).unwrap();
+    #[cfg(unix)]
     let link = data.path().join("alias");
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&stock, &link).unwrap();
     for path in [
         stock,
+        #[cfg(unix)]
         link.join("missing"),
         data.path().join("hex-test"),
         "../here".into(),

@@ -1,10 +1,11 @@
 //! Drive the real desktop process, a disposable JSONL controller and custom model replies.
+#[path = "fixtures/scripts.rs"]
+mod scripts;
 use serde_json::{Value, json};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
-    os::unix::fs::PermissionsExt,
     process::{Child, Command, Stdio},
     thread,
 };
@@ -87,11 +88,11 @@ while IFS= read -r line; do
     printf '{"id":%s,"ok":true,%s}\n' "$id" "$data"
 done
 "#).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        scripts::install(&path);
         if provider == "kiro-cli" {
             let local = dir.path().join(".local/bin");
             fs::create_dir_all(&local).unwrap();
-            let cli = local.join(provider);
+            let cli = local.join(format!("{provider}{}", std::env::consts::EXE_SUFFIX));
             fs::write(dir.path().join("ai-provider"), provider).unwrap();
             fs::write(&cli,r#"#!/bin/sh
 set -eu
@@ -100,7 +101,7 @@ case "$*" in *--model*) exit 1;; esac
 case "$(cat)" in *secret*|*XXXX*) exit 2;; *Blue*) ;; *) exit 3;; esac
 printf '%s\n' '{"type":"agent_message_chunk","content":{"text":"{\"kind\":\"press\",\"ref\":\"c2\"}"}}'
 "#).unwrap();
-            fs::set_permissions(cli, fs::Permissions::from_mode(0o700)).unwrap();
+            scripts::install(&cli);
         }
         let spawn = || {
             Command::new(env!("CARGO_BIN_EXE_flow"))
@@ -110,6 +111,7 @@ printf '%s\n' '{"type":"agent_message_chunk","content":{"text":"{\"kind\":\"pres
                 .env("HOME", dir.path())
                 .env("FLOW_ENGINE_DIR", dir.path())
                 .env("PATH", "/usr/bin:/bin")
+                .envs(scripts::environment(dir.path()))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
@@ -153,6 +155,7 @@ printf '%s\n' '{"type":"agent_message_chunk","content":{"text":"{\"kind\":\"pres
             .env_clear()
             .env("HOME", dir)
             .env("PATH", "/usr/bin:/bin")
+            .envs(scripts::environment(dir))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

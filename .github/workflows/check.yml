@@ -28,6 +28,7 @@ jobs:
       - name: Check the source pin and commit gate
         run: |
           integration/source.sh verify
+          python3 integration/export.py "$RUNNER_TEMP/verified-source"
           node .githooks/commit-gate.mjs --self-test
       - &fmt
         run: cargo +stable fmt --all -- --check
@@ -37,6 +38,8 @@ jobs:
         run: cargo +stable test --locked
       - name: Build Linux helpers
         run: cargo +stable build --locked --release
+      - name: Smoke test isolated Linux helpers
+        run: python3 scripts/helper-smoke.py target/release
 
   builds:
     name: macOS builds
@@ -131,3 +134,28 @@ jobs:
       - name: Test portable Rust modules on Windows
         shell: bash
         run: bash .github/scripts/test-portable.sh
+
+  msvc:
+    name: Windows runtime (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 65
+    steps:
+      - *checkout
+      - *rust
+      - name: Verify clean desktop source and audio
+        run: python integration/export.py "$env:RUNNER_TEMP/verified-source"
+      - *fmt
+      - *clippy
+      - *test
+      - name: Build both MSVC helpers
+        run: cargo +stable build --release --locked --bins
+      - name: Smoke test isolated Windows helpers
+        run: python scripts/helper-smoke.py target/release

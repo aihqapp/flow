@@ -1,8 +1,9 @@
 //! Resolve an offline Open command before review. Never pass names to Launch Services.
 use anyhow::{Context, Result, bail, ensure};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     fs,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -26,15 +27,27 @@ struct FileIdentity {
     changed: (i64, i64),
 }
 
-impl FileIdentity {
-    fn read(path: PathBuf) -> Result<Self> {
+fn identity(path: &Path) -> Result<(u64, u64, (i64, i64))> {
+    #[cfg(windows)]
+    {
+        crate::desktop::windows_identity(path)
+    }
+    #[cfg(unix)]
+    {
         let m = path.symlink_metadata()?;
         ensure!(!m.is_symlink(), "Unexpected link in application.");
+        Ok((m.dev(), m.ino(), (m.ctime(), m.ctime_nsec())))
+    }
+}
+
+impl FileIdentity {
+    fn read(path: PathBuf) -> Result<Self> {
+        let (device, inode, changed) = identity(&path)?;
         Ok(Self {
             path,
-            device: m.dev(),
-            inode: m.ino(),
-            changed: (m.ctime(), m.ctime_nsec()),
+            device,
+            inode,
+            changed,
         })
     }
 }
@@ -52,7 +65,14 @@ fn bundle(path: PathBuf) -> Result<Launch> {
     ];
     for entry in fs::read_dir(binaries)? {
         let entry = entry?;
-        if entry.file_type()?.is_file() && entry.metadata()?.mode() & 0o111 != 0 {
+        #[cfg(unix)]
+        let executable = entry.metadata()?.mode() & 0o111 != 0;
+        #[cfg(windows)]
+        let executable = entry
+            .path()
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("exe"));
+        if entry.file_type()?.is_file() && executable {
             files.push(FileIdentity::read(entry.path())?);
         }
     }
@@ -97,6 +117,15 @@ fn installed(name: &str, roots: &[PathBuf]) -> Result<Launch> {
     bundle(found.context("Application not found in Applications or Utilities.")?)
 }
 
+fn home_dir() -> Result<PathBuf> {
+    #[cfg(windows)]
+    let path = std::env::home_dir();
+    #[cfg(unix)]
+    let path = dirs::home_dir();
+    path.filter(|dir| dir.is_absolute())
+        .context("Cannot locate home directory.")
+}
+
 fn folder(home: &Path, name: &str) -> Result<Launch> {
     let home = home.canonicalize()?;
     let path = match name.to_ascii_lowercase().as_str() {
@@ -108,7 +137,8 @@ fn folder(home: &Path, name: &str) -> Result<Launch> {
     };
     let m = path.symlink_metadata()?;
     ensure!(m.is_dir(), "Expected a folder, not a link.");
-    Ok(Launch(Target::Folder(path, m.dev(), m.ino())))
+    let (device, inode, _) = identity(&path)?;
+    Ok(Launch(Target::Folder(path, device, inode)))
 }
 
 fn web(url: &str) -> Result<Launch> {
@@ -147,7 +177,7 @@ impl Launch {
         if lower.starts_with("http:") || lower.starts_with("https:") {
             return web(arg).map(Some);
         }
-        let home = dirs::home_dir().context("Cannot locate home directory.")?;
+        let home = home_dir()?;
         if lower.starts_with("folder ") {
             return folder(&home, arg[7..].trim()).map(Some);
         }
@@ -159,6 +189,12 @@ impl Launch {
         installed(name, &Self::roots(name, &home)?).map(Some)
     }
 
+    #[cfg(windows)]
+    fn roots(_: &str, home: &Path) -> Result<Vec<PathBuf>> {
+        Ok(vec![home.join("Applications").canonicalize()?])
+    }
+
+    #[cfg(unix)]
     fn roots(name: &str, home: &Path) -> Result<Vec<PathBuf>> {
         let mut roots = vec![
             PathBuf::from("/Applications"),
@@ -196,10 +232,9 @@ impl Launch {
             ),
             Target::Folder(path, dev, ino) => {
                 let m = path.symlink_metadata()?;
+                let (device, inode, _) = identity(path)?;
                 ensure!(
-                    m.is_dir()
-                        && path.canonicalize()? == *path
-                        && (m.dev(), m.ino()) == (*dev, *ino),
+                    m.is_dir() && path.canonicalize()? == *path && (device, inode) == (*dev, *ino),
                     "Folder changed after review."
                 );
             }
@@ -236,7 +271,7 @@ impl Launch {
     // App-only resolution never delegates free-form text to Launch Services,
     // a URL handler, a shell or the folder-opening command.
     pub(in crate::computer) fn application(name: &str) -> Result<Self> {
-        let home = dirs::home_dir().context("Cannot locate home directory.")?;
+        let home = home_dir()?;
         let roots = Self::roots(name, &home)?;
         Self::resolve_application(name, &roots)
     }
@@ -370,6 +405,7 @@ fn open_app(_: &Path, _: impl Fn() -> Result<()>) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[test]
@@ -490,19 +526,26 @@ app.run()
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().canonicalize()?;
         let path = root.join("Test App.app");
-        let exe = path.join("Contents/MacOS/Test");
+        let exe = path.join(if cfg!(windows) {
+            "Contents/MacOS/Test.exe"
+        } else {
+            "Contents/MacOS/Test"
+        });
         fs::create_dir_all(exe.parent().unwrap())?;
         fs::write(path.join("Contents/Info.plist"), "fixture")?;
         fs::write(&exe, "fixture")?;
+        #[cfg(unix)]
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700))?;
         let roots = [root.clone()];
         let launch = installed("test app", &roots)?;
-        assert!(launch.description().contains(path.to_str().unwrap()));
+        assert!(launch.description().contains(&format!("{path:?}")));
         launch.verify()?;
         fs::rename(&exe, path.join("original"))?;
         fs::write(&exe, "replacement")?;
+        #[cfg(unix)]
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700))?;
         assert!(launch.verify().is_err());
+        #[cfg(unix)]
         symlink(tmp.path(), root.join("Other.app"))?;
         assert!(installed("Other", &roots).is_err());
         Ok(())

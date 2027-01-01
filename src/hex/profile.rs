@@ -1,7 +1,8 @@
 //! Shared by the desktop host and its client. Never inherit Hex's profile.
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt;
 use std::{
     env, io,
-    os::unix::fs::DirBuilderExt,
     path::{Component, Path, PathBuf},
 };
 
@@ -25,7 +26,23 @@ pub(super) fn validate(data: &Path, path: PathBuf) -> io::Result<PathBuf> {
     }
     let resolved_path = resolved(&path)?;
     for name in ["hex", "hex-test"] {
-        if resolved_path.starts_with(resolved(&data.join(name))?) {
+        let reserved = resolved(&data.join(name))?;
+        #[cfg(unix)]
+        let overlaps = resolved_path.starts_with(&reserved);
+        #[cfg(windows)]
+        let overlaps = {
+            let mut actual = resolved_path.components();
+            reserved.components().all(|component| {
+                actual.next().is_some_and(|candidate| {
+                    candidate
+                        .as_os_str()
+                        .to_string_lossy()
+                        .trim_end_matches(['.', ' '])
+                        .eq_ignore_ascii_case(&component.as_os_str().to_string_lossy())
+                })
+            })
+        };
+        if overlaps {
             return Err(io::Error::other("Choose a separate Flow engine directory."));
         }
     }
@@ -42,9 +59,21 @@ pub fn directory() -> io::Result<PathBuf> {
     let path = validate(&data, root.join("engine"))?;
     // A first run through the voice host must keep the common data root
     // private too, as required by Ask, history and undo.
+    #[cfg(windows)]
+    crate::private_fs::create_dir_all(&root)?;
+    #[cfg(unix)]
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&root)?;
     Ok(path)
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn rejects_case_and_trailing_dot_aliases() {
+    let temp = tempfile::tempdir().unwrap();
+    for alias in ["HEX", "Hex-test/sub", "heX./new"] {
+        assert!(validate(temp.path(), temp.path().join(alias)).is_err());
+    }
 }

@@ -5,11 +5,11 @@ use crate::input::display_text;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::{
     collections::HashMap,
-    fs::File,
     io::{BufRead, BufReader, Read},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -98,11 +98,21 @@ impl<'a> Sessions<'a> {
             .and_then(Option::as_deref)
             .context("Missing or ambiguous session")?;
         ensure!(path.canonicalize()? == path, "Invalid session path");
-        let file = File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)?;
+        let file = {
+            #[cfg(windows)]
+            {
+                crate::private_fs::read(path)
+            }
+            #[cfg(unix)]
+            {
+                std::fs::File::options()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(path)
+            }
+        }?;
         let meta = file.metadata()?;
+        #[cfg(unix)]
         // SAFETY: geteuid takes no arguments and has no preconditions.
         ensure!(
             meta.is_file()

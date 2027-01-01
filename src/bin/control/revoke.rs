@@ -1,8 +1,11 @@
 //! The listener can only revoke. The worker owns all held inputs.
 //! A matching release is issued only by that worker.
+#[cfg(windows)]
+use crate::local_pipe::Endpoint as UnixStream;
+#[cfg(unix)]
+use std::os::{fd::FromRawFd, unix::net::UnixStream};
 use std::{
     io::{self, Read, Write},
-    os::{fd::FromRawFd, unix::net::UnixStream},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -22,6 +25,7 @@ struct State {
 pub struct Listener(Arc<State>);
 
 impl Listener {
+    #[cfg(unix)]
     pub fn inherited(fd: i32) -> io::Result<Self> {
         if fd <= 2 {
             return Err(io::Error::other("Invalid revocation descriptor"));

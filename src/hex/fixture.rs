@@ -53,6 +53,8 @@ pub fn with_capture_source(
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let directory = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    crate::private_fs::protect(directory.path()).unwrap();
     let mut file = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
     write!(
         file,

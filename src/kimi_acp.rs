@@ -6,14 +6,33 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     io::{ErrorKind, Read, Write},
-    os::{
-        fd::OwnedFd,
-        unix::{net::UnixStream, process::CommandExt},
-    },
     process::Command,
     sync::atomic::AtomicBool,
     time::{Duration, Instant},
 };
+
+#[cfg(unix)]
+use std::os::{fd::OwnedFd, unix::net::UnixStream};
+
+#[cfg(unix)]
+type Client = UnixStream;
+
+#[cfg(windows)]
+struct Client {
+    reader: std::io::PipeReader,
+    writer: Option<std::io::PipeWriter>,
+}
+
+#[cfg(windows)]
+impl Read for Client {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let result = crate::process::windows::poll_read(&mut self.reader, buf);
+        if matches!(&result,Err(err) if err.kind()==ErrorKind::WouldBlock) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        result
+    }
+}
 
 pub(super) fn run(
     mut cmd: Command,
@@ -26,17 +45,28 @@ pub(super) fn run(
         .get_current_dir()
         .context("Missing Kimi directory")?
         .to_path_buf();
-    let (mut client, server) = UnixStream::pair()?;
-    let tick = Some(Duration::from_millis(80));
-    client.set_read_timeout(tick)?;
-    client.set_write_timeout(tick)?;
-    let mut child = cmd
-        .arg("acp")
-        .stdin(OwnedFd::from(server.try_clone()?))
-        .stdout(OwnedFd::from(server))
-        .process_group(0)
-        .spawn()
-        .context("Cannot start Kimi Code")?;
+    cmd.arg("acp");
+    #[cfg(unix)]
+    let mut client = {
+        let (client, server) = UnixStream::pair()?;
+        let tick = Some(Duration::from_millis(80));
+        client.set_read_timeout(tick)?;
+        client.set_write_timeout(tick)?;
+        cmd.stdin(OwnedFd::from(server.try_clone()?))
+            .stdout(OwnedFd::from(server));
+        client
+    };
+    #[cfg(windows)]
+    let mut client = {
+        let (reader, output) = std::io::pipe()?;
+        let (input, writer) = std::io::pipe()?;
+        cmd.stdin(input).stdout(output);
+        Client {
+            reader,
+            writer: Some(writer),
+        }
+    };
+    let mut child = crate::process::spawn_group(&mut cmd).context("Cannot start Kimi Code")?;
     drop(cmd);
     let start = Instant::now();
     let project = kind == RequestKind::Ask;
@@ -60,7 +90,7 @@ pub(super) fn run(
 }
 
 struct Conversation<'a> {
-    socket: &'a mut UnixStream,
+    socket: &'a mut Client,
     cancelled: &'a AtomicBool,
     start: Instant,
     timeout: Duration,
@@ -120,7 +150,29 @@ impl Conversation<'_> {
         let mut data =
             serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
         data.push(b'\n');
+        #[cfg(windows)]
+        {
+            // Synchronous pipe writes may block if ACP stalls. Keep checking
+            // cancellation while the worker writes. Job teardown closes stdin.
+            self.check()?;
+            let mut writer = self.socket.writer.take().context("Missing ACP writer")?;
+            let worker = std::thread::Builder::new().spawn(move || {
+                writer.write_all(&data)?;
+                Ok::<_, std::io::Error>(writer)
+            })?;
+            while !worker.is_finished() {
+                self.check()?;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            self.socket.writer = Some(
+                worker
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("ACP write failed"))??,
+            );
+        }
+        #[cfg(unix)]
         let mut remaining = data.as_slice();
+        #[cfg(unix)]
         while !remaining.is_empty() {
             self.check()?;
             match self.socket.write(remaining) {

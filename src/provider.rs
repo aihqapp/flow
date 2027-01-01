@@ -1,5 +1,5 @@
 //! The host and bundled helper share one local CLI id, never a command string.
-use std::{env, fs, io, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{env, fs, io, path::PathBuf};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cli {
     Codex,
@@ -68,15 +68,22 @@ impl Cli {
                 paths.push(home.join(folder));
             }
         }
+        #[cfg(unix)]
         if env::var_os(crate::flow_profile::OVERRIDE).is_none() {
             paths.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
         }
         paths
             .into_iter()
-            .map(|p| p.join(self.id()))
+            .map(|p| p.join(format!("{}{}", self.id(), env::consts::EXE_SUFFIX)))
             .find(|p| {
-                p.metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    p.metadata()
+                        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                }
+                #[cfg(windows)]
+                p.is_file()
             })
             .ok_or_else(|| {
                 io::Error::other(format!(

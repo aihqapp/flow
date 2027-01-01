@@ -11,8 +11,10 @@ use std::{
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
+#[cfg(unix)]
+pub(crate) use store::private;
 use store::{Catalog, Settings};
-pub(crate) use store::{open as open_private, private, private_dir, remember_undo, retention_days};
+pub(crate) use store::{open as open_private, private_dir, remember_undo, retention_days};
 
 fn now() -> u64 {
     SystemTime::now()

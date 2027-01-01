@@ -1,5 +1,5 @@
 use super::*;
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{fs, path::PathBuf};
 use tempfile::TempDir;
 
 fn replies() -> Vec<Value> {
@@ -48,6 +48,9 @@ printf '%s\n' '{reply}'
         }
         script.push_str("IFS= read -r line\nexit 1\n");
         fs::write(&executable, script).unwrap();
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+        #[cfg(unix)]
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         Self {
             _dir: dir,

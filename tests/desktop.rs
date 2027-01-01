@@ -1,9 +1,13 @@
 //! Desktop protocol with disposable providers only.
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::{fs, os::unix::fs::PermissionsExt};
+#[cfg(windows)]
+#[path = "../src/private_fs.rs"]
+#[allow(dead_code)]
+mod private_fs;
 use std::{
-    fs,
     io::{BufRead, BufReader, Write},
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Child, Command, Stdio},
     thread,
@@ -20,6 +24,10 @@ fn start_with_flags(dir: &Path, request: Value, flags: &[&str]) -> Child {
         .args(flags)
         .current_dir(dir)
         .env_clear()
+        .envs(
+            std::env::vars_os()
+                .filter(|(k, _)| cfg!(windows) && k.eq_ignore_ascii_case("SystemRoot")),
+        )
         .env("HOME", dir)
         .env("CODEX_HOME", dir)
         .env("FLOW_DATA_DIR", dir.join("links"))
@@ -69,6 +77,7 @@ fn invalid_key_configuration_never_echoes_credentials_or_becomes_a_task() {
     assert!(!tmp.path().join("links").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a10_plans_only_never_dispatches_a_legacy_command() {
     let tmp = tempfile::tempdir().unwrap();
@@ -87,6 +96,7 @@ fn a10_plans_only_never_dispatches_a_legacy_command() {
     assert_eq!(ordinary["event"], "cancelled");
 }
 
+#[cfg(unix)]
 fn script(dir: &Path, name: &str, body: &str) {
     let path = dir.join(name);
     fs::write(
@@ -97,6 +107,7 @@ fn script(dir: &Path, name: &str, body: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn ask_requires_current_identity_trust_and_valid_text() {
     let tmp = tempfile::tempdir().unwrap();
@@ -189,6 +200,7 @@ echo '{"type":"turn.completed"}'
     assert!(began.elapsed() < Duration::from_secs(5));
 }
 
+#[cfg(unix)]
 #[test]
 fn only_a_fresh_review_can_press() {
     let tmp = tempfile::tempdir().unwrap();
@@ -258,6 +270,7 @@ done
     assert!(!dir.join("untrusted").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn controller_change_during_health_check_requires_reconnection() {
     let tmp = tempfile::tempdir().unwrap();
@@ -328,6 +341,7 @@ fn interruptions_use_the_active_model_without_postprocessing_or_history() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn ending_voice_chat_cancels_pending_interruption_inference() {
     fixture::with_host(
@@ -649,6 +663,7 @@ fn after_playback_requires_voice_chat_before_contacting_the_engine() {
 
 // The fixture runs under the engine's bundle filename. No installed app or
 // personal discovery document participates in this test.
+#[cfg(unix)]
 #[test]
 fn bundled_capture_checks_the_sibling_process_before_authentication() {
     use fixture::*;
@@ -706,6 +721,7 @@ fn bundled_capture_checks_the_sibling_process_before_authentication() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn rewrite_returns_only_a_preview_and_rejects_invalid_inputs() {
     let tmp = tempfile::tempdir().unwrap();
@@ -748,6 +764,7 @@ echo '{"text":"private","steps":[1]}' > "$2""#,
     assert!(!dir.join("links").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn discovery_is_passive_and_an_unavailable_choice_never_falls_back() {
     let tmp = tempfile::tempdir().unwrap();
@@ -796,6 +813,7 @@ fn discovery_is_passive_and_an_unavailable_choice_never_falls_back() {
     assert!(!dir.join("called").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn meetings_request_structured_fields_and_reject_plain_rewrites() {
     let tmp = tempfile::tempdir().unwrap();
@@ -836,6 +854,7 @@ printf '%s' '{"text":"Wrong shape"}' > "$2"
     assert_eq!(run("notes")["event"], "error");
 }
 
+#[cfg(unix)]
 #[test]
 fn ask_keeps_the_live_count_current_after_a_burst_and_ignores_replays() {
     let tmp = tempfile::tempdir().unwrap();
@@ -890,6 +909,7 @@ printf 'Answer' > "$2"
     assert_eq!(finish(child), json!({"event":"answer","text":"Answer"}));
 }
 
+#[cfg(unix)]
 #[test]
 fn ask_streams_safe_activity_before_the_answer_only_when_requested() {
     let tmp = tempfile::tempdir().unwrap();
@@ -957,6 +977,7 @@ printf 'Only the final answer' > "$2"
     assert_eq!(finish(start(dir, request)), result);
 }
 
+#[cfg(unix)]
 #[test]
 fn ask_sends_only_append_only_final_speech_before_the_cli_exits() {
     let tmp = tempfile::tempdir().unwrap();

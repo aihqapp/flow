@@ -1,15 +1,30 @@
 //! Reopen a pre-existing Codex CLI 0.174 session via separate desktop processes.
+#[cfg(windows)]
+#[path = "fixtures/windows_history.rs"]
+mod native;
+#[cfg(windows)]
+#[path = "../src/private_fs.rs"]
+mod private_fs;
 use serde_json::{Value, json};
+#[cfg(windows)]
+use std::fs::hard_link as unsafe_link;
+#[cfg(unix)]
+use std::os::unix::fs::{PermissionsExt, symlink as unsafe_link};
 use std::{
     fs,
     io::Write,
-    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 const ID: &str = "01234567-0123-0123-0123-0123456789ab";
 
+#[cfg(unix)]
+fn environment(root: &Path) -> [(&str, String); 1] {
+    [("PATH", format!("{}:/usr/bin:/bin", root.display()))]
+}
+#[cfg(windows)]
+use native::environment;
 fn run(root: &Path, request: &Value) -> Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_flow"))
         .arg("desktop")
@@ -18,7 +33,7 @@ fn run(root: &Path, request: &Value) -> Value {
         .env("HOME", root)
         .env("CODEX_HOME", root.join("home"))
         .env("FLOW_DATA_DIR", root.join("links"))
-        .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+        .envs(environment(root))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -33,6 +48,8 @@ fn run(root: &Path, request: &Value) -> Value {
 }
 
 fn setup(root: &Path) -> (Value, PathBuf, String) {
+    #[cfg(windows)]
+    private_fs::create_dir_all(&root.join("home")).unwrap();
     let dir = root.join("home/sessions/2026/12/27");
     fs::create_dir_all(&dir).unwrap();
     let repo = root.join("project");
@@ -41,13 +58,17 @@ fn setup(root: &Path) -> (Value, PathBuf, String) {
         Command::new("git")
             .env_clear()
             .env("HOME", root)
+            .envs(environment(root))
             .args(["init", "-q"])
             .current_dir(&repo)
             .status()
             .unwrap()
             .success()
     );
-    let codex = root.join("codex");
+    let codex = root.join(format!("codex{}", std::env::consts::EXE_SUFFIX));
+    #[cfg(windows)]
+    native::install(&codex);
+    #[cfg(unix)]
     fs::write(
         &codex,
         format!(
@@ -73,6 +94,7 @@ echo '{{"type":"turn.completed"}}'
         ),
     )
     .unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
     let list = run(root, &json!({"op":"list","repo":repo}));
     let mut request =
@@ -82,7 +104,8 @@ echo '{{"type":"turn.completed"}}'
     ask["op"] = json!("ask");
     ask["trust"] = json!(true);
     ask["text"] = json!("Question\nQuestion:\nTwo");
-    assert_eq!(run(root, &ask)["thread"], ID);
+    let result = run(root, &ask);
+    assert_eq!(result["thread"], ID, "{result}");
     let question = fs::read_to_string(root.join("input")).unwrap();
     fs::remove_file(root.join("input")).unwrap();
     request["repo"] = json!(repo.canonicalize().unwrap());
@@ -168,7 +191,8 @@ fn codex_grill_reopens_clean_questions_with_their_interview_actions() {
     ] {
         ask["text"] = json!(text);
         ask["grill"] = action.clone();
-        assert_eq!(run(root, &ask)["thread"], ID);
+        let result = run(root, &ask);
+        assert_eq!(result["thread"], ID, "{result}");
         ask["expected"] = json!(ID);
         let input = fs::read_to_string(root.join("input")).unwrap();
         assert!(input.starts_with(ordinary.split_once("Question\nQuestion:").unwrap().0));
@@ -236,7 +260,10 @@ fn reads_only_ask_turns_in_order_without_starting_codex_or_copying_content() {
     assert_eq!(run(root, &delete)["event"], "error");
     assert!(!root.join("input").exists());
     assert_eq!(fs::read(root.join("links/review.json")).unwrap(), original);
-    assert_eq!(fs::read_dir(root.join("links")).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_dir(root.join("links")).unwrap().count(),
+        1 + usize::from(cfg!(windows))
+    );
 }
 
 #[test]
@@ -247,7 +274,7 @@ fn deleting_a_reviewed_codex_link_keeps_the_session_even_without_codex_installed
     let repo = delete["repo"].clone();
     let transcript = session(&repo) + &turn(&repo, 1, &question, "SECRET_SENTINEL");
     fs::write(&path, &transcript).unwrap();
-    fs::remove_file(root.join("codex")).unwrap();
+    fs::remove_file(root.join(format!("codex{}", std::env::consts::EXE_SUFFIX))).unwrap();
     delete["op"] = json!("delete");
     assert_eq!(run(root, &delete), json!({"event":"deleted","thread":ID}));
     assert_eq!(
@@ -282,6 +309,9 @@ fn stale_or_unsafe_codex_deletions_leave_the_link_in_place() {
     wrong["key"] = run(root, &json!({"op":"list","repo":other}))["key"].clone();
     reject(&wrong);
 
+    #[cfg(windows)]
+    let lock = fs::File::open(root.join("links/.conversations.lock")).unwrap();
+    #[cfg(unix)]
     let lock = fs::File::open(root.join("links")).unwrap();
     lock.lock().unwrap();
     reject(&delete);
@@ -289,9 +319,12 @@ fn stale_or_unsafe_codex_deletions_leave_the_link_in_place() {
 
     let target = root.join("target");
     fs::rename(&link, &target).unwrap();
-    symlink(&target, &link).unwrap();
+    unsafe_link(&target, &link).unwrap();
     reject(&delete);
+    #[cfg(unix)]
     assert!(link.is_symlink());
+    #[cfg(windows)]
+    assert!(link.exists());
     assert_eq!(fs::read(&target).unwrap(), original);
     fs::remove_file(&link).unwrap();
     fs::rename(&target, &link).unwrap();
@@ -300,7 +333,10 @@ fn stale_or_unsafe_codex_deletions_leave_the_link_in_place() {
     let mut replacement: Value = serde_json::from_slice(&original).unwrap();
     replacement["thread"] = json!("11234567-0123-0123-0123-0123456789ab");
     fs::write(root.join("replacement"), replacement.to_string()).unwrap();
-    let git = root.join("git");
+    let git = root.join(format!("git{}", std::env::consts::EXE_SUFFIX));
+    #[cfg(windows)]
+    native::install(&git);
+    #[cfg(unix)]
     fs::write(
         &git,
         r#"#!/bin/sh
@@ -314,6 +350,7 @@ exec /usr/bin/git "$@"
 "#,
     )
     .unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
     reject(&delete);
     fs::remove_file(git).unwrap();
@@ -353,15 +390,22 @@ fn preview_batch_verifies_the_checkout_once_and_isolates_ambiguous_sessions() {
                 .unwrap();
             }
         } else if i == 4 {
+            #[cfg(windows)]
+            fs::hard_link(&rollout, root.join("unsafe")).unwrap();
+            #[cfg(unix)]
             fs::set_permissions(&rollout, fs::Permissions::from_mode(0o666)).unwrap();
         }
     }
-    let git = root.join("git");
+    let git = root.join(format!("git{}", std::env::consts::EXE_SUFFIX));
+    #[cfg(windows)]
+    native::install(&git);
+    #[cfg(unix)]
     fs::write(
         &git,
         "#!/bin/sh\nprintf . >> \"$HOME/probes\"\nexec /usr/bin/git \"$@\"\n",
     )
     .unwrap();
+    #[cfg(unix)]
     fs::set_permissions(git, fs::Permissions::from_mode(0o700)).unwrap();
     let list = run(root, &json!({"op":"list","repo":cwd,"previews":true}));
     assert_eq!(list["threads"].as_object().unwrap().len(), 5);
@@ -410,7 +454,7 @@ fn rejects_wrong_or_unsafe_session_and_stale_selection() {
     let other = root.join("other");
     fs::write(&other, &text).unwrap();
     fs::remove_file(&path).unwrap();
-    symlink(&other, &path).unwrap();
+    unsafe_link(&other, &path).unwrap();
     reject();
     fs::remove_file(&path).unwrap();
     fs::write(&path, text).unwrap();
@@ -419,14 +463,30 @@ fn rejects_wrong_or_unsafe_session_and_stale_selection() {
         changed[field] = json!("wrong");
         assert_eq!(run(root, &changed)["event"], "error");
     }
+    #[cfg(windows)]
+    let lock = fs::File::open(root.join("links/.conversations.lock")).unwrap();
+    #[cfg(unix)]
     let lock = fs::File::open(root.join("links")).unwrap();
     lock.lock().unwrap();
     reject();
     lock.unlock().unwrap();
-    fs::rename(root.join("codex"), root.join("other-codex")).unwrap();
-    symlink(root.join("other-codex"), root.join("codex")).unwrap();
+    fs::rename(
+        root.join(format!("codex{}", std::env::consts::EXE_SUFFIX)),
+        root.join("other-codex"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    unsafe_link(
+        root.join("other-codex"),
+        root.join(format!("codex{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
     reject();
-    fs::rename(root.join("other-codex"), root.join("codex")).unwrap();
+    fs::rename(
+        root.join("other-codex"),
+        root.join(format!("codex{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
     fs::rename(root.join("home"), root.join("original")).unwrap();
     fs::create_dir(root.join("home")).unwrap();
     fs::rename(root.join("original/sessions"), root.join("home/sessions")).unwrap();

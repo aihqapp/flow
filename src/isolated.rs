@@ -7,14 +7,14 @@ use crate::provider::Cli;
 use crate::providers::Options;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
+#[cfg(windows)]
+use std::os::windows::fs::{OpenOptionsExt, symlink_file as symlink};
 use std::{
     env,
     fs::{self, File},
     io::{Seek, Write},
-    os::unix::{
-        fs::{OpenOptionsExt, PermissionsExt, symlink},
-        process::CommandExt,
-    },
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -42,9 +42,13 @@ pub(crate) fn codex_home() -> Result<PathBuf> {
 // Import only model and reasoning preferences. Never import tools, startup
 // hooks, trusted directories, custom endpoints or permissions into isolated jobs.
 fn codex_config(home: &Path) -> Result<toml::Table> {
+    #[cfg(unix)]
+    let flags = libc::O_NONBLOCK;
+    #[cfg(windows)]
+    let flags = windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     let config = match File::options()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(flags)
         .open(home.join("config.toml"))
     {
         Ok(file) => file,
@@ -139,9 +143,12 @@ pub(crate) fn request_for(
     png: Option<&str>,
     cancelled: &AtomicBool,
 ) -> Result<String> {
-    let scratch = tempfile::Builder::new()
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()?;
+    let builder = &mut tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(fs::Permissions::from_mode(0o700));
+    let scratch = builder.tempdir()?;
+    #[cfg(windows)]
+    crate::private_fs::protect(scratch.path())?;
     let dir = scratch.path();
     let work = dir.join("task");
     fs::create_dir(&work)?;
@@ -170,6 +177,16 @@ pub(crate) fn request_for(
         .env("HOME", dir)
         .env("PATH", path)
         .env("PWD", &work);
+    #[cfg(windows)]
+    {
+        for name in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMP", "TEMP"] {
+            cmd.env(name, dir);
+        }
+        cmd.env(
+            "SystemRoot",
+            env::var_os("SystemRoot").context("Missing SystemRoot")?,
+        );
+    }
     if let Some(key) = env::var_os("CODEX_API_KEY") {
         cmd.env("CODEX_API_KEY", key);
     }
@@ -235,7 +252,7 @@ fn supervise(
     timeout: Duration,
 ) -> Result<()> {
     check(cancelled)?;
-    let mut child = cmd.process_group(0).spawn().context("Cannot start Codex")?;
+    let mut child = crate::process::spawn_group(cmd).context("Cannot start Codex")?;
     let start = Instant::now();
     let result = loop {
         if let Err(error) = check(cancelled) {
@@ -267,8 +284,8 @@ mod tests {
     #[test]
     fn interrupts_and_reaps_planner() {
         for stop in [false, true] {
-            let mut cmd = std::process::Command::new("/bin/sleep");
-            cmd.arg("10");
+            let mut cmd = crate::process::test_shell();
+            cmd.args(["-c", "sleep 10"]);
             let start = Instant::now();
             let error =
                 supervise(&mut cmd, &AtomicBool::new(stop), Duration::from_millis(50)).unwrap_err();

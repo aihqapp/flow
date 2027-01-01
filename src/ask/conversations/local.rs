@@ -11,7 +11,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, os::unix::fs::MetadataExt, path::PathBuf};
+use std::{collections::BTreeMap, fs, path::PathBuf};
 use tempfile::NamedTempFile;
 
 pub(super) const PREFIX: &str = "local-";
@@ -46,11 +46,26 @@ impl Executable {
     fn reviewed(cli: Cli) -> Result<Self> {
         crate::providers::reviewed(Some(cli.id()))?;
         let path = cli.executable()?.canonicalize()?;
-        let meta = path.metadata()?;
-        Ok(Self {
-            path,
-            identity: (meta.dev(), meta.ino(), meta.mtime(), meta.mtime_nsec()),
-        })
+        #[cfg(windows)]
+        let identity = {
+            use std::os::windows::fs::MetadataExt;
+            let file = fs::File::open(&path)?;
+            let (volume, index) = crate::private_fs::identity(&file)?;
+            let meta = file.metadata()?;
+            (
+                volume,
+                index,
+                meta.last_write_time() as i64,
+                meta.creation_time() as i64,
+            )
+        };
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            let meta = path.metadata()?;
+            (meta.dev(), meta.ino(), meta.mtime(), meta.mtime_nsec())
+        };
+        Ok(Self { path, identity })
     }
 }
 

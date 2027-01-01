@@ -126,6 +126,13 @@ impl Hex {
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(
+                windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+            );
+        }
         let file = options
             .open(path)
             .context("Cannot read local-api.json. Start Flow first.")?;
@@ -144,6 +151,9 @@ impl Hex {
                 "Flow engine discovery file must be private to your account"
             );
         }
+        #[cfg(windows)]
+        crate::private_fs::check(&file)
+            .context("Flow engine discovery file must be private to your account")?;
         let info: Discovery = serde_json::from_reader(file.take(4096))
             .map_err(|_| anyhow!("Invalid Flow engine discovery file"))?;
         ensure!(info.api_version == API, "Flow requires speech API v2");

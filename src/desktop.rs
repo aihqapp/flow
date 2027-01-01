@@ -12,20 +12,30 @@ use serde_json::{Value, json};
 use std::{
     io::{self, Write},
     path::PathBuf,
-    sync::OnceLock,
 };
 
 const MAX_LINE: u64 = 2 * 1024 * 1024;
 
 // If the app crashes during a provider call there is no pending stdin read
 // to receive EOF. Stop at the same checkpoints used for SIGTERM.
+#[cfg(windows)]
+mod windows;
+#[cfg(unix)]
+use std::sync::OnceLock;
+#[cfg(windows)]
+pub use windows::disconnected;
+#[cfg(windows)]
+pub(crate) use windows::{progress_ready, windows_identity};
+#[cfg(unix)]
 static PARENT: OnceLock<libc::pid_t> = OnceLock::new();
 
+#[cfg(unix)]
 fn parent_pid() -> libc::pid_t {
     // SAFETY: getppid has no preconditions.
     unsafe { libc::getppid() }
 }
 
+#[cfg(unix)]
 pub fn disconnected() -> bool {
     PARENT.get().is_some_and(|&pid| parent_pid() != pid)
 }
@@ -176,6 +186,7 @@ fn read() -> Result<Request> {
 // A progress line is smaller than PIPE_BUF. The request thread is the only
 // writer, so a full desktop pipe can skip intermediate snapshots without
 // blocking the provider's cancellation and timeout checks.
+#[cfg(unix)]
 pub(crate) fn progress_ready() -> bool {
     let mut stdout = libc::pollfd {
         fd: libc::STDOUT_FILENO,
@@ -209,6 +220,7 @@ pub(crate) fn controller_identity(
     path: &std::path::Path,
     expected: Option<&str>,
 ) -> Result<(PathBuf, String)> {
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
 
     const RECONNECT: &str = "Controller changed or unavailable. Reconnect the controller.";
@@ -216,6 +228,7 @@ pub(crate) fn controller_identity(
     let resolved = path.canonicalize().context(RECONNECT)?;
     let file = resolved.symlink_metadata().context(RECONNECT)?;
     ensure!(file.is_file(), RECONNECT);
+    #[cfg(unix)]
     let identity = serde_json::to_string(&(
         &resolved,
         file.dev(),
@@ -224,6 +237,13 @@ pub(crate) fn controller_identity(
         file.mtime_nsec(),
         file.ctime(),
         file.ctime_nsec(),
+        file.len(),
+    ))
+    .context(RECONNECT)?;
+    #[cfg(windows)]
+    let identity = serde_json::to_string(&(
+        &resolved,
+        windows_identity(&resolved).context(RECONNECT)?,
         file.len(),
     ))
     .context(RECONNECT)?;
@@ -685,6 +705,9 @@ fn handle(request: Request) -> Result<Value> {
 }
 
 pub fn run(plans_only: bool) -> Result<()> {
+    #[cfg(windows)]
+    windows::watch_parent()?;
+    #[cfg(unix)]
     PARENT.get_or_init(parent_pid);
     let result = input::next_line(MAX_LINE, || Ok(())).and_then(|line| {
         // The desktop selects the plan decoder at launch. Missing fields or

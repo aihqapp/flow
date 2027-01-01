@@ -1,13 +1,18 @@
 //! Private protocol fixtures. Targets are deliberately invalid applications
 //! in a disposable profile. No system applications or launches are exercised.
+#[cfg(windows)]
+#[path = "../src/local_pipe.rs"]
+mod local_pipe;
+#[cfg(unix)]
+use std::os::{fd::OwnedFd, unix::net::UnixStream};
+#[cfg(windows)]
+use {local_pipe::Endpoint as UnixStream, std::os::windows::io::OwnedHandle as OwnedFd};
+#[path = "fixtures/scripts.rs"]
+mod scripts;
 use serde_json::{Value, json};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    os::{
-        fd::OwnedFd,
-        unix::{fs::PermissionsExt, net::UnixStream},
-    },
     path::Path,
     process::{Command, Stdio},
 };
@@ -16,11 +21,11 @@ fn app(home: &Path, name: &str) {
     let contents = home
         .join("Applications")
         .join(format!("{name}.app/Contents"));
-    let executable = contents.join("MacOS/Synthetic");
+    let executable = contents.join(format!("MacOS/Synthetic{}", std::env::consts::EXE_SUFFIX));
     fs::create_dir_all(executable.parent().unwrap()).unwrap();
     fs::write(contents.join("Info.plist"), "not a runnable app").unwrap();
     fs::write(&executable, "fixture").unwrap();
-    fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+    scripts::install(&executable);
 }
 
 fn review(home: &Path, text: &str, decide: impl FnOnce(&Value) -> Value) -> Value {
@@ -28,6 +33,7 @@ fn review(home: &Path, text: &str, decide: impl FnOnce(&Value) -> Value) -> Valu
     let mut child = Command::new(env!("CARGO_BIN_EXE_flow"))
         .args(["desktop", "--plans-only"])
         .env_clear()
+        .envs(scripts::environment(home))
         .env("HOME", home)
         .env("FLOW_ENGINE_DIR", home)
         .env("FLOW_DATA_DIR", home.join("data"))
@@ -91,7 +97,10 @@ fn application_list_is_local_complete_reviewed_and_denied_without_launch() {
                 review["rows"][0]["values"]
                     .as_str()
                     .unwrap()
-                    .ends_with("/FlowFixtureAlpha.app")
+                    .ends_with(&format!(
+                        "{}FlowFixtureAlpha.app",
+                        std::path::MAIN_SEPARATOR
+                    ))
             );
             reply(review, "deny")
         },

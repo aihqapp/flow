@@ -16,10 +16,11 @@ use crate::process::{bounded_text, capture, command};
 use crate::provider::Cli;
 use anyhow::{Context, Result, ensure};
 use conversations::Conversation;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::{
     fs::{self, File},
     io::{Seek, Write},
-    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -57,7 +58,16 @@ pub struct Workspace {
 fn identity(path: &Path) -> Result<(u64, u64)> {
     let metadata = fs::metadata(path).context("Cannot inspect workspace")?;
     ensure!(metadata.is_dir(), "Expected a directory");
-    Ok((metadata.dev(), metadata.ino()))
+    #[cfg(windows)]
+    {
+        Ok(crate::private_fs::identity(&crate::private_fs::directory(
+            path,
+        )?)?)
+    }
+    #[cfg(unix)]
+    {
+        Ok((metadata.dev(), metadata.ino()))
+    }
 }
 
 impl Workspace {
@@ -68,7 +78,7 @@ impl Workspace {
         let mut git = command(Path::new("git"), &directory);
         git.args(["rev-parse", "--show-toplevel", "--absolute-git-dir"]);
         let paths = capture(git, Duration::from_secs(5), "Git worktree check", 32768)?;
-        let mut lines = paths.split_terminator('\n');
+        let mut lines = paths.lines();
         let root = Path::new(lines.next().context("Missing worktree root")?).canonicalize()?;
         let git_dir = Path::new(lines.next().context("Missing Git directory")?);
         ensure!(
@@ -167,6 +177,11 @@ impl Workspace {
 
         // Only the final message belongs in the answer. Keep the provider's
         // trace and diagnostics (which can include private data) out of Flow.
+        #[cfg(windows)]
+        let scratch = tempfile::tempdir()?;
+        #[cfg(windows)]
+        crate::private_fs::protect(scratch.path())?;
+        #[cfg(unix)]
         let scratch = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()?;

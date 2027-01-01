@@ -125,7 +125,36 @@ pub(super) fn screen(dom: &mut Value) -> Result<()> {
 
 impl Browser {
     pub fn open() -> Result<Self> {
-        Self::connect(Pipe::open()?)
+        let browser = Self::connect(Pipe::open()?)?;
+        #[cfg(windows)]
+        let browser = {
+            // Chromium can expose its provisional blank tab before startup
+            // navigation commits. Pin only a settled document for first review.
+            // No action is sent or replayed while waiting.
+            let mut browser = browser;
+            let deadline = Instant::now() + Duration::from_secs(4);
+            let mut previous = None;
+            loop {
+                let page = browser.observe()?;
+                ensure!(
+                    page.tabs.len() == 1 && page.url() == "about:blank",
+                    "Temporary browser changed during startup."
+                );
+                if page.dom["visible"] == true && previous.as_ref() == Some(&page) {
+                    break browser;
+                }
+                if Instant::now() >= deadline {
+                    ensure!(
+                        page.dom["visible"] == true,
+                        "Temporary browser is hidden. Retry with an active desktop."
+                    );
+                    anyhow::bail!("Temporary browser did not settle.");
+                }
+                previous = Some(page);
+                thread::sleep(Duration::from_millis(150));
+            }
+        };
+        Ok(browser)
     }
 
     pub(super) fn connect(pipe: Pipe) -> Result<Self> {

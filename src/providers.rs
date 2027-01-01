@@ -9,18 +9,25 @@ pub(crate) use models::codex_can_inherit;
 pub(crate) use options::Options;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::{
-    fs,
     io::{ErrorKind, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::Path,
 };
 
 fn save(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
+    #[cfg(windows)]
+    crate::private_fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
@@ -29,11 +36,20 @@ fn save(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<Option<T>> {
-    let file = match fs::File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
+    let opened = {
+        #[cfg(windows)]
+        {
+            crate::private_fs::read(path)
+        }
+        #[cfg(unix)]
+        {
+            fs::File::options()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)
+        }
+    };
+    let file = match opened {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),

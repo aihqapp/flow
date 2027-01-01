@@ -1,14 +1,19 @@
 //! Exercise the desktop helper, review, native adapter and undo record over
 //! private pipes. The disposable controller logs requests and sends no input.
 
+#[cfg(windows)]
+#[path = "../src/local_pipe.rs"]
+mod local_pipe;
+#[cfg(unix)]
+use std::os::{fd::OwnedFd, unix::net::UnixStream};
+#[cfg(windows)]
+use {local_pipe::Endpoint as UnixStream, std::os::windows::io::OwnedHandle as OwnedFd};
+#[path = "fixtures/scripts.rs"]
+mod scripts;
 use serde_json::{Value, json};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    os::{
-        fd::OwnedFd,
-        unix::{fs::PermissionsExt, net::UnixStream},
-    },
     path::Path,
     process::{Command, Stdio},
 };
@@ -18,6 +23,7 @@ fn exchange(dir: &Path, request: Value, decision: &str) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_flow"))
         .arg("desktop")
         .env_clear()
+        .envs(scripts::environment(dir))
         .env("HOME", dir)
         .env("FLOW_DATA_DIR", dir.join("data"))
         .env("PATH", "/usr/bin:/bin")
@@ -101,7 +107,7 @@ fn run(case: Case) -> (Vec<Value>, Vec<Value>) {
         );
     }
     fs::write(&path, script).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    scripts::install(&path);
     let ready = exchange(
         dir.path(),
         json!({"op":"controller","controller":path}),
@@ -117,11 +123,15 @@ fn run(case: Case) -> (Vec<Value>, Vec<Value>) {
         "approve"
     };
     let events = exchange(dir.path(), start, decision);
-    let requests = fs::read_to_string(path.with_extension("requests"))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let requests = fs::read_to_string(path.with_extension(if cfg!(windows) {
+        "sh.requests"
+    } else {
+        "requests"
+    }))
+    .unwrap()
+    .lines()
+    .map(|line| serde_json::from_str(line).unwrap())
+    .collect();
     (events, requests)
 }
 

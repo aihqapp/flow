@@ -1,6 +1,6 @@
 use super::*;
 use crate::computer::plan::{Expect, Selector};
-use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+use std::{fs, time::Duration};
 
 fn snapshot() -> Value {
     let bounds = json!({"x":20,"y":10,"width":320,"height":240});
@@ -30,6 +30,9 @@ fn controller(mut replies: Vec<Value>) -> (tempfile::TempDir, std::path::PathBuf
         );
     }
     fs::write(&path, script).unwrap();
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     (dir, path)
 }
