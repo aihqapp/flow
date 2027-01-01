@@ -355,7 +355,7 @@ pub(super) fn general(ui: &Ui, p: Paint) -> El {
     rune::col().key("flow-general").gap(10.0)
         .child(controls::card(p, "flow-provider-card", vec![setting, voice]))
         .child(controls::note("dictation-pin",
-            "To keep dictating in one field while you switch windows, click Pin on the recording bar. Click again to unpin.",
+            "While recording, hover over the bar and click Pin to keep dictating in one field. You can also pin from the menu bar.",
             p.muted()))
 }
 

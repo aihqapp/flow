@@ -232,7 +232,6 @@ impl Launch {
     }
 }
 
-#[cfg(feature = "computer-plans")]
 impl Launch {
     // App-only resolution never delegates free-form text to Launch Services,
     // a URL handler, a shell or the folder-opening command.

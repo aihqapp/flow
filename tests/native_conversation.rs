@@ -1,6 +1,5 @@
 //! Drive the real personal desktop protocol against disposable accessibility
 //! observations. No app, remote planner, microphone or OS input is involved.
-#![cfg(feature = "computer-plans")]
 use serde_json::{Value, json};
 use std::{
     fs,

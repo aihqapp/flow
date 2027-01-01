@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 
-#if FLOW_COMPUTER_PLANS
 // The planner, the user's words, screen labels and even failure text can
 // contain private data. Only these local phrases may reach speech synthesis.
 @MainActor
@@ -97,7 +96,6 @@ enum ComputerReply {
         return "I couldn't finish that. Check the message on screen."
     }
 }
-#endif
 
 // A separate helper owns only our Hex lease. A task can be waiting for
 // approval, working or paused while the user dictates a follow-up.
@@ -148,16 +146,13 @@ final class ContinuousListener: ObservableObject {
             indicator = item
             updateIndicator()
         }
-#if FLOW_COMPUTER_PLANS
         if model.conversationActive {
             startConversationMic(model)
             return
         }
-#endif
         bridge.start(["op": "listen"]) { [weak self] event in self?.receive(event) }
     }
 
-#if FLOW_COMPUTER_PLANS
     private var conversationMic: ComputerSpeech?
     var makeComputerSpeech: (URL?) -> ComputerSpeech = { ComputerSpeech(executable: $0) }
     private var speakingSession: UUID?
@@ -370,7 +365,6 @@ final class ContinuousListener: ObservableObject {
         utterancePrompt = nil
         onsetFocus = .unavailable
     }
-#endif
 
     private func updateIndicator() {
         indicator?.button?.title = "Flow · " + state.rawValue
@@ -378,7 +372,6 @@ final class ContinuousListener: ObservableObject {
     }
 
     func stop() {
-#if FLOW_COMPUTER_PLANS
         sessionLifetime = nil
         speakingSession = nil
         stopSpeaking()
@@ -389,7 +382,6 @@ final class ContinuousListener: ObservableObject {
         conversationMic?.stop()
         conversationMic = nil
         clearOnset()
-#endif
         bridge.cancel()
         utteranceTask = nil
         utteranceRevision = nil
@@ -478,8 +470,7 @@ final class ContinuousListener: ObservableObject {
                     error = "The draft is full. The last turn was skipped. Edit it before listening again."
                     return stop()
                 }
-                if model.idle && model.options.usesPlan { model.prepareSpeech(text) }
-                else if model.idle { model.draft = combined }
+                if model.idle { model.prepareSpeech(text) }
                 else if model.phase == .task { reply = combined }
             }
             if state != .pausing { state = .starting }

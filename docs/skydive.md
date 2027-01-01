@@ -80,6 +80,18 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**1 January 2027 · Single build.** The user approved the integrated
+desktop conversation and reviewed editor for every build. A clean export
+with all 165 audio fixtures produced a signed app without a feature flag.
+The bundle check found Start on desktop, the reviewed editor, Pin and
+streaming and rejected an unversioned task through the plan-only route.
+The rebuild check preserved signing identity. The staged recording bar
+tests showed Pin beside Lock with Liquid Glass off and on. Local browser
+checks covered a reviewed two-page plan and an explicit offline session
+with tab switching, Undo, Redo and Finish. These checks do not establish
+physical microphone or provider performance. The live limitations below
+remain open.
+
 **30 December · Confirmation on the same handoff build.** The repeat
 waited for the actual speech-end event and the playback tail, except
 during deliberate interruptions. The same five real apps passed in one

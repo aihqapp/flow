@@ -1,4 +1,3 @@
-#if FLOW_COMPUTER_PLANS
 import SwiftUI
 
 struct PlannedAISettings: View {
@@ -108,4 +107,3 @@ struct PlannedAISettings: View {
         editor.key = ""
     }
 }
-#endif

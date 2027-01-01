@@ -16,7 +16,7 @@ unset HEX_UPDATE_GOLDENS HEX_UPDATE_LABS_JSON HEX_CAPSULE_UNDO_S
 export HOME="$work/home" CFFIXED_USER_HOME="$work/home" TMPDIR="$work/tmp/"
 export FLOW_ENGINE_DIR="$work/engine" FLOW_DATA_DIR="$work/data"
 "$bin" dictation::voice_chat:: speech_detector::flow_vad:: dictation::continuous:: continuous_dictation_ \
-    flow_header flow_cli_routes flow_grill_me flow_hands_free the_progress_line_names_the_writer_the_generator_picks flow_home flow_accuracy flow_metrics flow_sidebar_ pin_hint dictation::modes::output::tests screenshots::save:: \
+    flow_header flow_cli_routes flow_grill_me flow_hands_free the_progress_line_names_the_writer_the_generator_picks flow_home flow_accuracy flow_metrics flow_sidebar_ flow_pin_ macos_hover_lock_ classic_indicator_lab_gates_ pin_hint dictation::modes::output::tests screenshots::save:: \
     modes_add_select_and_delete mode_applications_refuse mode_transformations_add mode_corrections_and_names \
     flow_writing_styles flow_panes flow_prompts rune_ui::output::tests output_fixes_show output_keeps_ output_shows_the_style_row the_style_menu_shows \
     output_agent_card hungarian_output a_static_output_example the_trust_prompt \

@@ -40,7 +40,7 @@ def check_browser_budget():
 def main():
     check_browser_budget()
     run = subprocess.run(
-        ["cargo", "test", "--locked", "--features", "computer-plans",
+        ["cargo", "test", "--locked",
          "--bin", "flow", "--bin", "flow-control", "--test", "plan_protocol",
          "--test", "plan_focus", "--test", "interrupt_transport", "--test", "plan_recognition",
          "--no-fail-fast", "--", "--test-threads=2"],

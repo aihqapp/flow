@@ -38,6 +38,9 @@ for speech.
   option to use full rows.
 - Lightweight Annotate should offer a marked region with optional speech
   for Ask, Notes or Copy. A narrated clip is a separate, explicit action.
+- Ship the desktop conversation and reviewed task editor together on every
+  build. Make Pin available on the default recording bar without requiring
+  the Liquid Glass Lab. Keep the menu bar action for every indicator style.
 - Computer Use should keep target verification, approval, interruption,
   takeover and recovery independent of the speech engine.
 
@@ -49,7 +52,7 @@ The shared sidebar stays visible across these panes, settings, Labs and
 Meetings. The former second workspace window is superseded. Flow Practice
 is a separate, opt-in test target. Helpers provide the Rust task engine
 and native controller. By default, voice input produces a draft for
-review. Ask hands-free and the personal Computer Use desktop conversation
+review. Ask hands-free and the Computer Use desktop conversation
 are explicitly started sessions that accept speech automatically. Each has
 its own microphone lifetime and interruption rules.
 
@@ -89,16 +92,17 @@ its own microphone lifetime and interruption rules.
   and reopens later choices on Send. Wrap up requests a plan for review.
   Typed and spoken messages can also ask for other work at any time.
 - Computer Use defaults to simulation in the CLI. Desktop Buttons uses
-  a pinned app and window, one approval per step and no automatic retry.
+  a pinned app and window and follows the reviewed editor’s approval mode.
   Flow Practice reports count and order. Pause and replan affect pending
   steps only.
-- The personal Computer Use build tries local commands first. It offers
+- Computer Use tries local commands first. It offers
   the default CLI when a proposal is needed and asks before sharing.
   Save a loopback model or an HTTPS API provider in **Task tools → AI settings**
   or keep AI off. This choice applies only to Computer Use on this Mac.
-- Standard desktop Flow Tasks uses Rust for local commands, planning, control,
-  verification, clarification, approvals and recovery. Choose offline,
-  the default CLI or an OpenAI-compatible loopback model. Native actions start with a selected window. Browser sessions use a fresh Chromium profile. A switch requires opt-in and step approval.
+- The reviewed task editor uses Rust for planning, control, verification,
+  clarification, approvals and recovery. Native actions start with a selected
+  window. Browser sessions use a fresh Chromium profile. Switching windows in
+  the reviewed editor requires opt-in and step approval.
   Numbered controls and local background watches are available. No
   Python manager, original Flow profile or external controller is used.
   [Runtime coverage](computer-use.md) records boundaries and test evidence.
@@ -110,7 +114,7 @@ its own microphone lifetime and interruption rules.
   spans tasks, with a separate persistence option. Browser undo ends with
   the session. Neither can reverse arbitrary website or app side effects.
 
-### Internal Computer Use build
+### Computer Use in the desktop app
 
 Read [ADR 0002](adr/0002-floating-conversation.md) for the floating
 conversation decisions and implementation plan, then resume at the
@@ -120,13 +124,12 @@ verified results and audio playback in real apps. The physical microphone,
 takeover, provider-dependent goals and a matched manual comparison remain
 open. Keep the missed arrow and interrupted utterance in the evaluation.
 
-The user chose a floating mark and status pill for a separate Mac test
-build. The [desktop conversation](computer-use.md#desktop-conversation)
+The user chose one build with a floating mark and status pill. The
+[desktop conversation](computer-use.md#desktop-conversation)
 must handle routine requests without approval. Only a step that poses a
 critical risk should require approval. It must stay
 interruptible across corrections, leave the underlying app usable and
-place temporary guidance on the verified target. The existing installed app
-stays in place during evaluation.
+place temporary guidance on the verified target.
 
 The [earlier measurements](computer-use-results.md) cover the reviewed
 editor and disposable fixtures. They do not establish the live performance
@@ -142,8 +145,7 @@ browser resume, private drafts, confirmed single-field submissions and a
 guarded drag in compatible vector and bitmap editors. A read can use a
 locally reviewed single-tab route or ask for a compact navigation plan.
 The earlier plan and individual review modes remain available in the
-reviewed editor. The personal build has no Classic fallback. The standard
-build retains its previous behavior.
+reviewed editor. Both workflows use the plan engine without a Classic fallback.
 
 General application coverage, first-use recognition time and comparison
 with manual work remain open.
@@ -173,7 +175,7 @@ starts, and report wrong actions, false successes and stops.
 | Voice accuracy | The optional Lab hosts a five-sentence reading test and displays the previous saved result. Save the score to include it in Google sync. | English prompts. The score describes the latest completed test. Test text and audio stay out of History. |
 | Continuous dictation | A local, default-off macOS Lab inserts final phrases on pauses after a double-tap. Live text previews are temporary. Stop finishes the remaining words and uses one History entry when enabled. | Requires a verifiable editor. Cancel leaves inserted words in place. A draft or caret change suspends insertion. Whole-thought processing, website rules awaiting context and a busy output queue can defer delivery until Stop. |
 | Annotate | The floating session list and the editor offer [review in Flow Ask](annotate-routing.md). The draft carries a still or sampled contact sheet and optional words. Project, conversation and Send remain explicit. | Ask supports its own Codex conversations. OpenCode sessions are direct sends through the existing router. Paste still targets the current field. Computer Use planner selection does not redirect messages. |
-| Dictation destination | Flow’s Liquid Glass recording bar and menu bar Pin remember a particular macOS Accessibility editor and window. Hover shows the original destination. Failed pinned inserts keep Paste last and respect History and audio preferences. Labs → Return to app brings back the starting app for unpinned dictation. | Pin takes priority and leaves focus alone. Supported text fields only. No terminal fallback, automatic Send or restoration of a pin after quit. Pin is independent of a Computer Use target. |
+| Dictation destination | Pin remembers a particular macOS Accessibility editor and window. It appears beside Lock on the default recording bar with Liquid Glass off or on. Use the menu bar for hidden, classic or notch indicators. Hover shows the original destination. Failed pinned inserts keep Paste last and respect History and audio preferences. Labs → Return to app brings back the starting app for unpinned dictation. | Pin takes priority and leaves focus alone. Supported text fields only. No terminal fallback, automatic Send or restoration of a pin after quit. Pin is independent of a Computer Use target. |
 | Writing styles | Hex Dictation style supplies Polished, Casual, Notes and Verbatim. Flow shows sample cards and edits existing app and website modes. Unset rules inherit Default. Output previews the selected local rules and identifies skipped steps. | No import of original Flow style profiles or custom style library. Provider-backed rewrites can require setup. |
 | Transforms | Flow supplies selection capture, preview, Copy, guarded replacement and the History handoff. Lowercase and No final period reuse Hex built-ins. Lists and Jira start locally. Editable rewrite cards and named prompts use an explicit preview with the selected CLI. | Selection uses accessible editable fields and up to 48 KiB of UTF-8. No Jira submission or global prompt shortcut palette. |
 | Dictation history | Hex supplies retained text, Play, Transcribe again and optional History actions. Flow enables recording and actions for new profiles, with Playback setup and Open in Transforms. | Text retention and audio retention are distinct. Playback needs a saved recording. Ask conversations and task history remain separate. |

@@ -6,7 +6,7 @@ struct WorkspaceView: View {
 
     private final class EditorChoice: ObservableObject { @Published var reviewed = false }
     @StateObject private var editor = EditorChoice()
-    private var planning: Bool { model.mode == .computer && model.options.usesPlan }
+    private var planning: Bool { model.mode == .computer }
     private var desktopEntry: Bool {
         planning && model.computerMode == .tasks &&
             (model.conversationActive || (!editor.reviewed && model.idle && model.task == nil && model.text.isEmpty &&
@@ -14,7 +14,7 @@ struct WorkspaceView: View {
     }
     private var showListening: Bool {
         !model.conversationActive && model.mode == .computer && model.computerMode == .tasks &&
-            (!planning || listener.active || !listener.error.isEmpty || !listener.reply.isEmpty)
+            (listener.active || !listener.error.isEmpty || !listener.reply.isEmpty)
     }
 
     var body: some View {
@@ -42,7 +42,7 @@ struct WorkspaceView: View {
                         .buttonStyle(.plain).accessibilityLabel("Dismiss")
                 }.font(.system(size: 13)).padding(.horizontal, 32).padding(.vertical, 10)
             }
-            if !desktopEntry && ![.reviewing, .paused, .task].contains(model.phase) && (!planning || model.canCompose || !model.idle) {
+            if !desktopEntry && model.phase != .task && (!planning || model.canCompose || !model.idle) {
                 Composer(model: model, listening: listener.active, holding: listener.holding).padding(.horizontal, 28).padding(.bottom, 19)
             }
         }.background(Color.paper)
@@ -55,9 +55,7 @@ struct WorkspaceView: View {
         .onChange(of: model.surface) { listener.stop(); listener.reply = "" }
         .onChange(of: model.showTaskHistory) { if model.showTaskHistory { listener.stop() } }
         .onDisappear {
-#if FLOW_COMPUTER_PLANS
             if model.conversationActive { FlowWorkspace.shared.stopConversation() }
-#endif
             listener.stop()
         }
         .sheet(isPresented: $model.showController) { ControllerSheet(model: model) }
@@ -89,7 +87,7 @@ struct WorkspaceView: View {
                             Image(systemName: "chevron.down").font(.caption2.bold())
                         }.foregroundStyle(Color.violet).font(.system(size: 13, weight: .semibold))
                     } else {
-                        Label("Task tools", systemImage: planning ? "slider.horizontal.3" : "clock.arrow.circlepath")
+                        Label("Task tools", systemImage: "slider.horizontal.3")
                             .font(.system(size: 13, weight: .medium))
                     }
                 }
@@ -118,7 +116,7 @@ struct WorkspaceView: View {
                         }.frame(width: 396, height: 460).background(Color.rail)
                     } else {
                         Sidebar(model: model, showing: $model.showingTools, listener: listener)
-                            .frame(width: model.mode == .ask ? 340 : 284, height: 500)
+                            .frame(width: 340, height: 500)
                     }
                 }
                 if model.mode == .ask {
@@ -158,26 +156,14 @@ struct WorkspaceView: View {
                         Label("Change project", systemImage: "folder")
                     }.buttonStyle(ActionStyle()).disabled(!model.idle || model.loading)
                 }
-            } else if planning {
+            } else {
                 if !desktopEntry && model.idle && !model.needsTarget && (model.computerMode == .tasks || model.ready) {
                     TargetMenu(model: model, targets: model.targets, changing: true)
                         .disabled(listener.active || model.connecting)
                         .help(listener.active ? "Stop the mic before choosing an app." : "Choose a running app, try Practice or open a private browser.")
                 }
-            } else {
-                Picker("Control mode", selection: Binding(get: { model.surface }, set: model.selectSurface)) {
-                    ForEach(VoiceModel.Surface.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.labelsHidden().pickerStyle(.segmented).fixedSize().disabled(!model.idle || model.connecting)
-                if !model.options.browser { controllerButton }
             }
         }.padding(.horizontal, 20).frame(height: 66)
-    }
-
-    private var controllerButton: some View {
-        Button { model.showController = true } label: {
-            Label(model.controller == nil ? "Controller" : "Connected",
-                  systemImage: model.controller == nil ? "gearshape" : "checkmark.shield")
-        }.buttonStyle(ActionStyle()).disabled(!model.idle || model.connecting)
     }
 
     private func chooseProject() {
@@ -230,9 +216,7 @@ struct WorkspaceView: View {
 
     @ViewBuilder private var computerContent: some View {
         if desktopEntry {
-#if FLOW_COMPUTER_PLANS
             ComputerConversationEntry(model: model)
-#endif
         } else {
             taskContent
         }
@@ -241,26 +225,8 @@ struct WorkspaceView: View {
     @ViewBuilder private var taskContent: some View {
         if let task = model.task {
             TaskView(task: task, model: model, dismiss: model.dismissTask, listener: listener)
-        } else if model.phase == .reviewing || model.phase == .paused {
-            SequenceView(model: model, id: model.reviewID).id(model.reviewID)
         } else if planning && model.canCompose {
             PlannedDraft(model: model, listener: listener)
-        } else if model.options.browser {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Label("Browse with Flow", systemImage: "globe").font(.title2.bold())
-                    Text("Use a temporary browser profile. Start with a URL, then ask Flow to find text, follow a link or fill a form.")
-                        .foregroundStyle(Color.muted)
-                    HStack {
-                        Button("Open a blank tab") { model.draft = "New tab" }
-                            .disabled(!model.text.isEmpty)
-                        Button { model.showPlanner = true } label: {
-                            Label("Planner · " + model.options.plannerLabel, systemImage: "slider.horizontal.3")
-                        }.popover(isPresented: $model.showPlanner) { PlannerSettings(options: $model.options) }
-                    }.buttonStyle(ActionStyle())
-                    BrowserHelp(usesPlan: model.options.usesPlan)
-                }.frame(maxWidth: .infinity, alignment:.leading).padding(28)
-            }.disabled(!model.idle)
         } else if model.controller == nil {
             Intro(title: model.connecting ? "Checking access…" : "Allow Accessibility access",
                   caption: "Flow Voice uses its built-in controller to read and operate the window you choose.") {
@@ -268,24 +234,14 @@ struct WorkspaceView: View {
                     Label("Permissions", systemImage: "lock.shield")
                 }.buttonStyle(ActionStyle())
                 Button("Check again", action: model.connect).buttonStyle(ActionStyle(main: true))
-                if model.options.usesPlan { browserButton }
+                browserButton
             }.disabled(model.connecting)
-        } else if model.options.usesPlan {
+        } else {
             Intro(title: "Choose an app for button commands",
                   caption: "Select a running app or try Flow Practice. Turn off Button commands only in Task tools to speak freely.") {
                 TargetMenu(model: model, targets: model.targets)
                 Button("Open practice window", action: model.practice).buttonStyle(ActionStyle())
                 browserButton
-            }.disabled(!model.idle)
-        } else if model.computerMode == .tasks && model.target != nil {
-            TaskSetup(model: model).disabled(!model.idle)
-        } else {
-            Intro(title: model.target == nil ? "Choose a target" : (model.result.isEmpty ? "Which buttons should I press?" : "Sequence ended"),
-                  caption: computerCaption) {
-                Button(action: model.practice) {
-                    Label("Open practice window", systemImage: "target")
-                }.buttonStyle(ActionStyle(main: model.target == nil))
-                TargetMenu(model: model, targets: model.targets)
             }.disabled(!model.idle)
         }
     }
@@ -294,17 +250,6 @@ struct WorkspaceView: View {
         Button { model.selectSurface(.browser) } label: {
             Label("Browser", systemImage: "globe")
         }.buttonStyle(ActionStyle())
-    }
-
-    private var computerCaption: String {
-        guard let target = model.target else {
-            return "Try a command in Flow Practice, or choose a running app with one visible window."
-        }
-        if !model.result.isEmpty {
-            return model.result + (target.isPractice ? " Check the counter in Flow Practice." : " Check the target app for the result.")
-        }
-        return target.isPractice ? "Say “Click Blue, then click Green.” Review each press and check the order in Flow Practice."
-            : "Say “Press” followed by the exact button name in \(target.name). Use “then” between actions."
     }
 }
 
@@ -345,7 +290,7 @@ private struct TargetMenu: View {
             Label(changing && !model.autoTargets ? "Change target" : "Choose app", systemImage: "macwindow")
         }.menuStyle(.borderlessButton).fixedSize()
         .padding(.horizontal, 14).frame(height: 36)
-        .background(model.options.usesPlan && !changing ? Color.wash : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+        .background(!changing ? Color.wash : Color.clear, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.hairline).allowsHitTesting(false))
     }
 }
@@ -441,52 +386,6 @@ private struct PlannedDraft: View {
     }
 }
 
-private struct TaskSetup: View {
-    @ObservedObject var model: VoiceModel
-
-    private var examples: [String] {
-        ["Click Blue, then click Green", "Set Note to hello", "Type hello", "Press Command+Z", "Scroll down",
-         "Wait for Blue", "Watch for Blue then click Green", "Read window", "Undo"]
-    }
-
-    var body: some View {
-        VStack(spacing: 16) {
-            Spacer(minLength: 0)
-            Text("What should Flow do?").font(.system(size: 27, weight: .semibold, design: .rounded))
-            HStack(spacing: 12) {
-                TargetMenu(model: model, targets: model.targets)
-                if model.target?.isPractice != true {
-                    Button("Open practice window", action: model.practice).buttonStyle(ActionStyle())
-                }
-                Button(action: model.listControls) {
-                    Label("Show controls", systemImage: "list.number")
-                }.buttonStyle(ActionStyle())
-            }
-            HStack(spacing: 14) {
-                Menu("Examples") {
-                    ForEach(examples, id: \.self) { command in
-                        Button(command) { model.draft = command }
-                    }
-                }.fixedSize().disabled(!model.text.isEmpty)
-                Button { model.showWatches = true } label: {
-                    Label("Watch", systemImage: "bell")
-                }.buttonStyle(ActionStyle()).help("Watch this window in the background")
-                Button { model.showPlanner = true } label: {
-                    Label("Planner · " + model.options.plannerLabel, systemImage: "slider.horizontal.3")
-                }.buttonStyle(ActionStyle()).help("Planner and permissions")
-                    .popover(isPresented: $model.showPlanner) { PlannerSettings(options: $model.options) }
-            }
-            HStack {
-                Label(model.options.allowSwitch ? "App switching on approval" : "One window",
-                      systemImage: model.options.allowSwitch ? "macwindow.on.rectangle" : "lock")
-                Text("·")
-                Text(model.options.capturesWindow ? "Screenshots on" : "Screenshots off")
-            }.font(.system(size: 13)).foregroundStyle(Color.muted)
-            Spacer(minLength: 0)
-        }.frame(maxWidth: .infinity)
-    }
-}
-
 struct PlanOptions: View {
     @ObservedObject var model: VoiceModel
     private final class WindowSelection: ObservableObject { @Published var windows = [Targets.Window]() }
@@ -526,68 +425,6 @@ struct PlanOptions: View {
 
     private func choose(_ id: UInt32?) {
         model.options.selectWindow(id)
-    }
-}
-
-private struct PlannerSettings: View {
-    @Binding var options: TaskOptions
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Planner and permissions").font(.headline)
-            Picker("Planner", selection: $options.planner) {
-                ForEach(TaskOptions.Planner.allCases, id: \.self) { planner in
-                    Text(planner == .cli ? options.cliLabel : planner.rawValue).tag(planner)
-                }
-            }.pickerStyle(.segmented).labelsHidden()
-                .onChange(of: options.planner) { options.vision = false }
-            if options.planner == .offline {
-                Text(options.usesPlan
-                     ? "Use exact commands such as “Click Blue” or “Read Status” without sharing content with a model."
-                     : "Use commands such as “Click Blue” or “Scroll down” without sharing window content with a model.")
-            } else if options.planner == .cli && !options.validProvider {
-                Text("\(options.cliLabel) is unavailable for planning. Choose another CLI in General → AI provider.")
-                    .foregroundStyle(.orange)
-            } else {
-                if options.planner == .local {
-                    TextField("Port and model, e.g. 1234/my-model", text: $options.localModel)
-                        .textFieldStyle(.roundedBorder)
-                        .onChange(of: options.localModel) {
-                            if options.usesPlan { options.vision = false }
-                        }
-                }
-                if options.usesPlan {
-                    Text("Exact commands stay local. When planning is needed, review the goal and control details before sharing.")
-                    if options.planner == .local {
-                        Text("A local server can forward data. Choose one you trust.").foregroundStyle(Color.muted)
-                    }
-                } else {
-                    Text("This model can receive the task, replies and window content. Only choose a provider you trust.")
-                }
-                if !options.browser && !options.buttons {
-                    if options.usesPlan && options.supportsImages {
-                        Toggle("Offer a masked layout for this task", isOn: $options.vision)
-                            .disabled(!options.validProvider)
-                        Text("After review, share at most one image showing the layout of shared controls. App pixels and local vision captures stay private.")
-                            .font(.callout).foregroundStyle(Color.muted)
-                    } else if options.supportsImages {
-                        Toggle("Include window screenshots", isOn: $options.vision)
-                    } else {
-                        Text("\(options.cliLabel) receives text only. Screenshots are off.").foregroundStyle(Color.muted)
-                    }
-                }
-            }
-            if !options.browser && !options.buttons {
-                Divider()
-                Toggle("Allow switching apps after approval", isOn: $options.allowSwitch)
-                Text(options.usesPlan
-                     ? "For this task, use “Switch to” followed by a running app’s name. Confirm the switch and review actions in the new window."
-                     : "Use “Focus” followed by the running app’s name to request a switch.")
-                    .font(.callout).foregroundStyle(Color.muted)
-            }
-            HStack { Spacer(); Button("Done") { dismiss() }.buttonStyle(ActionStyle(main: true)) }
-        }.frame(width: 340).fixedSize(horizontal: false, vertical: true).padding(20)
     }
 }
 
@@ -638,9 +475,7 @@ private struct ControllerSheet: View {
             Text("Computer Use permissions").font(.title2.weight(.semibold))
             Text("Enable Flow Voice in System Settings under Privacy & Security → Accessibility. If prompted, allow its bundled flow-control helper. Then check again.")
             Link("Open Accessibility settings", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-            Text(model.options.usesPlan
-                 ? "Screen Recording allows optional local vision to check the selected window. Those captures stay on this Mac."
-                 : "Screen Recording is only needed to include window screenshots in model requests.")
+            Text("Screen Recording allows optional local vision to check the selected window. Those captures stay on this Mac.")
             Link("Open Screen Recording settings", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
             HStack {
                 Spacer()

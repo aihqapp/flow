@@ -9,12 +9,10 @@ struct Composer: View {
     @StateObject private var voiceOptions = VoiceOptions()
 
     private var ask: Bool { model.mode == .ask }
-    private var planning: Bool { !ask && model.options.usesPlan }
-    private var acceptsCommand: Bool { planning ? model.canCompose : model.ready }
     private var commandHint: String {
         if model.options.browser { return "Open a website or describe a browser task…" }
-        if planning && model.autoTargets { return "Name an app or describe your task…" }
-        if planning && model.target?.isPractice != true { return "Describe what you want Flow to do…" }
+        if model.autoTargets { return "Name an app or describe your task…" }
+        if model.target?.isPractice != true { return "Describe what you want Flow to do…" }
         return "Click Blue, then click Green…"
     }
     private var reading: Bool { model.speakingID != nil }
@@ -52,7 +50,7 @@ struct Composer: View {
                               text: $model.draft, axis: .vertical)
                         .font(.system(size: 15)).textFieldStyle(.plain)
                         .lineLimit(2...5).focused($focused)
-                        .disabled(!acceptsCommand).accessibilityLabel(ask ? (model.grilling ? questionHint : "Question") : "Command")
+                        .disabled(!model.canCompose).accessibilityLabel(ask ? (model.grilling ? questionHint : "Question") : "Command")
                     if offersLocalChat {
                         Toggle("Save chat on this Mac", isOn: Binding(get: { model.saveLocally }, set: model.setSaveLocally))
                             .toggleStyle(.checkbox).font(.callout)
@@ -60,10 +58,10 @@ struct Composer: View {
                             .help("Keep this chat on this Mac and send recent messages to the same CLI with follow-ups.")
                     }
                     HStack(spacing: 9) {
-                        if !planning || !listening {
+                        if ask || !listening {
                             recordButton
                                 .keyboardShortcut("r", modifiers: [.command, .shift])
-                                .disabled(!acceptsCommand || listening)
+                                .disabled(!model.canCompose || listening)
                         }
                         if ask && !model.voiceChat && !reading { voiceButton }
                         if model.canClarify && !model.text.isEmpty {
@@ -78,12 +76,12 @@ struct Composer: View {
                             Button("Clear") { model.draft = "" }.buttonStyle(.plain).foregroundStyle(Color.muted)
                         }
                         Spacer(minLength: 0)
-                        if !planning || !model.text.isEmpty {
+                        if ask || !model.text.isEmpty {
                             Button(action: model.submit) {
-                                Label(ask ? sendLabel : taskLabel, systemImage: ask ? "arrow.up" : planning ? "arrow.right" : "scope")
+                                Label(ask ? sendLabel : "Review task", systemImage: ask ? "arrow.up" : "arrow.right")
                             }.buttonStyle(ActionStyle(main: !model.text.isEmpty)).keyboardShortcut(.return, modifiers: .command)
                                 .layoutPriority(1)
-                                .disabled(!acceptsCommand || model.text.isEmpty || holding || (reading && !model.paused) || (ask && !model.canSendQuestion))
+                                .disabled(!model.canCompose || model.text.isEmpty || holding || (reading && !model.paused) || (ask && !model.canSendQuestion))
                         }
                     }
                 } else if model.phase == .asking {
@@ -242,9 +240,9 @@ struct Composer: View {
                 .help(reading ? "Pause and dictate a reply for review (⇧⌘R)" : "Dictate a question (⇧⌘R)")
         } else {
             Button(action: model.record) {
-                Label(planning ? "Speak" : "Record", systemImage: "mic.fill")
+                Label("Speak", systemImage: "mic.fill")
             }.buttonStyle(ActionStyle(main: model.text.isEmpty))
-                .help(planning ? "Speak a command. Pause to prepare it for approval (⇧⌘R)." : "Record with Flow (⇧⌘R)")
+                .help("Speak a command. Pause to prepare it for approval (⇧⌘R).")
         }
     }
 
@@ -280,10 +278,6 @@ struct Composer: View {
         model.askProvider.map { "Send to " + $0.label } ?? "Send"
     }
 
-    private var taskLabel: String {
-        planning || model.computerMode == .tasks ? "Review task" : "Review steps"
-    }
-
     private var footer: String {
         if ask && model.autoSendPending {
             return model.monitoring
@@ -296,8 +290,7 @@ struct Composer: View {
         if ask && recording && model.voiceChat {
             return "Pause to finish recording, then review your draft before sending."
         }
-        if recording && !planning { return "Flow is recording. Finish within 90 seconds or cancel to discard." }
-        if model.phase == .pressing { return "Stopping cannot undo a press already sent." }
+        if recording && ask { return "Flow is recording. Finish within 90 seconds or cancel to discard." }
         if ask {
             if model.pendingAnnotation != nil { return "Choose a project and a Codex conversation, then attach the image. Nothing has been sent." }
             if model.project == nil { return "Review your draft before sending." }
@@ -320,21 +313,17 @@ struct Composer: View {
             }
             return "\(access) Sending saves this chat."
         }
-        if model.options.usesPlan {
-            let review = model.reviewMode == .plan ? "Approve routine steps once" : "Approve each action"
-            let route: String
-            if model.computerMode == .buttons {
-                route = "Local only"
-            } else if model.automaticTextPlanning {
-                route = "Automatic text sharing · " + model.options.reviewLabel
-            } else {
-                let setup = model.options.validProvider ? "" : " in Task tools"
-                route = "Local first · " + model.options.plannerLabel + setup
-            }
-            return route + " · " + review
+        let review = model.reviewMode == .plan ? "Approve routine steps once" : "Approve each action"
+        let route: String
+        if model.computerMode == .buttons {
+            route = "Local only"
+        } else if model.automaticTextPlanning {
+            route = "Automatic text sharing · " + model.options.reviewLabel
+        } else {
+            let setup = model.options.validProvider ? "" : " in Task tools"
+            route = "Local first · " + model.options.plannerLabel + setup
         }
-        if model.computerMode == .tasks { return "You’ll review the task before Flow starts." }
-        return "Only a separate approval can press each button."
+        return route + " · " + review
     }
 
     @ViewBuilder private var progress: some View {
@@ -359,8 +348,8 @@ struct Composer: View {
             Spacer()
             if recording {
                 Button(action: model.finish) {
-                    Label(planning ? "Finish now" : "Finish recording", systemImage: "stop.fill")
-                }.buttonStyle(ActionStyle(main: !planning)).keyboardShortcut("r", modifiers: [.command, .shift])
+                    Label(ask ? "Finish recording" : "Finish now", systemImage: "stop.fill")
+                }.buttonStyle(ActionStyle(main: ask)).keyboardShortcut("r", modifiers: [.command, .shift])
             }
         }
     }

@@ -48,7 +48,6 @@ pub(super) fn allowed() -> bool {
 pub(super) struct Preflight(mpsc::Receiver<bool>);
 
 impl Preflight {
-    #[cfg(feature = "computer-plans")]
     pub(super) fn start() -> Result<Self> {
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
@@ -101,9 +100,7 @@ struct Selection {
     id: u32,
     width: usize,
     height: usize,
-    #[cfg(feature = "computer-plans")]
     region: Option<super::Bounds>,
-    #[cfg(feature = "computer-plans")]
     native_scale: bool,
 }
 
@@ -135,22 +132,18 @@ unsafe fn resolve(content: *mut AnyObject, id: u32, pid: i32) -> Result<Retained
     }
 }
 
-#[cfg(feature = "computer-plans")]
 struct Descriptor(Retained<AnyObject>);
 
 // SAFETY: only the immutable SCWindow returned by resolve() travels from
 // the completion queue to the controller. No NSWindow, AX object, capture
 // filter or pixels cross this channel. Only the controller uses it later.
-#[cfg(feature = "computer-plans")]
 unsafe impl Send for Descriptor {}
 
-#[cfg(feature = "computer-plans")]
 pub(super) struct Prepared {
     window: Descriptor,
     binding: Binding,
 }
 
-#[cfg(feature = "computer-plans")]
 #[derive(Clone, Copy, PartialEq)]
 struct Binding {
     pid: i32,
@@ -160,7 +153,6 @@ struct Binding {
     scale: usize,
 }
 
-#[cfg(feature = "computer-plans")]
 impl Binding {
     fn current(window: &Window) -> Result<Self> {
         let display = single_display(window.bounds)?;
@@ -181,7 +173,6 @@ impl Binding {
     }
 }
 
-#[cfg(feature = "computer-plans")]
 pub(super) fn prepare_labels(
     window: &Window,
     until: std::time::Instant,
@@ -265,10 +256,7 @@ impl Selection {
             let filter: objc2::rc::Allocated<AnyObject> = msg_send![class!(SCContentFilter), alloc];
             let filter: Retained<AnyObject> =
                 msg_send![filter,initWithDesktopIndependentWindow:&*window];
-            #[cfg(not(feature = "computer-plans"))]
-            let _ = expected_scale;
             let (width, height) = (self.width, self.height);
-            #[cfg(feature = "computer-plans")]
             let (width, height) = if self.native_scale {
                 let scale: f32 = msg_send![&*filter, pointPixelScale];
                 if !matches!(scale, 1.0 | 2.0)
@@ -310,7 +298,6 @@ impl Selection {
             } else {
                 msg_send![class!(SCStreamConfiguration), new]
             };
-            #[cfg(feature = "computer-plans")]
             if let Some(region) = self.region {
                 let _: () = msg_send![&*config,setSourceRect:region];
             }
@@ -349,9 +336,7 @@ pub(super) fn image(window: &Window) -> Result<Value> {
         id: window.window_id,
         width: window.bounds.width as usize,
         height: window.bounds.height as usize,
-        #[cfg(feature = "computer-plans")]
         region: None,
-        #[cfg(feature = "computer-plans")]
         native_scale: false,
     };
     capture(target, Duration::from_secs(3), move |image| {
@@ -444,7 +429,6 @@ fn finish_capture<T>(
     }
 }
 
-#[cfg(feature = "computer-plans")]
 // SAFETY: the four doubles have CGPoint then CGSize layout on 64-bit macOS.
 unsafe impl objc2::Encode for super::Bounds {
     const ENCODING: objc2::Encoding = objc2::Encoding::Struct(
@@ -462,7 +446,6 @@ unsafe impl objc2::Encode for super::Bounds {
     );
 }
 
-#[cfg(feature = "computer-plans")]
 fn single_display(region: super::Bounds) -> Result<u32> {
     use super::Bounds;
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -483,7 +466,6 @@ fn single_display(region: super::Bounds) -> Result<u32> {
     Ok(displays[0])
 }
 
-#[cfg(feature = "computer-plans")]
 fn display_scale(display: u32) -> Result<usize> {
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
@@ -505,7 +487,6 @@ fn display_scale(display: u32) -> Result<usize> {
     Ok(pixels / points)
 }
 
-#[cfg(feature = "computer-plans")]
 pub(super) fn labels(
     window: &Window,
     mut region: super::Bounds,
@@ -565,7 +546,6 @@ pub(super) fn labels(
     )
 }
 
-#[cfg(feature = "computer-plans")]
 pub(super) fn canvas(
     window: &Window,
     mut region: super::Bounds,
@@ -638,7 +618,7 @@ pub(super) fn canvas(
     })
 }
 
-#[cfg(all(test, feature = "computer-plans"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::{cell::Cell, time::Instant};

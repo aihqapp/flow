@@ -6,14 +6,12 @@ use std::{sync::atomic::AtomicBool, time::Duration};
 
 use crate::isolated::check;
 use crate::providers::Planner;
-#[cfg(feature = "computer-plans")]
 mod api;
 mod chat;
 mod local;
 pub(crate) use local::parse as parse_local;
-#[cfg(feature = "computer-plans")]
 mod read;
-#[cfg(all(test, feature = "computer-plans"))]
+#[cfg(test)]
 pub(super) use read::expand as expand_switch_fixture;
 #[cfg(test)]
 mod tests;
@@ -199,13 +197,11 @@ fn validate(raw: &str, context: &Value) -> Result<Value> {
     Ok(serde_json::to_value(step)?)
 }
 
-#[cfg(feature = "computer-plans")]
 pub(super) enum Format {
     Full(Value),
     Switch(super::plan::Selector),
 }
 
-#[cfg(feature = "computer-plans")]
 pub(super) fn proposal(
     provider: &str,
     goal: &str,

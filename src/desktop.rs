@@ -35,7 +35,6 @@ pub fn disconnected() -> bool {
 enum Request {
     Status,
     Providers(crate::providers::Request),
-    #[cfg(feature = "computer-plans")]
     Byok {
         host: String,
         model: String,
@@ -95,6 +94,7 @@ enum Request {
         query: history::Query,
     },
     Listen,
+    BrowserSession,
     Browser {
         text: String,
         provider: String,
@@ -392,6 +392,7 @@ fn handle(request: Request) -> Result<Value> {
         Request::Start { text, .. } => history::begin("start", words(text)?)?,
         Request::Computer { text, .. } => history::begin("computer", words(text)?)?,
         Request::Watch { text, .. } => history::begin("watch", words(text)?)?,
+        Request::BrowserSession => history::begin("browser", "List tabs")?,
         Request::Browser { text, .. } => history::begin("browser", words(text)?)?,
         _ => {}
     }
@@ -407,9 +408,9 @@ fn handle(request: Request) -> Result<Value> {
         }
         Request::Tasks { query } => history::query(query),
         Request::Listen => listen::run(),
+        Request::BrowserSession => browser::run("List tabs", "offline"),
         Request::Browser { text, provider } => browser::run(words(&text)?, &provider),
         Request::Providers(request) => request.settings(),
-        #[cfg(feature = "computer-plans")]
         Request::Byok {
             host,
             model,
@@ -686,9 +687,8 @@ fn handle(request: Request) -> Result<Value> {
 pub fn run(plans_only: bool) -> Result<()> {
     PARENT.get_or_init(parent_pid);
     let result = input::next_line(MAX_LINE, || Ok(())).and_then(|line| {
-        // The planned app selects its decoder at launch. Missing fields or
+        // The desktop selects the plan decoder at launch. Missing fields or
         // a mismatched helper must never send a task to the legacy handler.
-        #[cfg(feature = "computer-plans")]
         if let Some(raw) = line.as_deref()
             && raw.ends_with('\n')
             && (plans_only

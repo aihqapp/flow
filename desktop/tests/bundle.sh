@@ -47,24 +47,26 @@ strings "$bin/FlowVoice" > "$work/strings"
 grep -q 'nav-flow-ask' "$work/strings"
 grep -q 'nav-flow-computer-use' "$work/strings"
 grep -q 'FlowWorkspace' "$work/strings"
-if [[ ${FLOW_COMPUTER_PLANS:-0} == 1 ]]; then
-    # Check the signed app, helper and controller together. No target is
-    # opened and the controller receives neither a descriptor nor input.
-    grep -Fq 'Approve each action' "$work/strings"
-    if grep -Fq 'Use classic controls for this task' "$work/strings"; then
-        echo "Unexpected Classic task selector in the planned workspace" >&2
-        exit 1
-    fi
-    printf '%s\n' '{"op":"start"}' | "$bin/flow" desktop --plans-only |
-        /usr/bin/python3 -c 'import json,sys
+grep -Fq 'Start on desktop' "$work/strings"
+grep -Fq 'Reviewed task editor' "$work/strings"
+grep -Fq 'flow-hud-pin' "$work/strings"
+grep -Fq 'Stream spoken replies' "$work/strings"
+# Check the signed app, helper and controller together. No target is
+# opened and the controller receives neither a descriptor nor input.
+grep -Fq 'Approve each action' "$work/strings"
+if grep -Fq 'Use classic controls for this task' "$work/strings"; then
+    echo "Unexpected Classic task selector in the planned workspace" >&2
+    exit 1
+fi
+printf '%s\n' '{"op":"start"}' | "$bin/flow" desktop --plans-only |
+    /usr/bin/python3 -c 'import json,sys
 event = json.load(sys.stdin)
 if event.get("event") != "error" or event.get("text") != "Invalid v2 task.":
     sys.exit("Planned helper did not reject an unversioned task")'
-    if "$bin/flow-control" --interrupt-fd </dev/null 2>"$work/controller"; then
-        echo "Controller accepted a missing interrupt channel" >&2
-        exit 1
-    fi
-    grep -Fq 'Missing revocation channel' "$work/controller"
-    echo "Verified the plan-only workspace, task decoder and interruptible controller"
+if "$bin/flow-control" --interrupt-fd </dev/null 2>"$work/controller"; then
+    echo "Controller accepted a missing interrupt channel" >&2
+    exit 1
 fi
+grep -Fq 'Missing revocation channel' "$work/controller"
+echo "Verified the plan-only workspace, task decoder and interruptible controller"
 echo "Verified integrated Flow Voice, Labs, Meetings and workspace"

@@ -1,24 +1,16 @@
 mod ax;
 mod capture;
 mod cf;
-#[cfg(feature = "computer-plans")]
 mod drawing;
 mod events;
-#[cfg(feature = "computer-plans")]
 mod focus;
-#[cfg(feature = "computer-plans")]
 mod layout;
-#[cfg(feature = "computer-plans")]
 mod observer;
-#[cfg(feature = "computer-plans")]
 mod planned;
-#[cfg(feature = "computer-plans")]
 mod revoke;
-#[cfg(feature = "computer-plans")]
 mod routing;
 #[cfg(test)]
 mod tests;
-#[cfg(feature = "computer-plans")]
 mod visual;
 mod windows;
 
@@ -32,8 +24,7 @@ use windows::Window;
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[repr(C)]
-#[cfg_attr(feature = "computer-plans", derive(serde::Deserialize))]
-#[derive(Default, Clone, Copy, PartialEq, Serialize)]
+#[derive(Default, Clone, Copy, PartialEq, Serialize, serde::Deserialize)]
 struct Bounds {
     x: f64,
     y: f64,
@@ -61,7 +52,6 @@ struct Node {
     value: String,
     enabled: bool,
     focused: bool,
-    #[cfg(feature = "computer-plans")]
     #[serde(skip)]
     hidden: bool,
     secure: bool,
@@ -84,7 +74,6 @@ impl Node {
     fn collect(view: &mut ax::Observation<'_>, index: usize, _traverse: bool) -> Result<Self> {
         // A direct recheck before dispatch never shares outline values.
         // Only an outline traversal groups remote reads, in two phases.
-        #[cfg(feature = "computer-plans")]
         if _traverse {
             view.prefetch(&[
                 "AXRole",
@@ -101,7 +90,6 @@ impl Node {
         let mut value = String::new();
         let mut incomplete_text = false;
         if !secure {
-            #[cfg(feature = "computer-plans")]
             if _traverse {
                 view.prefetch(&[
                     "AXTitle",
@@ -130,7 +118,6 @@ impl Node {
             }
         }
         let enabled = !secure && view.flag("AXEnabled");
-        #[cfg(feature = "computer-plans")]
         let enabled =
             enabled || (!secure && role == "AXTextArea" && view.element.writable_without_enabled());
         Ok(Self {
@@ -146,7 +133,6 @@ impl Node {
             value,
             enabled,
             focused: view.flag("AXFocused"),
-            #[cfg(feature = "computer-plans")]
             hidden: !secure && view.flag("AXHidden"),
             secure,
             incomplete_text,
@@ -209,7 +195,6 @@ fn local_children<T>(
     Ok(local)
 }
 
-#[cfg(feature = "computer-plans")]
 fn linked_switch_title<'a, T: PartialEq>(
     nodes: &'a [Node],
     elements: &[T],
@@ -233,7 +218,6 @@ struct Snapshot {
     root: Element,
     nodes: Vec<Node>,
     elements: Vec<Element>,
-    #[cfg(feature = "computer-plans")]
     parents: Vec<Option<usize>>,
     truncated: bool,
     inspection_only: bool,
@@ -250,7 +234,6 @@ impl Snapshot {
         Self::read_tree(pid, id, limit, window_only, None)
     }
 
-    #[cfg(feature = "computer-plans")]
     fn read_switches(pid: i32, id: Option<u32>) -> Result<Self> {
         // Reserve a slot for the root. Screen the entire local inventory
         // before associating any labels, using only explicit AX relations.
@@ -302,7 +285,6 @@ impl Snapshot {
         let root = window.resolve(&app)?;
         let mut elements = Vec::new();
         let mut nodes = Vec::new();
-        #[cfg(feature = "computer-plans")]
         let mut parents = Vec::new();
         let truncated = walk_outline(
             root.clone(),
@@ -319,14 +301,9 @@ impl Snapshot {
                 } else {
                     observation.elements("AXChildren", remaining)?
                 };
-                Ok((
-                    cfg!(feature = "computer-plans") && node.role == "AXCell",
-                    node,
-                    children,
-                ))
+                Ok((node.role == "AXCell", node, children))
             },
             |element, _parent, node| {
-                #[cfg(feature = "computer-plans")]
                 parents.push(_parent);
                 elements.push(element);
                 nodes.push(node);
@@ -338,7 +315,6 @@ impl Snapshot {
             root,
             nodes,
             elements,
-            #[cfg(feature = "computer-plans")]
             parents,
             truncated,
             inspection_only: local_budget.is_some(),
@@ -419,7 +395,6 @@ impl Snapshot {
         let element = &self.elements[index];
         self.verify_element(element)?;
         let node = Node::read(element, index)?;
-        #[cfg(feature = "computer-plans")]
         let node = if _opaque_editor && node.incomplete_text && !self.nodes[index].incomplete_text {
             let mut node = node;
             planned::editor::omit_missing_description(&mut node, element)?;
@@ -541,7 +516,6 @@ impl<T: Clone + PartialEq> Identities<T> {
 pub struct Session {
     last: Option<Snapshot>,
     identities: Identities<Element>,
-    #[cfg(feature = "computer-plans")]
     planned: planned::PlanState,
 }
 
@@ -554,7 +528,6 @@ impl Session {
         let cmd = r["cmd"].as_str().ok_or("invalid_request")?;
         if cmd == "health" {
             let health = json!({"ax_trusted":ax::trusted(),"screen_capture":capture::allowed(),"session_unavailable":windows::unavailable()});
-            #[cfg(feature = "computer-plans")]
             if self.planned.listener.is_some() {
                 let mut result = health;
                 result["protocol"] = json!(2);
@@ -573,7 +546,6 @@ impl Session {
             self.identities.previous.clear();
             return Err("accessibility_denied");
         }
-        #[cfg(feature = "computer-plans")]
         if self.planned.listener.is_some() {
             if r["protocol"] != 2 {
                 return Err("incompatible_controller");
@@ -584,7 +556,6 @@ impl Session {
             return Err("incompatible_controller");
         }
         match cmd {
-            #[cfg(feature = "computer-plans")]
             "check_capture" => {
                 // A label-only outline is enough for an arrow, never for
                 // an export. This read-only probe has no capture or input

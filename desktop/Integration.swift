@@ -48,7 +48,6 @@ final class FlowWorkspace {
     private var models: [Mode: VoiceModel] = [:]
     private var current: VoiceModel?
     private var view: NSHostingView<WorkspaceView>?
-#if FLOW_COMPUTER_PLANS
     private var computerPanel: ComputerPanel?
 
     func startConversation(_ model: VoiceModel) {
@@ -67,7 +66,6 @@ final class FlowWorkspace {
         computerPanel = nil
         panel.stopSession()
     }
-#endif
 
     fileprivate func reviewAnnotation(_ image: Data, words: String) -> Bool {
         // Switching panes would otherwise stop an active task or listener.
@@ -122,9 +120,7 @@ final class FlowWorkspace {
     }
 
     func leave() {
-#if FLOW_COMPUTER_PLANS
         stopConversation()
-#endif
         listener.stop()
         listener.reply = ""
         if let current {

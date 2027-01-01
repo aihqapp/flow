@@ -26,7 +26,6 @@ enum BrowserTests {
     }
 
     static func run() async throws {
-#if FLOW_COMPUTER_PLANS
         guard CommandLine.arguments.count == 3, let port = UInt16(CommandLine.arguments[2]), port > 0 else {
             throw Failure("Pass the Flow executable and the test server port")
         }
@@ -47,17 +46,20 @@ enum BrowserTests {
         guard task.outcome == "verified", task.receipts.map(\.outcome) == ["verified", "verified"] else {
             throw Failure("Both browser destinations must verify")
         }
-#else
-        guard CommandLine.arguments.count == 2 else { throw Failure("Pass the path to Flow's Rust executable") }
-        let executable = URL(fileURLWithPath: CommandLine.arguments[1])
+        try await commands(executable)
+    }
+
+    static func commands(_ executable: URL) async throws {
         var options = TaskOptions()
         options.browser = true
-        let task = FlowTask(goal: "New tab then list tabs", target: .browser, options: options,
+        options.planner = .offline
+        let task = FlowTask(goal: "Private browser commands", target: .browser, options: options,
                             targets: Targets(runningApps: { [] }), controller: executable, identity: "",
-                            runtime: Bridge(executable: executable))
+                            runtime: Bridge(executable: executable), browserSession: true)
         defer { task.shutdown() }
-        guard task.stage == .review else { throw Failure("Missing browser review") }
         task.start()
+        try await expect(task, .question, containing: "Browser session")
+        task.respond(.answer, text: "New tab then list tabs", prompt: task.promptID)
         try await expect(task, .approval, containing: "new tab at \"about:blank\"")
         let first = task.promptID
         task.respond(.pause, prompt: first)
@@ -81,7 +83,6 @@ enum BrowserTests {
         }
         task.respond(.answer, text: "Finish", prompt: task.promptID)
         try await expect(task, .finished, containing: "Temporary browser closed")
-#endif
     }
 
     static func main() async {

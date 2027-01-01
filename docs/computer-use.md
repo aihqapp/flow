@@ -1,13 +1,11 @@
 # Computer Use in Flow Voice
 
-## Internal plan build
+## Getting started
 
-Use the [development commands](../README.md#development) to build all
-three components with `FLOW_COMPUTER_PLANS=1`. This build uses the plan
-engine for Flow Tasks, Buttons, browser requests and new tasks started
-from history. It has no Classic selector or fallback. A task that cannot
-be verified or understood stops or asks for clarification. Submit a task
-in the selected window or disposable browser.
+The [Mac build](../README.md#build-the-mac-app) includes the desktop
+conversation and reviewed task editor. Both use the same plan engine.
+Flow stops or asks for clarification when it cannot understand a task or
+verify an effect. It never falls back to Classic.
 
 ### Desktop conversation
 
@@ -58,7 +56,7 @@ coordinates cannot be used to draw a desktop arrow.
 
 ### Reviewed task editor
 
-For the previous draft and review workflow, choose **Task tools → Reviewed
+For explicit draft review, choose **Task tools → Reviewed
 task editor**. Speak or type, check the draft and select **Review task**.
 Use **Back to desktop** in Task tools to return to the floating control.
 
@@ -134,23 +132,24 @@ supported. Flow never types into a field that might submit on a keystroke.
 A submission can persist after the private session closes. There is no
 automatic retry or Undo for it.
 
-See [tested capabilities and limitations](computer-use-results.md)
-before using the internal build. The contract below applies to standard builds.
+See [tested capabilities and limitations](computer-use-results.md) for the
+reviewed editor and [the live checkpoint](skydive.md#current-checkpoint)
+for the desktop conversation.
 
 ## Current contract
 
 Two Rust helpers ship with the desktop. `flow desktop` owns a single
 task or watch over private pipes. `flow-control` is its scoped macOS
-controller. The SwiftUI client selects an application, shows the approvals
-and supplies drafts from Flow’s speech engine. It never imports a legacy profile
+controller. The SwiftUI client supplies requests from typing or speech and shows
+the decisions required by the current workflow. It never imports a legacy profile
 or runs a checkout supplied by the user. The command-line simulation and
 single-press workflow remain available.
 
 | Capability | Behavior | Boundary |
 |---|---|---|
-| Planning | Offline command sequences, the selected CLI or loopback chat completions with JSON schema. Each model call receives a fresh observation. | CLI and local inference are optional. Only Codex and compatible local models accept screenshots. No configured external cloud keys are migrated. |
-| Review | One expiring token per action or question. Pause discards that prompt. Skipping an app change stops its dependent plan. Replan replaces pending offline commands or adds a user instruction to the model's history. | No automatic approval. The task stops on an uncertain dispatch. |
-| Targeting | Pin PID, window ID and app identity. Resolve an enabled control by name or reference, then recheck before dispatch. Show controls briefly numbers accessible targets. | One visible standard window per app. Dialogs and ambiguous windows can block the task. |
+| Planning | Resolve supported commands locally. Offer the selected CLI, local model or API provider when a proposal is needed. | Existing sharing settings apply. Eligible planners can receive a masked layout with permission. API planning is text only. |
+| Review | Desktop conversation asks for confirmation of critical effects. The reviewed editor supports one plan review or individual action reviews. | Sensitive effects and plan changes need fresh review in the editor. An uncertain dispatch stops execution. |
+| Targeting | Bind process ID, window ID and app identity. Resolve an enabled control by name or reference, then recheck before dispatch. Show controls briefly numbers accessible targets. | One visible standard window per app. Dialogs and ambiguous windows can block the task. |
 | Native actions | AX press, replace a field, type, shortcuts, scroll, move, click, double-click, right-click, drag and app focus. Offline Open supports installed apps, known folders and web URLs. | Plain Undo and Redo send the app's shortcuts. See **Mac window actions** below. There is no system-wide rollback. Opening a URL or folder ends targeting of that destination until it is explicitly selected. |
 | Observation | Use the selected window's Accessibility data. Optional vision uses one ScreenCaptureKit window image. Privacy Shield blocks known sensitive apps and window titles. Protected fields and detected credentials are excluded. Incomplete control lists block dispatch and capture. | The checks cannot detect every secret, hidden URL or image-only detail. Only share an appropriate target. |
 | Verification | Inspect the window after dispatch. The log distinguishes field-value verification, visible changes and unverified effects. | A window change alone cannot prove that a business operation succeeded. Model conclusions are identified as planner reports. |
@@ -158,25 +157,27 @@ single-press workflow remain available.
 
 ### Operational limits
 
-A task has up to 32 steps, a five-minute decision timeout and a 30-minute
-lifetime. A separate watch lasts only as long as the desktop session.
+A task has up to 32 steps (12 for Buttons), a five-minute decision timeout
+and a 30-minute lifetime. A separate watch lasts only as long as the desktop session.
 Model calls have deadlines. Stopping discards pending responses and
 terminates owned processes. An HTTP request already received by a local
 model may continue on its server. Escape and Stop do not undo actions.
 
-Between approval and dispatch, Flow compares macOS hardware input counts
+Before dispatch, Flow compares macOS hardware input counts
 without reading key values. Intervening clicks, pointer movement, scrolling
 or keystrokes can pause the task or stop a dispatch. Recheck the target
-before resuming. This narrow check does not monitor the desktop continuously
-or interrupt a key or mouse sequence once it has begun.
+before resuming.
 
 ## Additional operations
 
 **Browser** opens a separate temporary Chromium profile over inherited pipes.
+Use **Task tools → Start browser command session** with an empty browser
+draft for step-by-step local commands. This session uses no AI and opens
+a blank tab in a temporary profile. It cannot take over a planned task.
 Try open, read page or selection, find, extract tables or links, show
 controls, click, fill, select, press Enter, scroll, wait, tabs, back,
-forward and reload. Use public content. The planner can see page text,
-URLs, titles and controls. Editable values and selection reads stay local.
+forward and reload. Use public content. In a planned browser task, the planner can see shared
+page text, URLs, titles and controls. Editable values and selection reads stay local.
 Only top-level controls are supported. Downloads are disabled. Use Undo last
 or Redo within the session for supported changes. Finish removes the
 profile and undo state. Remote effects can remain.
@@ -196,8 +197,9 @@ off by default and stores actual field values and window details locally
 when enabled. Clearing the associated task removes its saved undo.
 Both persistence switches must stay on to keep the saved ledger.
 
-**Listen continuously** uses the voice level stream and an end-of-speech
-pause. End turn finishes manually. Stop mic releases the recording.
+In the reviewed editor, **Listen continuously** uses the voice level stream
+and an end-of-speech pause. End turn finishes manually. Stop mic releases
+the recording.
 “Pause task” and “stop” can interrupt execution. Other phrases create
 editable drafts for explicit submission. Approval always requires a
 separate decision. Test with an unlocked Mac and the correct input device.

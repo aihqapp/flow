@@ -260,21 +260,19 @@ fn engine_speech_multiple_turns() {
 fn desktop_model_with_rust_listener() {
     let work = tempfile::tempdir().unwrap();
     let model = work.path().join("listen-tests");
-    let mut compiler = Command::new("swiftc");
-    compiler
-        .args(["-swift-version", "5", "-parse-as-library"])
-        .env("MACOSX_DEPLOYMENT_TARGET", "14.0");
-    for file in std::fs::read_dir("desktop").unwrap() {
-        let path = file.unwrap().path();
-        if path.extension().is_some_and(|ext| ext == "swift") && !path.ends_with("FlowVoice.swift")
-        {
-            compiler.arg(path);
-        }
-    }
+    // Share the Swift source list and bundled Kanti linkage with desktop/test.sh.
     assert!(
-        compiler
-            .args(["desktop/tests/ListenTests.swift", "-o"])
-            .arg(&model)
+        Command::new("/bin/bash")
+            .env("MACOSX_DEPLOYMENT_TARGET", "14.0")
+            .env("work", work.path())
+            .args([
+                "-ec",
+                r#"
+                source desktop/tests/voice-sources.sh
+                swiftc -swift-version 5 -parse-as-library "${voice_sources[@]}" \
+                    desktop/tests/ListenTests.swift -o "$work/listen-tests"
+            "#
+            ])
             .status()
             .unwrap()
             .success()

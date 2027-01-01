@@ -90,3 +90,5 @@ git apply --whitespace=error "$root/integration/hands-free.patch"
 git apply --whitespace=error "$root/integration/vad.patch"
 mkdir -p src/transcription/speech_detector
 cp "$root/integration/flow_vad.rs" src/transcription/speech_detector/
+# Pin and Lock are recording controls independent of the Liquid Glass style.
+git apply --whitespace=error "$root/integration/default-pin.patch"

@@ -1,6 +1,5 @@
 import AppKit
 
-#if FLOW_COMPUTER_PLANS
 // Each color is an independent, single-step counter. The total and the
 // sequence below remain visible so a person can also check the result.
 @MainActor
@@ -76,7 +75,6 @@ private final class PressCounter: NSView {
         NSAccessibility.post(element: self, notification: .valueChanged)
     }
 }
-#endif
 
 @main
 @MainActor
@@ -88,9 +86,7 @@ final class Practice: NSObject, NSApplicationDelegate {
     private var presses = 0
     private let note = NSTextField()
     private let sequence = NSTextField(labelWithString: "Click Blue, then click Green.")
-#if FLOW_COMPUTER_PLANS
     private var counters = [PressCounter]()
-#endif
 
     static func main() {
         let app = NSApplication.shared
@@ -137,14 +133,12 @@ final class Practice: NSObject, NSApplicationDelegate {
             button.setAccessibilityLabel(title)
             button.controlSize = .large
             if title != "Reset" { button.bezelColor = title == "Blue" ? accent : .systemGreen }
-#if FLOW_COMPUTER_PLANS
             if title != "Reset" {
                 let counter = PressCounter(button: button)
                 counters.append(counter)
                 buttons.addArrangedSubview(counter)
                 continue
             }
-#endif
             button.widthAnchor.constraint(equalToConstant: 82).isActive = true
             buttons.addArrangedSubview(button)
         }
@@ -152,11 +146,7 @@ final class Practice: NSObject, NSApplicationDelegate {
         sequence.textColor = .secondaryLabelColor
         sequence.lineBreakMode = .byTruncatingHead
         sequence.widthAnchor.constraint(lessThanOrEqualToConstant: 288).isActive = true
-#if FLOW_COMPUTER_PLANS
         note.placeholderString = "Try dictation here"
-#else
-        note.placeholderString = "Set Note to hello"
-#endif
         note.setAccessibilityLabel("Note")
         note.widthAnchor.constraint(equalToConstant: 262).isActive = true
         note.bezelStyle = .roundedBezel
@@ -182,13 +172,11 @@ final class Practice: NSObject, NSApplicationDelegate {
     }
 
     @objc private func pressed(_ sender: NSButton) {
-#if FLOW_COMPUTER_PLANS
         if sender.title == "Reset" {
             counters.forEach { $0.reset() }
         } else {
             guard let counter = sender.superview as? PressCounter, counter.increment() else { return }
         }
-#endif
         if sender.title == "Reset" { note.stringValue = "" }
         presses = sender.title == "Reset" ? 0 : presses + 1
         let previous = String(sequence.stringValue.suffix(80))

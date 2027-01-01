@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 
-// Opt-in. The only editable target is a new instance of Flow Practice.
+// Opt-in. Use only the owned Practice and input fixture windows.
 @main
 struct PinTest {
     @MainActor static func main() throws {
@@ -100,9 +100,36 @@ struct PinTest {
         precondition(!transform.insert("twice", token: selected))
         precondition(read(field, "AXValue") as? String == "pinned note")
         print("Only the reviewed selection changed. Stale and repeated replacements refused.")
+        // A new foreground editor must never receive the pinned transcript.
+        let other = Process()
+        other.executableURL = URL(fileURLWithPath: CommandLine.arguments[2])
+        other.standardInput = Pipe()
+        try other.run()
+        defer { if other.isRunning { other.terminate(); other.waitUntilExit() } }
+        let secondApp = AXUIElementCreateApplication(other.processIdentifier)
+        var otherField: AXUIElement?
+        for _ in 0..<60 {
+            if let windows = read(secondApp, "AXWindows") as? [AXUIElement],
+               let window = windows.first, let editor = findEditor(window) {
+                otherField = editor
+                break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        guard let otherField, let foreground = NSRunningApplication(processIdentifier: other.processIdentifier)
+        else { fatalError("Input fixture needs an accessible text field") }
+        foreground.activate()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        precondition(foreground.isActive)
+        precondition(read(otherField, "AXValue") as? String == "Example")
+        precondition(pin.insert(" again", token: current))
+        precondition((read(field, "AXValue") as? String)?.contains("again") == true)
+        precondition(foreground.isActive && pin.token == current)
+        precondition(read(otherField, "AXValue") as? String == "Example")
         fixture.terminate()
         fixture.waitUntilExit()
         precondition(!pin.insert("gone", token: current))
+        precondition(read(otherField, "AXValue") as? String == "Example")
         print("Pinned field received text once. Stale and closed targets refused.")
     }
 

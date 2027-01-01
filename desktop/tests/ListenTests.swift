@@ -3,7 +3,7 @@ import Foundation
 // Two independent desktop helpers, one task and one voice session. The
 // test peer only responds to explicit turns, so no real mic is opened.
 @main
-enum ListenTests {
+enum ListenTests: PlanFixture {
     static func peer() throws {
         func input() throws -> [String: Any] {
             try JSONSerialization.jsonObject(with: Data((readLine() ?? "").utf8)) as! [String: Any]
@@ -35,25 +35,30 @@ enum ListenTests {
                 }
             }
         case "start":
-            try send("approval", ["text": "Press Blue?", "token": "1",
-                                  "actions": [["name": "press", "details": "Blue"]]])
-            if first["text"] as? String == "Stop test" {
-                let stop = try input()
-                precondition(stop["op"] as? String == "cancel")
-                return try send("cancelled", ["text": "Stopped at approval"])
+            precondition(first["protocol"] as? Int == 2)
+            try emit(prompt())
+            let stopAtApproval = first["text"] as? String == "Stop test"
+            interrupted()
+            let operation = try request()
+            if operation["op"] as? String == "pause" {
+                try send("progress", ["paused": true, "session": "run", "revision": 1,
+                                      "total": 2, "receipts": []])
+                let next = try request(stopAtApproval ? "cancel" : "replan")
+                if !stopAtApproval {
+                    precondition(next["text"] as? String == "Click Green")
+                    try emit(prompt(2, revision: 2))
+                    interrupted()
+                    _ = try request("pause")
+                    try send("progress", ["paused": true, "session": "run", "revision": 2,
+                                          "total": 2, "receipts": []])
+                    _ = try request("cancel")
+                }
+            } else {
+                precondition(stopAtApproval && operation["op"] as? String == "cancel")
             }
-            let pause = try input()
-            precondition(pause["op"] as? String == "pause")
-            try send("progress", ["paused": true])
-            let updated = try input()
-            precondition(updated["op"] as? String == "resume" && updated["text"] as? String == "Click Green")
-            try send("question", ["text": "Green?", "token": "2"])
-            let answer = try input()
-            precondition(answer["op"] as? String == "answer" && answer["text"] as? String == "Yes")
-            try send("progress", ["text": "Planning"])
-            let stop = try input()
-            precondition(stop["op"] as? String == "cancel")
-            try send("cancelled")
+            try send("cancelled", ["session": "run", "revision": stopAtApproval ? 1 : 2,
+                                   "total": 2, "receipts": [], "outcome": "cancelled",
+                                   "text": stopAtApproval ? "Stopped at approval" : "Stopped"])
         default: preconditionFailure()
         }
     }
@@ -102,27 +107,25 @@ enum ListenTests {
         precondition(model.task == nil)
         model.submit()
         let task = model.task!
-        task.start()
         try await wait { task.stage == .approval }
-        if helper != nil { try await wait { listener.holding } }
-        turn()
-        try await wait { listener.state == .listening && listener.reply == "Approve!" }
         let old = task.promptID
+        turn()
+        try await wait { listener.state == .listening && listener.reply == "Approve!" && task.readyForCorrection }
         listener.submit(.approve, old, listener.reply)
-        precondition(task.stage == .approval && listener.reply == "Approve!")
+        precondition(task.stage == .paused && listener.reply == "Approve!" && task.receipts.isEmpty)
         listener.reply = ""
         turn()
-        try await wait { listener.state == .listening && task.stage == .paused }
+        try await wait { listener.state == .listening && task.readyForCorrection }
         turn()
         try await wait { listener.state == .listening && listener.reply == "Click Green" }
+        listener.submit(.resume, old, listener.reply)
+        precondition(task.stage == .paused && listener.reply == "Click Green")
         listener.submit(.resume, task.promptID, listener.reply)
-        try await wait { task.stage == .question }
+        try await wait { task.stage == .approval && task.plan?.revision == 2 }
         turn()
-        try await wait { listener.state == .listening && listener.reply == "Yes" }
-        listener.submit(.answer, old, listener.reply)
-        precondition(task.stage == .question && listener.reply == "Yes")
-        listener.submit(.answer, task.promptID, listener.reply)
-        try await wait { task.stage == .working && task.status == "Planning" }
+        try await wait { listener.state == .listening && listener.reply == "Yes" && task.readyForCorrection }
+        precondition(task.receipts.isEmpty)
+        listener.reply = ""
         turn()
         try await wait { !listener.active && task.stage == .failed }
         precondition(listener.error.isEmpty && listener.reply.isEmpty)
@@ -131,10 +134,8 @@ enum ListenTests {
             model.draft = "Stop test"
             model.submit()
             let pending = model.task!
-            pending.start()
             try await wait { pending.stage == .approval }
             listener.start(model)
-            try await wait { listener.holding && pending.stage == .approval }
             try await wait { !listener.active && pending.stage == .failed }
             precondition(pending.status == "Stopped at approval")
         }

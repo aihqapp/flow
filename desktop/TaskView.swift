@@ -18,57 +18,6 @@ private struct ApprovalButton: View {
     }
 }
 
-struct SequenceView: View {
-    @ObservedObject var model: VoiceModel
-    let id: UUID
-    private var paused: Bool { model.phase == .paused }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 17) {
-            Label(paused ? "Sequence paused" : "Review step \(model.completed + 1) of \(model.steps.count)",
-                  systemImage: paused ? "pause.circle" : "checkmark.shield")
-                .font(.system(size: 20, weight: .semibold)).foregroundStyle(Color.violet)
-            Text(verbatim: model.preview).font(.system(size: 15, weight: .medium))
-                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            ScrollViewReader { reader in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(model.steps.indices, id: \.self) { i in
-                            let active = i == model.completed
-                            HStack(spacing: 12) {
-                                Image(systemName: i < model.completed ? "checkmark.circle.fill" : "\(i + 1).circle")
-                                    .font(.system(size: 18))
-                                Text(verbatim: model.steps[i]).fontWeight(active ? .semibold : .regular)
-                                Spacer()
-                                if active { Text(paused ? "Paused" : "Next").font(.caption) }
-                            }.padding(10).foregroundStyle(active ? Color.violet : Color.muted)
-                                .background(active ? Color.wash : .clear, in: RoundedRectangle(cornerRadius: 10))
-                                .id(i)
-                        }
-                    }
-                }.onAppear { reader.scrollTo(model.completed, anchor: .center) }
-            }
-            if paused {
-                ReplyBox(hint: "Replace remaining steps, or leave blank to resume…", submit: "Update steps",
-                         whenEmpty: "Resume", listening: false) { text in
-                    model.review(text.isEmpty ? .resume : .replan, id: id, text: text)
-                }
-            } else {
-                Text("Check the app, window and button. Each approval sends one press.")
-                    .foregroundStyle(Color.muted)
-            }
-            HStack {
-                Button("Stop", action: model.cancel).keyboardShortcut(.cancelAction)
-                Spacer()
-                if !paused {
-                    Button("Pause & edit") { model.review(.pause, id: id) }
-                    ApprovalButton(title: "Approve once") { model.review(.approve, id: id) }
-                }
-            }.buttonStyle(ActionStyle())
-        }.padding(30)
-    }
-}
-
 struct TaskView: View {
     @ObservedObject var task: FlowTask
     @ObservedObject var model: VoiceModel
@@ -104,30 +53,8 @@ struct TaskView: View {
                         .frame(maxWidth: .infinity, alignment: .leading).padding(16)
                         .background(Color.wash, in: RoundedRectangle(cornerRadius: 12))
                     if task.stage == .review {
-                        if task.redo != nil {
-                            Label("Review a prior action", systemImage: "arrow.uturn.backward.circle")
-                            Text("Flow checks the original window and asks for approval before sending an inverse action. Edits you made afterwards take priority.")
-                        } else if task.options.browser {
-                            BrowserReview(options: task.options)
-                        } else {
-                        Label("\(task.target.name)  ·  PID \(task.target.id)", systemImage: "macwindow")
-                            .fontWeight(.semibold)
-                        Text(task.options.allowSwitch
-                             ? "Flow may switch to another named app after you approve that step."
-                             : "Flow will stay in one window of this app.")
-                        if task.options.planner == .offline {
-                            Label("Offline commands · No model sharing or screenshots", systemImage: "lock")
-                        } else {
-                            Label(task.options.reviewLabel,
-                                  systemImage: "network").fontWeight(.semibold)
-                            Text("The planner can receive your goal, replies, steps and window content from each approved app. This may include private information.")
-                            if task.options.allowSwitch {
-                                Text("The planner can also see the names of running apps.")
-                            }
-                            Text(task.options.capturesWindow ? "Window screenshots will also be shared." : "Window screenshots are off.")
-                                .fontWeight(.semibold)
-                        }
-                        }
+                        Label("Review a prior action", systemImage: "arrow.uturn.backward.circle")
+                        Text("Flow checks the original window and asks for approval before sending an inverse action. Edits you made afterwards take priority.")
                         Text("Review each step before it runs. Stopping cannot undo a completed action.")
                             .foregroundStyle(Color.muted)
                     } else {
@@ -271,7 +198,7 @@ struct TaskView: View {
             }
         case .question:
             let id = task.promptID
-            let followup = task.plan == nil && task.options.browser && task.status.hasPrefix("Browser session")
+            let followup = task.browserSession && task.status.hasPrefix("Browser session")
             if let choices = task.plan?.review?.choices, !choices.isEmpty {
                 Menu("Choose an option") {
                     ForEach(choices.indices, id: \.self) { index in
@@ -341,8 +268,8 @@ private struct ReplyBox: View {
             HStack {
                 if voice.idle {
                     if allowRecording {
-                        Button { voice.recordReply(autoFinish: TaskOptions.plansEnabled) } label: {
-                            Label(TaskOptions.plansEnabled ? "Speak" : "Record", systemImage: "mic.fill")
+                        Button { voice.recordReply(autoFinish: true) } label: {
+                            Label("Speak", systemImage: "mic.fill")
                         }.disabled(listening)
                     }
                     Spacer()
@@ -356,8 +283,8 @@ private struct ReplyBox: View {
                     Text(voice.phase.label)
                     Spacer()
                     if voice.phase == .recording {
-                        Button(TaskOptions.plansEnabled ? "Finish now" : "Finish recording", action: voice.finish)
-                            .buttonStyle(ActionStyle(main: !TaskOptions.plansEnabled))
+                        Button("Finish now", action: voice.finish)
+                            .buttonStyle(ActionStyle())
                     }
                 }
             }.buttonStyle(ActionStyle())

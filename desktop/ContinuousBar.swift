@@ -23,13 +23,6 @@ struct ContinuousBar: View {
                     }
                     Button("Stop mic", action: listener.stop)
                     if model.task != nil { Button("Stop both", action: listener.stopAll) }
-                } else if !model.options.usesPlan {
-                    Button { listener.start(model) } label: {
-                        Label("Listen continuously", systemImage: "mic")
-                    }.disabled(!model.idle && model.phase != .task)
-                    Text("Flow will keep listening between drafts until stopped.")
-                        .foregroundStyle(.secondary)
-                    Spacer()
                 }
             }
             if listener.active {
@@ -56,11 +49,11 @@ struct ContinuousBar: View {
                 listener.stop()
                 listener.reply = ""
             }
-            .onChange(of: model.task.map(ObjectIdentifier.init)) { if TaskOptions.plansEnabled { listener.reply = "" } }
+            .onChange(of: model.task.map(ObjectIdentifier.init)) { listener.reply = "" }
     }
 
     private var listeningHint: String {
-        if model.options.usesPlan && model.task == nil {
+        if model.task == nil {
             return listener.state == .paused
                 ? "Resume the mic to speak or type a task below."
                 : "Pause after a new command to prepare a plan. The mic stays on until you stop it."

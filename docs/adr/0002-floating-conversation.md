@@ -1,6 +1,6 @@
 # ADR 0002 · Continuous desktop conversation in Flow
 
-**29 December 2026 · macOS Computer Use · Integration into main authorized on 30 December. Keep the matched build separate during evaluation. The installed release remains unchanged.**
+**29 December 2026 · macOS Computer Use · Integration into main authorized on 30 December. On 1 January 2027 the user approved a single build and local upgrade. This supersedes the separate evaluation build in D19 and stage 7.**
 
 **Only a critical-risk effect requires the user's approval.** Planning, replanning, ordinary actions and switching apps within the request proceed without approval. Flow must understand and finish a follow-up in the same conversation, show the actual result, speak back and remain interruptible.
 
@@ -34,7 +34,7 @@ The source is the 28–29 December session “Research open-source Skydive alter
 | D16 | **No approval unless the specific effect is critical risk.** | Zero approval prompts for routine work, including a changed plan. Only the critical step pauses for explicit confirmation. |
 | D17 | Keep accepted Design A. | Tiny floating mark, Listening or Working pill, always-visible Stop, expandable talk-or-type composer and temporary annotations. The app stays usable. |
 | D18 | Demonstrate the real experience before handing it back. | One continuous session in actual apps, including hardware audio, follow-ups, correction and interruption. Fixtures support diagnosis. |
-| D19 | Preserve the installed copy and earlier test build during validation. | Use a separate signed Flow build. Keep one install as the product goal. Adoption is a separate decision. |
+| D19 | Ship one integrated build and preserve existing settings and signing on upgrade. | A clean default build exposes Start on desktop and the reviewed editor with matching helpers. CI checks the same app. |
 
 ### Earlier targets and deferred work
 
@@ -110,7 +110,7 @@ Design A     microphone / typed input / Stop / physical takeover
 
 ## Implementation plan
 
-First connect one spoken follow-up from live input through verified effect and audible reply. Expand coverage only after that works. Each stage ends with an observed result in the same separate build. Retain failing evidence and rerun the affected real path after each repair.
+First connect one spoken follow-up from live input through verified effect and audible reply. Expand coverage only after that works. Each stage ends with an observed result in the same signed app. Retain failing evidence and rerun the affected real path after each repair.
 
 | Stage | Work and ownership | Exit evidence |
 |---|---|---|
@@ -121,9 +121,9 @@ First connect one spoken follow-up from live input through verified effect and a
 | 4 · Resolve goals and enforce D16 | Update Targets, src/computer/planner and plan compiler, policy and session modules. Replace example-driven routing with capability matching. Add bounded configured-AI planning, reference resolution, effect classification and recovery. Keep editor policy separate. | A paraphrase and a broad demonstration work within existing permissions. Count zero routine approvals. A simulated critical effect cannot dispatch without a fresh decision. |
 | 5 · Verify actual effects | Extend native and browser controllers with reusable value, geometry, focus, selection, edit and visual postconditions. Reconcile asynchronous sources within measured tolerances. Handle sparse interfaces, delayed updates, stale targets and uncertain dispatch. | Independent evidence confirms the changed display, usable window bounds and persistent edit. Fault injection produces no duplicate or wrong-target effects. |
 | 6 · Integrate and generalize | Combine the stages in a signed test build. Exercise the entire session, a different app, an unfamiliar website and a changed layout. Include a genuine provider-dependent request when authorized. Compare cold and warm runs with manual operation. | Publish turn-level outcomes, all failures, intervention counts and timing. Record unsupported opaque surfaces explicitly. No example-specific patch qualifies. |
-| 7 · Guard and hand off | Add feature-enabled Rust and Swift checks to CI alongside standard checks, using separate build outputs or sequential runs. Run the [development checks](../../README.md#development), existing 27 groups, cancellation and policy regressions, clean export, signing and rebuild checks. Review the merge-base diff and new files against D01–D19. | Attach redacted live evidence to the checkpoint. Preserve the current installation and earlier test build. Keep adoption separate until the live gates pass. |
+| 7 · Guard and hand off | Run Rust and Swift checks in CI on the same configuration used for the installed app. Run the [development checks](../../README.md#development), existing 27 groups, cancellation and policy regressions, clean export, signing and rebuild checks. Review the merge-base diff and new files against D01–D19. | Attach redacted live evidence to the checkpoint. Verify upgrade identity and preserve user preferences. |
 
-After stage 1, speech and perception can progress independently against the same event contract. Policy and verification must agree on postconditions before dispatch is enabled. Keep all implementation behind the separate test configuration. Roll back by stopping that build and returning to the preserved copy. Do not silently fall back to a different engine mid-session.
+After stage 1, speech and perception can progress independently against the same event contract. Policy and verification must agree on postconditions before dispatch is enabled. Use one signed build. Roll back by restoring the last verified signed app. Do not silently fall back to a different engine mid-session.
 
 ## Real session acceptance
 

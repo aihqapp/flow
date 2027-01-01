@@ -1,5 +1,4 @@
 //! Protocol 2 subprocess tests with disposable files and no OS input.
-#![cfg(feature = "computer-plans")]
 use serde_json::{Value, json};
 use std::{
     fs,

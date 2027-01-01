@@ -354,13 +354,11 @@ private final class DesktopCall {
             defer { try? interrupt?.peer.close() }
             process.executableURL = executable
             process.arguments = ["desktop"]
-            #if FLOW_COMPUTER_PLANS
             // Select the planned helper route independently of the wire
             // version. A damaged request must never start a legacy task.
             if let op = request["op"] as? String, PlannedTaskOp(rawValue: op) != nil {
                 process.arguments?.append("--plans-only")
             }
-            #endif
             process.standardInput = input
             process.standardOutput = output
             process.standardError = interrupt?.peer ?? FileHandle.nullDevice

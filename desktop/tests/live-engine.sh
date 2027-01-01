@@ -249,7 +249,7 @@ if (work / "panes").exists():
     print("Scratchpad autosave and saved prompt verified in the disposable profile.")
 if (work / "bar").exists():
     mode = {"name":"Practice test","applications":["Flow Practice"],"flow_style":"casual"}
-    options = {"labs.liquid_glass_hud":True, "labs.return_to_app":True, "labs.dictation_style":True,
+    options = {"labs.liquid_glass_hud":False, "labs.return_to_app":True, "labs.dictation_style":True,
                "labs.dictation_style_choice":"polished", "dictation_processing.modes":[mode]}
     settings = work / "options.json"
     settings.write_text(json.dumps(options))
