@@ -216,6 +216,8 @@ echo '{"type":"turn.completed"}'
     assert_eq!(run(ask.clone())["event"], "error");
     let mut replacement: Value = serde_json::from_slice(&original).unwrap();
     replacement["thread"] = json!("abcdef01-0123-0123-0123-0123456789ab");
+    #[cfg(windows)]
+    private_fs::create_new(&link).unwrap();
     fs::write(&link, replacement.to_string()).unwrap();
     #[cfg(windows)]
     private_fs::read(&link).unwrap();

@@ -52,7 +52,16 @@ impl Cli {
         let mut paths: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
             .filter(|p| p.is_absolute())
             .collect();
-        if let Some(home) = dirs::home_dir() {
+        // The Windows shell reports the signed-in account even when a
+        // disposable process has an explicitly isolated user profile.
+        #[cfg(windows)]
+        let home = env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(dirs::home_dir);
+        #[cfg(unix)]
+        let home = dirs::home_dir();
+        if let Some(home) = home {
             // Claude Mode changes profiles. Use the underlying native CLI.
             if self == Self::Claude {
                 paths.retain(|p| *p != home.join(".local/share/claude-mode/bin"));

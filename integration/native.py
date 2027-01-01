@@ -1,0 +1,139 @@
+"""Stage the pinned voice host without touching a user installation."""
+
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+
+def replace(path, before, after):
+    source = path.read_text(encoding="utf-8")
+    if before not in source:
+        raise ValueError(f"Unexpected source in {path}: {before}")
+    path.write_text(source.replace(before, after), encoding="utf-8", newline="\n")
+
+
+def windows(dest):
+    src = dest / "src"
+    shutil.copyfile("src/private_fs.rs", src / "private_fs.rs")
+    replace(
+        src / "main.rs",
+        "mod app_paths;",
+        "mod app_paths;\n#[cfg(windows)]\nmod private_fs;",
+    )
+    replace(
+        dest / "Cargo.toml",
+        '  "Win32_Security",',
+        '  "Win32_Security", "Win32_Security_Authorization",',
+    )
+    replace(
+        src / "app_paths.rs",
+        'PathBuf::from(local).join("hex")',
+        'PathBuf::from(local).join("aihqapp/flow/engine")',
+    )
+    replace(
+        src / "app_paths.rs",
+        'std::env::var_os("HEX_APPLICATION_SUPPORT_DIR")',
+        "std::env::var_os(flow_profile::OVERRIDE)",
+    )
+    # The host and helper must agree on the owner from first launch, even
+    # when the process token defaults to the Administrators group.
+    replace(
+        src / "app_paths.rs",
+        "Ok(flow_profile::directory()?)",
+        """let root = flow_profile::directory()?;
+    crate::private_fs::create_dir_all(&root)?;
+    Ok(root)""",
+    )
+    replace(
+        src / "local_api/discovery.rs",
+        "let mut file = options.open(&temporary)?;",
+        """#[cfg(windows)]
+        let mut file = crate::private_fs::create_new(&temporary)?;
+        #[cfg(unix)]
+        let mut file = options.open(&temporary)?;""",
+    )
+    replace(
+        src / "updater.rs",
+        "let method = platform::method();",
+        "let method = Method::Source;",
+    )
+    app = src / "windows/app.rs"
+    replace(app, "anomaly.hex.app", "app.aihq.flow.voice")
+    replace(app, 'data.join("hex")', 'data.join("aihqapp/flow/engine")')
+    replace(app, "HEX_APPLICATION_SUPPORT_DIR", "FLOW_ENGINE_DIR")
+    replace(
+        src / "windows/login_item.rs",
+        'VALUE_NAME: &str = "Hex"',
+        'VALUE_NAME: &str = "Flow Voice"',
+    )
+    replace(src / "windows/login_item.rs", "hex.exe", "FlowVoice.exe")
+    replace(
+        src / "windows/rune.rs",
+        'TraySpec::new("hex", "Hex", icon)',
+        'TraySpec::new("app.aihq.flow.voice", "Flow Voice", icon)',
+    )
+    replace(src / "windows.rs", 'name = "hex"', 'name = "FlowVoice"')
+    replace(src / "windows.rs", "Local Hex dictation", "Local Flow Voice dictation")
+    replace(
+        src / "windows.rs",
+        """    // 2.3.1's updater installed this build into its own folder.
+    if matches!(command, Command::App { .. }) && crate::updater::legacy::take_over() {
+        return Ok(());
+    }
+""",
+        "",
+    )
+    for key, old, new in [
+        ("ProductName", "Hex", "Flow Voice"),
+        ("FileDescription", "Hex", "Flow Voice"),
+        ("InternalName", "hex", "FlowVoice"),
+        ("OriginalFilename", "hex.exe", "FlowVoice.exe"),
+    ]:
+        replace(dest / "build.rs", f'VALUE "{key}", "{old}"', f'VALUE "{key}", "{new}"')
+
+
+def stage(dest):
+    subprocess.run([sys.executable, "integration/export.py", dest], check=True)
+    patch = Path("integration/identity.patch").read_bytes().replace(b"\r\n", b"\n")
+    subprocess.run(
+        ["git", "apply", "--no-index", "--whitespace=error", "-"],
+        input=patch,
+        cwd=dest,
+        check=True,
+    )
+    shutil.copyfile("src/hex/profile.rs", dest / "src/flow_profile.rs")
+    if sys.platform == "win32":
+        windows(dest)
+    elif sys.platform == "linux":
+        import linux
+
+        linux.stage(dest)
+    else:
+        raise SystemExit("Use integration/stage.sh on macOS")
+    replace(
+        dest / "src/control/cli/launch.rs",
+        "let legacy_handoff = crate::updater::legacy::will_take_over();",
+        "let legacy_handoff = false;",
+    )
+    replace(
+        dest / "src/updater.rs",
+        '#[cfg(any(target_os = "linux", target_os = "windows"))]\npub mod legacy;',
+        "",
+    )
+    for area in ["rune_ui", "desktop/i18n"]:
+        for path in (dest / "src" / area).rglob("*.rs"):
+            lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+            text = "".join(
+                re.sub(r"\bHex\b", "Flow Voice", line)
+                if '"' in line
+                and not re.search(r"^\s*//|https?://|/Applications/", line)
+                else line
+                for line in lines
+            )
+            path.write_text(text, encoding="utf-8", newline="\n")
+
+
+if __name__ == "__main__":
+    stage(Path(sys.argv[1]).resolve())

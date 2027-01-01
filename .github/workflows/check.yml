@@ -159,3 +159,32 @@ jobs:
         run: cargo +stable build --release --locked --bins
       - name: Smoke test isolated Windows helpers
         run: python scripts/helper-smoke.py target/release
+
+  linux-package:
+    name: Linux voice host and package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      HEX_LOCAL_BUILD: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - *checkout
+      - *rust
+      - name: Install native build and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libssl-dev libwayland-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libvulkan-dev glslc glslang-tools libx11-dev libx11-xcb-dev \
+            libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev libfontconfig1-dev \
+            libfreetype6-dev libdbus-1-dev libudev-dev libpipewire-0.3-dev clang libclang-dev \
+            libopenblas-dev cmake ninja-build pkg-config dpkg-dev desktop-file-utils
+      - name: Build Flow and its verified speech host
+        run: |
+          cargo +stable build --release --locked --bins
+          python3 integration/native.py target/voice
+          export HEX_COMMIT=$(sed -n 's/^commit=//p' integration/source.lock)
+          cd target/voice
+          cargo +stable build --locked --bin hex
+          cp target/debug/hex ../FlowVoice
+      - name: Assemble, extract and smoke test the Debian package
+        run: bash scripts/linux-package.sh target/FlowVoice target/release/flow target/release/flow-control
