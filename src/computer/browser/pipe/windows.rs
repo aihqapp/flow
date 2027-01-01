@@ -264,7 +264,71 @@ pub(super) fn open(headless: bool) -> Result<Pipe> {
         OwnedHandle::from_raw_handle(info.hProcess)
     };
     pipe.child = Some((Child { process, job }, profile));
+    startup(pipe)
+}
+
+// Process creation returns before a cold Chromium has initialized DevTools.
+// Establish readiness on the two private handles before issuing any policy,
+// page or session commands. No reconnect or replay on a failed exchange.
+fn startup(mut pipe: Pipe) -> Result<Pipe> {
+    let version = pipe
+        .exchange(
+            None,
+            "Browser.getVersion",
+            json!({}),
+            || Ok(()),
+            Duration::from_secs(15),
+        )
+        .context("Temporary browser did not complete startup.")?;
+    ensure!(
+        version["protocolVersion"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty()),
+        "Missing browser protocol version."
+    );
     pipe.handshake()
+}
+
+#[test]
+fn startup_refuses_a_missing_protocol_without_continuing() -> Result<()> {
+    let (client, mut peer) = Stream::pair()?;
+    let pipe = Pipe::connect(client.try_clone()?, client)?;
+    peer.write_all(b"{\"id\":1,\"result\":{}}\0")?;
+    let error = startup(pipe).err().context("Accepted incomplete reply")?;
+    assert_eq!(error.to_string(), "Missing browser protocol version.");
+    Ok(())
+}
+
+#[test]
+fn cold_start_is_separate_from_download_policy() -> Result<()> {
+    let (client, mut peer) = Stream::pair()?;
+    let pipe = Pipe::connect(client.try_clone()?, client)?;
+    let worker = thread::spawn(move || -> Result<()> {
+        let mut reader = BufReader::new(peer.try_clone()?);
+        for (id, method) in [
+            (1, "Browser.getVersion"),
+            (2, "Browser.setDownloadBehavior"),
+        ] {
+            let mut frame = Vec::new();
+            reader.read_until(0, &mut frame)?;
+            ensure!(frame.pop() == Some(0));
+            let message: Value = serde_json::from_slice(&frame)?;
+            ensure!(message["method"] == method && message["id"] == id);
+            let result = if id == 1 {
+                thread::sleep(Duration::from_millis(5250));
+                json!({"protocolVersion":"1.3"})
+            } else {
+                ensure!(message["params"]["behavior"] == "deny");
+                json!({})
+            };
+            write!(peer, "{}\0", json!({"id":id,"result":result}))?;
+        }
+        Ok(())
+    });
+    let result = startup(pipe);
+    worker.join().unwrap()?;
+    result?;
+    Ok(())
 }
 
 #[test]

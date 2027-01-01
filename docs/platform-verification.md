@@ -75,7 +75,12 @@ synthetic package revision upgrade and a headless render. Both packages
 are for validation only. Use `desktop/build.sh` and
 `desktop/tests/rebuild.sh` on macOS.
 
-## Windows workspace · 0.1.14 development build
+## Windows workspace · 0.1.15 development build
+
+The Windows browser checks readiness with a private protocol version
+request before applying the download policy. A cold browser has 15 seconds
+to establish that connection. Subsequent commands retain their five-second
+limit and any shorter task deadline. No failed command is replayed.
 
 **Computer Use → Windows apps · local** uses the reviewed editor. Choose
 **Add window**, then bring the desired app to the foreground within ten

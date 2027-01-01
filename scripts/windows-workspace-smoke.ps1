@@ -184,6 +184,7 @@ public static class StopFixture {
                     # Never emit page observations, fixture paths or raw helper output.
                     $boundary = switch -Regex ($reason) {
                         'Install Chrome' { 'browser unavailable' }
+                        'did not complete startup|protocol version' { 'initial protocol handshake' }
                         'temporary browser is hidden' { 'document hidden' }
                         'did not settle|during startup|one temporary tab|start blank' { 'initial tab' }
                         'stopped responding' { 'browser response deadline' }

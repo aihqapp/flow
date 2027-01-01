@@ -184,6 +184,23 @@ impl Pipe {
         params: Value,
         before_write: impl FnOnce() -> Result<()>,
     ) -> Result<Value> {
+        self.exchange(
+            session,
+            method,
+            params,
+            before_write,
+            Duration::from_secs(5),
+        )
+    }
+
+    fn exchange(
+        &mut self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+        before_write: impl FnOnce() -> Result<()>,
+        budget: Duration,
+    ) -> Result<Value> {
         self.serial += 1;
         let mut message = json!({"id":self.serial, "method":method, "params":params});
         if let Some(id) = session {
@@ -191,7 +208,7 @@ impl Pipe {
         }
         let mut bytes = serde_json::to_vec(&message)?;
         bytes.push(0);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + budget;
         let deadline = self
             .lifecycle
             .check()?
