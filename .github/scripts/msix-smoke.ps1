@@ -25,8 +25,13 @@ try {
         Add-AppxPackage -Path $package
         $app = Get-AppxPackage -Name $name
         if ($app.Version -ne $version) { throw "Wrong installed version" }
-        $process = Start-Process -FilePath "$($app.InstallLocation)/FlowVoice.exe" -ArgumentList "--help" -WindowStyle Hidden -Wait -PassThru
-        if ($process.ExitCode) { throw "Installed CLI failed" }
+        $help = "$env:RUNNER_TEMP/help-$version.txt"
+        $err = "$env:RUNNER_TEMP/error-$version.txt"
+        $process = Start-Process -FilePath "$($app.InstallLocation)/FlowVoice.exe" -ArgumentList "--help" -RedirectStandardOutput $help -RedirectStandardError $err -WindowStyle Hidden -Wait -PassThru
+        if ($process.ExitCode -ne 0 -or !(Select-String -LiteralPath $help -SimpleMatch "Usage: FlowVoice" -Quiet)) {
+            Get-Content -LiteralPath $err -TotalCount 10
+            throw ("Installed CLI failed (0x{0:X8})" -f $process.ExitCode)
+        }
         if ($version -eq "0.1.0.0") { Set-Content -LiteralPath $probe -Value "fixture" }
         if ((Get-Content -LiteralPath $probe) -ne "fixture") { throw "Missing profile marker" }
     }

@@ -11,9 +11,9 @@ BLOCKED needs a resource or authorization. NOT TESTED makes no claim.
 
 | Exercise | Windows | macOS | Linux |
 | --- | --- | --- | --- |
-| Locked helper tests and release build | PASS x64 and ARM64 | NOT TESTED locally | PASS x64 |
-| Host build and package | PASS x64 development MSIX | NOT TESTED locally | FAIL initial Vulkan headers |
-| Complete integrated desktop like macOS | FAIL | NOT TESTED locally | FAIL |
+| Locked helper tests and release build | PASS x64 and ARM64 | PASS | PASS x64 |
+| Host build and package | PASS x64 development MSIX | PASS development app | PASS amd64 Debian |
+| Complete integrated desktop like macOS | FAIL | PASS build only | FAIL |
 | Interactive launch | PASS extracted payload | BLOCKED native session | BLOCKED native session |
 | Transcription and one paste per request | PASS synthetic speech | NOT TESTED | NOT TESTED |
 | Double tap, locked stop and optional Escape cancellation | PASS | NOT TESTED | NOT TESTED |
@@ -21,23 +21,33 @@ BLOCKED needs a resource or authorization. NOT TESTED makes no claim.
 | Mic denial, hot unplug and reconnect | NOT TESTED | NOT TESTED | NOT TESTED |
 | Dictation history, tray, notifications, login and themes | NOT TESTED | NOT TESTED | NOT TESTED |
 | Settings after payload swap and forced process exit | PASS | NOT TESTED | NOT TESTED |
-| Ask protocol, history and cancellation fixtures | PASS | NOT TESTED locally | PASS |
+| Ask protocol, history and cancellation fixtures | PASS | PASS | PASS |
 | Ask workspace, formatted streaming, interviews, Grill me, speech and interruption | FAIL | NOT TESTED | FAIL |
 | Live providers, AI transforms and Google sync | BLOCKED opt-in | BLOCKED opt-in | BLOCKED opt-in |
 | Home, usage and Google workspace UI | FAIL | NOT TESTED | FAIL |
 | Reviewed native button, stale approval and sensitive targets | PASS limited Win32 fixture | NOT TESTED | FAIL no controller |
 | Browser helper with disposable local pages | PASS visible Chromium | NOT TESTED | NOT TESTED |
 | Screen understanding, general keyboard and mouse actions, floating follow-ups and emergency stop | FAIL | NOT TESTED | FAIL |
-| Private storage and process cleanup tests | PASS | NOT TESTED locally | PASS |
+| Private storage and process cleanup tests | PASS | PASS | PASS |
 | OS credential store and permission prompts | NOT TESTED | NOT TESTED | NOT TESTED |
 | Network interruption during real session | NOT TESTED | NOT TESTED | NOT TESTED |
 | Signed install, upgrade, permission retention and removal | BLOCKED signing | BLOCKED signing | NOT TESTED |
 | Performance and stability qualification | NOT TESTED long duration | NOT TESTED | NOT TESTED |
 
+[Hosted evidence at e47864d](https://github.com/aihqapp/flow/actions/runs/53108151573)
+includes 376 passing staged Mac integration tests and a built Mac app.
+The Mac acceptance rerun failed its progress timing case. Ubuntu installed
+an older synthetic revision, upgraded to 0.1.0, checked a profile marker,
+rendered a fixture with Xvfb and purged the package. Windows signed and
+registered a test MSIX but its installed CLI failed. Check the current
+revision separately. The native writer fixture retains the same deadlines.
+Windows now checks for Media Foundation before starting video work.
+
 Windows and Linux stage the pinned Rune dictation UI with adjacent Flow
 helpers. The integrated Swift/AppKit Ask and Computer Use experience remains
 Mac-specific. Windows uses Job Objects, local pipes, ACLs and Win32 controls.
-Unix retains process groups and Unix file identities. Windows x64 uses
+Unix retains process groups and Unix file identities. Linux has no hardware
+takeover signal in the shared controller. Do not rely on unattended input. Windows x64 uses
 Vulkan, Windows ARM64 uses CPU decoding. Linux input depends on the compositor,
 portal and clipboard support. The unified product has no computer-plans flag.
 

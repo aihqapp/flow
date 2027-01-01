@@ -16,6 +16,16 @@ def replace(path, before, after):
 
 def windows(dest):
     src = dest / "src"
+    subprocess.run(
+        ["git", "apply", "--no-index", "--whitespace=error", "-"],
+        input=Path("integration/media.patch").read_bytes().replace(b"\r\n", b"\n"),
+        cwd=dest,
+        check=True,
+    )
+    replace(src / "control/cli/completions.rs", 'command, "hex",', 'command, "FlowVoice.exe",')
+    replace(src / "windows.rs", "`hex ", "`FlowVoice.exe ")
+    replace(src / "windows.rs", "Hex over its owner-only pipe", "Flow Voice over its owner-only pipe")
+    replace(src / "windows.rs", "3 Hex isn't running", "3 Flow Voice isn't running")
     shutil.copyfile("src/private_fs.rs", src / "private_fs.rs")
     replace(
         src / "main.rs",
@@ -132,6 +142,15 @@ def stage(dest):
     import agents
 
     agents.stage(dest)
+    command = "FlowVoice.exe" if sys.platform == "win32" else "FlowVoice"
+    for path in [dest / "src/control/cli.rs", dest / "src" / ("windows.rs" if sys.platform == "win32" else "linux.rs")]:
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        help_text = "".join(
+            re.sub(r"\bHex\b", "Flow Voice", line).replace("`hex`", f"`{command}`").replace("`hex ", f"`{command} ")
+            if line.lstrip().startswith("///") else line
+            for line in lines
+        )
+        path.write_text(help_text, encoding="utf-8", newline="\n")
     for area in ["rune_ui", "desktop/i18n"]:
         for path in (dest / "src" / area).rglob("*.rs"):
             lines = path.read_text(encoding="utf-8").splitlines(keepends=True)

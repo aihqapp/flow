@@ -425,34 +425,18 @@ mod tests {
         assert!(!git_environment("GIT".as_ref()));
     }
 
-    // Git Bash forks a new MSYS process for every sleep, which can
-    // consume the entire idle window. Use a native fixture on Windows.
-    #[cfg(windows)]
+    // External sleep commands add process creation to every measured
+    // interval. Build and warm up a single native writer before starting
+    // the clock on every platform, retaining real OS pipes and descendants.
     fn native_fixture(mode: &str) -> (tempfile::TempDir, Command) {
         let dir = tempfile::tempdir().unwrap();
-        let code = dir.path().join("fixture.rs");
-        let bin = dir.path().join("fixture.exe");
-        std::fs::write(&code,r#"
-            use std::{env,io::{self,Write},process::Command,thread,time::Duration};
-            fn main(){
-                let mode=env::args().nth(1).unwrap();
-                if mode=="probe" {return}
-                if mode=="inherit" || mode=="wait" {
-                    Command::new(env::current_exe().unwrap()).arg(if mode=="inherit" {"dots"} else {"sleep"}).spawn().unwrap();
-                    return;
-                }
-                if mode=="sleep" {thread::sleep(Duration::from_secs(15));return}
-                let (text,ms)=if mode=="dots"{("..........",50)}else{("abcde",80)};
-                for c in text.chars() {
-                    print!("{c}");
-                    io::stdout().flush().unwrap();
-                    thread::sleep(Duration::from_millis(ms));
-                }
-            }
-        "#).unwrap();
+        let bin = dir
+            .path()
+            .join(format!("fixture{}", env::consts::EXE_SUFFIX));
         assert!(
             Command::new("rustc")
-                .arg(code)
+                .arg("--edition=2024")
+                .arg("tests/fixtures/process_child.rs")
                 .arg("-o")
                 .arg(&bin)
                 .status()
@@ -468,15 +452,7 @@ mod tests {
 
     #[test]
     fn progress_extends_capture_beyond_the_idle_window() -> Result<()> {
-        #[cfg(windows)]
         let (_dir, active) = native_fixture("letters");
-        #[cfg(unix)]
-        let mut active = test_shell();
-        #[cfg(unix)]
-        active.args([
-            "-c",
-            "for i in a b c d e; do printf %s $i; sleep 0.08; done",
-        ]);
         let mut observed = Vec::new();
         let output = capture_active(
             active,
@@ -500,16 +476,7 @@ mod tests {
             (false, "test timed out due to inactivity"),
             (true, "test timed out"),
         ] {
-            #[cfg(windows)]
             let (_dir, inherited) = native_fixture("inherit");
-            #[cfg(unix)]
-            let mut inherited = test_shell();
-            #[cfg(unix)]
-            // The group leader exits while a helper keeps writing.
-            inherited.args([
-                "-c",
-                "(for i in 1 2 3 4 5 6 7 8 9 10; do printf .; sleep 0.05; done) & exit 0",
-            ]);
             let error = capture_active(
                 inherited,
                 Duration::from_millis(200),

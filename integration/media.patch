@@ -1,0 +1,108 @@
+--- a/build.rs
++++ b/build.rs
+@@ -58,6 +58,11 @@
+                 println!("cargo:rustc-link-arg=/DELAYLOAD:vulkan-1.dll");
+                 println!("cargo:rustc-link-lib=delayimp");
+             }
++            // Media Foundation is optional on Windows N and Server. Import
++            // it only after the capture and export paths check availability.
++            println!("cargo:rustc-link-arg=/DELAYLOAD:mfplat.dll");
++            println!("cargo:rustc-link-arg=/DELAYLOAD:mfreadwrite.dll");
++            println!("cargo:rustc-link-lib=delayimp");
+             #[cfg(windows)]
+             embed_windows_resources();
+         }
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -221,7 +221,7 @@
+   "Win32_UI_Shell",
+   "Win32_UI_WindowsAndMessaging",
+ ] }
+-windows = { version = "0.62.2", features = ["Media_Control", "Foundation", "Foundation_Collections", "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility"] }
++windows = { version = "0.62.2", features = ["Media_Control", "Foundation", "Foundation_Collections", "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_System_LibraryLoader", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility"] }
+ windows-core = "0.62.2"
+ windows-future = "0.3.2"
+ 
+--- a/src/capture_host/portable_delivery/windows_mux.rs
++++ b/src/capture_host/portable_delivery/windows_mux.rs
+@@ -88,6 +88,13 @@
+     static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
+     STARTED
+         .get_or_init(|| {
++            use windows::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
++            // SAFETY: constant terminated names, restricted to System32.
++            // Keep both modules loaded for the lifetime of the MF interfaces.
++            for name in [windows::core::w!("mfplat.dll"), windows::core::w!("mfreadwrite.dll")] {
++                unsafe { LoadLibraryExW(name, None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
++                    .map_err(|e| format!("Windows Media Foundation is required for video: {e}"))?;
++            }
+             unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }.map_err(|error| error.to_string())
+         })
+         .clone()
+--- a/crates/capture/src/win/media.rs
++++ b/crates/capture/src/win/media.rs
+@@ -94,12 +94,22 @@
+     };
+ }
+ 
+-fn media_startup() {
++fn media_startup() -> Result<()> {
+     WINRT_THREAD.with(|_| {});
+-    static STARTED: std::sync::Once = std::sync::Once::new();
+-    STARTED.call_once(|| unsafe {
+-        let _ = MFStartup(MF_VERSION, MFSTARTUP_FULL);
+-    });
++    static STARTED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
++    STARTED
++        .get_or_init(|| {
++            use windows::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
++            // SAFETY: constant terminated names, restricted to System32.
++            // Keep both modules loaded for the lifetime of the MF interfaces.
++            for name in [windows::core::w!("mfplat.dll"), windows::core::w!("mfreadwrite.dll")] {
++                unsafe { LoadLibraryExW(name, None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
++                    .map_err(|e| format!("Windows Media Foundation is required for video: {e}"))?;
++            }
++            unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }.map_err(|e| e.to_string())
++        })
++        .clone()
++        .map_err(anyhow::Error::msg)
+ }
+ 
+ fn pack(hi: u32, lo: u32) -> u64 {
+@@ -663,7 +673,7 @@
+     height: u32,
+     frames: &[(u64, [u8; 3])],
+ ) -> Result<()> {
+-    media_startup();
++    media_startup()?;
+     let mut encoder = Encoder::new(path, width, height)?;
+     let pixels = (width * height) as usize;
+     for &(ms, [r, g, b]) in frames {
+@@ -680,7 +690,6 @@
+ 
+ /// The recording thread: see `crate::capture::Sampler`.
+ pub(crate) fn run_sampler(sampler: Sampler) -> Option<PathBuf> {
+-    media_startup();
+     let Sampler {
+         target,
+         video_output_path,
+@@ -700,6 +709,10 @@
+             *slot = Some(message);
+         }
+     };
++    if let Err(error) = media_startup() {
++        record_failure(error.to_string());
++        return None;
++    }
+     let long_edge = if target.mode == CaptureMode::Display {
+         2560.0
+     } else {
+@@ -798,7 +811,7 @@
+ // MARK: Reading movies
+ 
+ fn reader(movie: &Path, video_processing: bool) -> Result<IMFSourceReader> {
+-    media_startup();
++    media_startup()?;
+     let mut attributes: Option<IMFAttributes> = None;
+     unsafe { MFCreateAttributes(&mut attributes, 1) }?;
+     let attributes = attributes.context("attributes")?;
