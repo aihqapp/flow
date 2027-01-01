@@ -58,6 +58,39 @@ pub fn disconnected() -> bool {
 struct Preview {
     tx: std::sync::mpsc::SyncSender<serde_json::Value>,
     writer: std::thread::JoinHandle<()>,
+    latest: Option<serde_json::Value>,
+}
+
+// Keep one cumulative snapshot under backpressure. Speech is incremental
+// and must never overtake that snapshot or resume after a dropped chunk.
+fn enqueue(
+    tx: &std::sync::mpsc::SyncSender<serde_json::Value>,
+    latest: &mut Option<serde_json::Value>,
+    event: serde_json::Value,
+) -> bool {
+    use std::sync::mpsc::TrySendError::Full;
+    if let Some(previous) = latest.take() {
+        match tx.try_send(previous) {
+            Ok(()) => {}
+            Err(Full(old)) => *latest = Some(old),
+            Err(_) => return false,
+        }
+    }
+    if latest.is_some() {
+        if event["event"] != "progress" {
+            return false;
+        }
+        *latest = Some(event);
+        return true;
+    }
+    match tx.try_send(event) {
+        Ok(()) => true,
+        Err(Full(frame)) if frame["event"] == "progress" => {
+            *latest = Some(frame);
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 thread_local! {
@@ -75,18 +108,39 @@ pub(crate) fn try_progress(event: serde_json::Value) -> bool {
                     }
                 }
             });
-            Preview { tx, writer }
+            Preview {
+                tx,
+                writer,
+                latest: None,
+            }
         });
-        preview.tx.try_send(event).is_ok()
+        enqueue(&preview.tx, &mut preview.latest, event)
     })
 }
 
 pub(super) fn flush_progress() -> Result<()> {
-    if let Some(Preview { tx, writer }) = PREVIEW.take() {
+    if let Some(Preview { tx, writer, latest }) = PREVIEW.take() {
         drop(tx);
         ensure!(writer.join().is_ok(), "Desktop preview writer stopped");
+        if let Some(frame) = latest {
+            super::write_event(frame)?;
+        }
     }
     Ok(())
+}
+
+#[test]
+fn saturated_preview_keeps_the_last_stage_and_rejects_out_of_order_speech() {
+    use serde_json::json;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let mut latest = None;
+    let stage = |name| json!({"event":"progress","stage":name});
+    for name in ["starting", "reviewing", "command"] {
+        assert!(enqueue(&tx, &mut latest, stage(name)));
+    }
+    assert!(!enqueue(&tx, &mut latest, json!({"event":"speech"})));
+    assert_eq!(rx.try_recv().unwrap(), stage("starting"));
+    assert_eq!(latest, Some(stage("command")));
 }
 
 pub(crate) fn windows_identity(path: &Path) -> Result<(u64, u64, (i64, i64))> {
