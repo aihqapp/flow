@@ -20,6 +20,13 @@ namespace Flow
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr hwnd, string key);
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr RemoveProp(IntPtr hwnd, string key);
         [DllImport("kernel32.dll")] static extern uint GetCurrentProcessId();
+        [StructLayout(LayoutKind.Sequential)]
+        struct InputInfo { public uint size, tick; }
+        [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref InputInfo info);
+        internal static uint? LastInput() {
+            var info = new InputInfo { size = (uint)Marshal.SizeOf(typeof(InputInfo)) };
+            return GetLastInputInfo(ref info) ? (uint?)info.tick : null;
+        }
         internal readonly IntPtr Handle;
         readonly uint pid, thread;
         readonly string marker = "Flow.Selection." + Guid.NewGuid().ToString("N");
@@ -32,6 +39,8 @@ namespace Flow
             NativeControls.Identify(handle, (int)pid);
             using (var process = Process.GetProcessById((int)pid)) {
                 title = Title();
+                if (String.IsNullOrWhiteSpace(title) || NativeControls.Sensitive(title) ||
+                    title.IndexOfAny(new[] { '\r','\n','\t' }) >= 0) throw new InvalidOperationException();
                 label = index + " · " + process.ProcessName;
             }
             if (!SetProp(handle, marker, (IntPtr)1)) throw new InvalidOperationException();
@@ -58,6 +67,7 @@ namespace Flow
             if (Valid() && !Current()) SetForegroundWindow(Handle);
         }
         public override string ToString() { return label; }
+        internal string Description { get { return label + " — " + title; } }
         public void Dispose() {
             if (GetProp(Handle, marker) == (IntPtr)1) RemoveProp(Handle, marker);
         }

@@ -129,6 +129,7 @@ namespace Flow
                 }
                 int stamp = generation;
                 watch.Restart();
+                uint? inputStamp = DesktopWindow.LastInput();
                 status.Text = "Working in " + window;
                 string failed = writing ? "Effect unconfirmed. Check the app before continuing."
                     : "Unavailable, protected or changed target. Review the window again.";
@@ -136,7 +137,8 @@ namespace Flow
                     if (!window.Current() || watch.ElapsedMilliseconds >= 10000) DesktopEnd(failed);
                 });
                 desktopJobs.Add(delegate {
-                    Func<bool> active = () => stamp == generation && !locked && watch.ElapsedMilliseconds < 10000 && window.Current();
+                    Func<bool> active = () => stamp == generation && !locked && watch.ElapsedMilliseconds < 10000 && window.Current()
+                        && inputStamp.HasValue && inputStamp == DesktopWindow.LastInput();
                     string error = null;
                     T result = default(T);
                     try {
@@ -156,20 +158,20 @@ namespace Flow
             });
         }
 
-        static NativeControl MatchControl(IntPtr hwnd, string name, bool edit) {
-            return NativeControls.List(hwnd).Single(c => c.Editable == edit &&
+        static NativeControl MatchControl(IntPtr hwnd, string name, bool edit, Func<bool> active) {
+            return NativeControls.List(hwnd, active).Single(c => c.Editable == edit &&
                 String.Equals(c.Label, name, StringComparison.OrdinalIgnoreCase));
         }
 
         void ReviewWrite(DesktopWindow window, string name, string value, string source, string verb = null) {
             bool edit = value != null;
-            OnWindow(window, active => MatchControl(window.Handle, name, edit), control => {
+            OnWindow(window, active => MatchControl(window.Handle, name, edit, active), control => {
                 if (verb != null && !String.Equals(verb, control.Kind, StringComparison.OrdinalIgnoreCase)) {
                     DesktopEnd("Control type changed or unsupported. Use Show controls.");
                     return;
                 }
                 string effect = edit ? "Replace the entire field with\n\n" + value : "Activate this control once.";
-                ReviewDesktop(source + window + "\n" + control.Kind + " · " + control.Label + "\n\n" + effect,
+                ReviewDesktop(source + window.Description + "\n" + control.Kind + " · " + control.Label + "\n\n" + effect,
                     "Approve once", delegate {
                         response.Clear();
                         OnWindow(window, active => NativeControls.Apply(window.Handle, control, value ?? "", active),
@@ -190,16 +192,16 @@ namespace Flow
             var src = (DesktopWindow)windows.Items[from-1];
             var dst = (DesktopWindow)windows.Items[to-1];
             string field = part[1].Value, name = part[3].Value;
-            string route = src + " · " + field + "\n→ " + dst + " · " + name;
+            string route = src.Description + " · " + field + "\n→ " + dst.Description + " · " + name;
             ReviewDesktop("Read this field locally for a transfer?\n\n" + route, "Read source", delegate {
-                OnWindow(src, active => NativeControls.Read(src.Handle, MatchControl(src.Handle, field, true)), value => {
+                OnWindow(src, active => NativeControls.Read(src.Handle, MatchControl(src.Handle, field, true, active), active), value => {
                     if (String.IsNullOrWhiteSpace(value) || value.Length > 4096) {
                         DesktopEnd("Choose a nonempty field of at most 4,096 characters."); return;
                     }
                     ReviewDesktop("Switch and inspect the destination?\n\n" + route + "\n\n" + value, "Inspect destination",
                         delegate {
                             windows.SelectedItem = dst;
-                            ReviewWrite(dst, name, value, "From " + src + " · " + field + "\nTo ");
+                            ReviewWrite(dst, name, value, "From " + src.Description + " · " + field + "\nTo ");
                         });
                 });
             });
@@ -225,12 +227,12 @@ namespace Flow
             if (!vision && !list && !edit.Success && !click.Success) {
                 status.Text = "Try Read window, Show controls, Click, Set or Copy."; return;
             }
-            ReviewDesktop("Switch to " + window + " and " + (vision ? "read visible text locally?" : "inspect its controls?") +
+            ReviewDesktop("Switch to " + window.Description + " and " + (vision ? "read visible text locally?" : "inspect its controls?") +
                 "\n\n" + command, "Switch and inspect", delegate {
                     if (vision || list) {
                         OnWindow(window, active => {
-                            if (vision) return WindowVision.Find(window.Handle, find.Success ? find.Groups[1].Value : null);
-                            var items = NativeControls.List(window.Handle);
+                            if (vision) return WindowVision.Find(window.Handle, find.Success ? find.Groups[1].Value : null, active);
+                            var items = NativeControls.List(window.Handle, active);
                             return items.Count == 0 ? "No supported controls." :
                                 String.Join("\n", items.Select(c => c.Kind + " · " + c.Label));
                         }, text => {

@@ -18,7 +18,7 @@ class Fixture {
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     static IntPtr h;
-    static NativeControl Get(string name) { return NativeControls.List(h).Single(c => c.Label == name); }
+    static NativeControl Get(string name) { return NativeControls.List(h, () => true).Single(c => c.Label == name); }
     static void MustReject(Action action) {
         try { action(); } catch (InvalidOperationException) { return; }
         throw new Exception("Expected rejection.");
@@ -56,27 +56,31 @@ class Fixture {
             SetForegroundWindow(h);
             for(int i=0; i<300 && h!=GetForegroundWindow();i++) Thread.Sleep(100);
             Thread.Sleep(70);
-            MustReject(() => NativeControls.List(IntPtr.Zero));
-            if (NativeControls.List(h).Any(item => item.Label == "Disabled" || item.Label == "Repeated"))
+            MustReject(() => NativeControls.List(IntPtr.Zero, () => true));
+            if (NativeControls.List(h, () => true).Any(item => item.Label == "Disabled" || item.Label == "Repeated"))
                 throw new Exception("Disabled or ambiguous control exposed");
             Verified("Enabled");
             Verified("Green");
             var stale = Get("Draft");
+            var oldButton = Get("Mark");
             Verified("Draft", "Blue café 417");
+            MustReject(() => NativeControls.Apply(h, oldButton, "", () => true));
+            int visits=0;
+            MustReject(() => NativeControls.List(h, () => ++visits < 4));
             MustReject(() => NativeControls.Apply(h, stale, "Overwrite", () => true));
             MustReject(() => NativeControls.Apply(h, Get("Draft"), "password: dummy", () => true));
             int guards=0;
             MustReject(() => NativeControls.Apply(h, Get("Draft"), "Cancelled", () => ++guards==1));
-            if (NativeControls.Read(h, Get("Draft")) != "Blue café 417") throw new Exception("Unexpected write");
+            if (NativeControls.Read(h, Get("Draft"), () => true) != "Blue café 417") throw new Exception("Unexpected write");
 
             var click = Get("Mark");
             NativeControls.Apply(h, click, "", () => true);
             MustReject(() => NativeControls.Apply(h, click, "", () => true));
             Thread.Sleep(250);
-            if (NativeControls.Read(h, Get("Draft")) != "Press 1") throw new Exception("Unexpected press count");
+            if (NativeControls.Read(h, Get("Draft"), () => true) != "Press 1") throw new Exception("Unexpected press count");
             NativeControls.Apply(h, Get("Guard"), "", () => true);
             Thread.Sleep(250);
-            MustReject(() => NativeControls.List(h));
+            MustReject(() => NativeControls.List(h, () => true));
             Console.WriteLine("PASS scoped controls, edit, read, toggle, select, cancellation, stale state, replay and password rejection");
         } catch (Exception ex) {Console.Error.WriteLine(ex); Environment.ExitCode=1;} finally {
             if (!app.HasExited) {

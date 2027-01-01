@@ -60,9 +60,9 @@ namespace Flow
 
         // Never request an edit's name, text or value. Reject documents, web
         // views, unsupported controls and inconsistent provider trees.
-        static bool Inspect(AutomationElement node, int pid, int depth, ref int budget, StringBuilder shape)
+        static bool Inspect(AutomationElement node, int pid, int depth, ref int budget, StringBuilder shape, Func<bool> active)
         {
-            Require(depth <= 16 && --budget >= 0);
+            Require(active() && depth <= 16 && --budget >= 0);
             var current = node.Current;
             var role = current.ControlType;
             Require(current.ProcessId == pid && !current.IsPassword);
@@ -82,7 +82,7 @@ namespace Flow
                 .Append(current.BoundingRectangle).Append('(');
             var walker = TreeWalker.RawViewWalker;
             for (var child = walker.GetFirstChild(node); child != null; child = walker.GetNextSibling(child))
-                content |= Inspect(child, pid, depth + 1, ref budget, shape);
+                content |= Inspect(child, pid, depth + 1, ref budget, shape, active);
             shape.Append(')');
             return content && role != ControlType.TitleBar;
         }
@@ -99,7 +99,7 @@ namespace Flow
                 bounds.Right == expected.Width && bounds.Bottom == expected.Height);
         }
 
-        static string Shape(IntPtr hwnd, Process process, uint thread, Size size)
+        static string Shape(IntPtr hwnd, Process process, uint thread, Size size, Func<bool> active)
         {
             CheckFocus(hwnd, process, thread, size);
             var root = AutomationElement.FromHandle(hwnd);
@@ -109,20 +109,20 @@ namespace Flow
             Require(!root.Current.ClassName.StartsWith("Chrome_", StringComparison.OrdinalIgnoreCase));
             int budget = 256;
             var shape = new StringBuilder();
-            Require(Inspect(root, process.Id, 0, ref budget, shape));
+            Require(Inspect(root, process.Id, 0, ref budget, shape, active));
             CheckFocus(hwnd, process, thread, size);
             return shape.ToString();
         }
 
         // Ask only the selected window to draw its own client area into a
         // private bitmap. Never substitute desktop pixels on failure.
-        static void Render(IntPtr hwnd, Size size, byte[] pixels)
+        static void Render(IntPtr hwnd, Size size, byte[] pixels, Func<bool> active)
         {
             using (var bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb)) {
                 using (var graphics = Graphics.FromImage(bitmap)) {
                     graphics.Clear(Color.White);
                     var dc = graphics.GetHdc();
-                    try { Require(PrintWindow(hwnd, dc, 3 /* CLIENTONLY | RENDERFULLCONTENT */)); }
+                    try { Require(active() && PrintWindow(hwnd, dc, 3 /* CLIENTONLY | RENDERFULLCONTENT */)); }
                     finally { graphics.ReleaseHdc(dc); }
                 }
                 var data = bitmap.LockBits(new Rectangle(Point.Empty, size), ImageLockMode.ReadOnly, bitmap.PixelFormat);
@@ -133,13 +133,15 @@ namespace Flow
             }
         }
 
-        static string Describe(byte[] pixels, Size size, string find)
+        static string Describe(byte[] pixels, Size size, string find, Func<bool> active)
         {
             var engine = OcrEngine.TryCreateFromUserProfileLanguages();
             if (engine == null) throw new Refused("Install Windows OCR for a preferred language.");
             using (var image = SoftwareBitmap.CreateCopyFromBuffer(pixels.AsBuffer(), BitmapPixelFormat.Bgra8,
                 size.Width, size.Height, BitmapAlphaMode.Ignore)) {
+                Require(active());
                 var result = engine.RecognizeAsync(image).AsTask().GetAwaiter().GetResult();
+                Require(active());
                 var output = new StringBuilder();
                 var rawText = new StringBuilder();
                 foreach (var line in result.Lines) {
@@ -168,12 +170,12 @@ namespace Flow
 
         internal static string Read(IntPtr hwnd)
         {
-            return Find(hwnd, null);
+            return Find(hwnd, null, () => GetForegroundWindow() == hwnd);
         }
 
-        internal static string Find(IntPtr hwnd, string find)
+        internal static string Find(IntPtr hwnd, string find, Func<bool> active)
         {
-            Require(hwnd != IntPtr.Zero && hwnd == GetForegroundWindow());
+            Require(active() && hwnd != IntPtr.Zero && hwnd == GetForegroundWindow());
             int pid;
             uint thread = GetWindowThreadProcessId(hwnd, out pid);
             Require(thread != 0 && pid > 0);
@@ -188,14 +190,14 @@ namespace Flow
                     var size = new Size(bounds.Right, bounds.Bottom);
                     Require(size.Width > 0 && size.Height > 0 && size.Width <= OcrEngine.MaxImageDimension &&
                         size.Height <= OcrEngine.MaxImageDimension && (long)size.Width * size.Height <= 10000000);
-                    var shape = Shape(hwnd, process, thread, size);
+                    var shape = Shape(hwnd, process, thread, size, active);
                     var pixels = new byte[size.Width * size.Height * 4];
                     try {
                         CheckFocus(hwnd, process, thread, size);
-                        Render(hwnd, size, pixels);
-                        Require(shape == Shape(hwnd, process, thread, size));
-                        string report = Describe(pixels, size, find);
-                        Require(shape == Shape(hwnd, process, thread, size));
+                        Render(hwnd, size, pixels, active);
+                        Require(shape == Shape(hwnd, process, thread, size, active));
+                        string report = Describe(pixels, size, find, active);
+                        Require(shape == Shape(hwnd, process, thread, size, active));
                         Require(identity == NativeControls.Identify(hwnd, pid));
                         return report;
                     } finally { Array.Clear(pixels, 0, pixels.Length); }

@@ -29,8 +29,13 @@ class Fixture {
         var button = new Button { Text="Next", Left=10, Top=180 };
         window.Controls.Add(button);
         var field = new TextBox { Left=10, Top=120, UseSystemPasswordChar=true };
+        bool sensitive = false;
         button.Click += delegate {
-            if (field.Parent == null) {
+            if (!sensitive) {
+                sensitive=true;
+                button.Text="Static";
+                window.Refresh();
+            } else if (field.Parent == null) {
                 window.Controls.Add(field);
                 button.Text = "Password";
             } else {
@@ -40,7 +45,7 @@ class Fixture {
         };
         window.Paint += delegate(object sender, PaintEventArgs e) {
             using (var font = new Font("Arial",26))
-                e.Graphics.DrawString("Blue Notebook 417",font,Brushes.Black,25,24);
+                e.Graphics.DrawString(sensitive && field.Parent == null ? "Password" : "Blue Notebook 417",font,Brushes.Black,25,24);
         };
         window.Shown += delegate { window.Activate(); };
         Application.Run(window);
@@ -75,7 +80,7 @@ class Fixture {
         if ($report -notmatch '\[\d+, \d+ . \d+ . \d+\]  Blue Notebook 417') { throw 'Missing OCR or layout' }
         $window = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
         $name = 'Next'
-        foreach ($next in 'Password','Edit') {
+        foreach ($next in 'Static','Password','Edit') {
             $filter = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$name)
             $button = $window.FindFirst([Windows.Automation.TreeScope]::Descendants,$filter)
             if ($button.Current.ProcessId -ne $p.Id) { throw 'Wrong fixture' }

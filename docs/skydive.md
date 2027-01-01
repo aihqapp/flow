@@ -80,6 +80,15 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**1 January 2027 · Windows development build 0.1.14.** The reviewed
+editor read painted text and located a line using local OCR. A transfer
+between two selected test processes produced one destination change.
+A stale field, a closed target and Stop during a delayed provider
+prevented further writes. These are bounded editor exercises. The
+continuous floating conversation, open-ended cross-app planning, physical
+speech interruption and D16 remain unverified on Windows. Resume the
+Mac session at its existing checkpoint below.
+
 **1 January 2027 · Windows development build 0.1.7.** On Windows x64,
 Start on desktop opened a pinned reviewed task window and closing it
 returned to the workspace. The installed reviewed editor read a local

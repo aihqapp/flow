@@ -125,6 +125,7 @@ class Fixture {
             if (Get-Process codex -ErrorAction Ignore | Where-Object Path -eq "$qa\tools\codex.exe") { throw 'Provider survived cancellation' }
         } else {
             Wait-Until { (Read-Chat).Contains("$reply · café") } $reply
+            if ((Read-Chat).Contains('**Blue notebook**')) { throw 'Literal Markdown in formatted answer' }
         }
     }
     if (!$p.CloseMainWindow() -or !$p.WaitForExit(10000)) { throw 'Could not close Ask' }
@@ -143,6 +144,7 @@ class Fixture {
     $entry.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-Until { (Read-Chat).Contains('Resumed · café') } 'saved history'
     if ((Read-Chat).Contains('slow')) { throw 'Cancelled turn was saved' }
+    if ((Read-Chat).Contains('**Blue notebook**')) { throw 'Lost formatting after restart' }
     if ([regex]::Matches((Read-Chat),'Blue notebook').Count -ne 2) { throw 'Duplicate or missing reply' }
     Add-Type -TypeDefinition @'
 using System;

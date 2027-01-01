@@ -18,6 +18,7 @@ namespace Flow {
         public string Kind { get; private set; }
         public bool Editable { get { return Kind == "Edit"; } }
         internal readonly string Key, State;
+        internal string Context;
         internal int Used;
         internal NativeControl(string label, string kind, string key, string state) {
             Label = label; Kind = kind; Key = key; State = state;
@@ -94,27 +95,50 @@ namespace Flow {
             Require(ids != null && ids.Length > 0);
             return String.Join(".", ids);
         }
+        // Bind review to the rest of the form too. A button can retain its
+        // identity even after the recipient or selected record has changed.
+        static void CaptureContext(AutomationElement node, string key, StringBuilder context, Func<bool> active) {
+            var info = node.Current;
+            context.Append(Hash(key)).Append(info.IsEnabled).Append(info.IsOffscreen)
+                .Append(info.BoundingRectangle).Append(Hash(info.HelpText ?? ""));
+            object raw;
+            if (node.TryGetCurrentPattern(ValuePattern.Pattern, out raw)) {
+                var pattern = ((ValuePattern)raw).Current;
+                Require(active() && !info.IsPassword);
+                string text = pattern.Value;
+                Require(text != null && !Sensitive(text));
+                context.Append(pattern.IsReadOnly).Append(Hash(text));
+            } else Require(info.ControlType != ControlType.Edit);
+            if (node.TryGetCurrentPattern(SelectionItemPattern.Pattern, out raw))
+                context.Append(((SelectionItemPattern)raw).Current.IsSelected);
+            if (node.TryGetCurrentPattern(TogglePattern.Pattern, out raw))
+                context.Append(((TogglePattern)raw).Current.ToggleState);
+            if (node.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out raw))
+                context.Append(((ExpandCollapsePattern)raw).Current.ExpandCollapseState);
+            context.Append(';');
+        }
         static void Visit(AutomationElement node, int pid, string path, Rect bounds, List<Candidate> items,
-                          int depth, ref int count, Stopwatch clock) {
-            Require(depth < 18 && ++count <= 320 && clock.ElapsedMilliseconds < 6000);
+                          int depth, ref int count, Stopwatch clock, StringBuilder context, Func<bool> active) {
+            Require(active() && depth < 18 && ++count <= 320 && clock.ElapsedMilliseconds < 6000);
             var info = node.Current;
             Require(info.ProcessId == pid && !info.IsPassword);
             ControlType type = info.ControlType;
-            if (info.IsOffscreen) return;
             string name = (info.Name ?? "").Trim();
             string id = info.AutomationId ?? "";
             Require(!Sensitive(name) && !Sensitive(id) && !Sensitive(info.HelpText));
             if (info.LabeledBy != null) Require(!Sensitive(info.LabeledBy.Current.Name));
-            Require(type != ControlType.Document);
+            Require(type != ControlType.Document && type != ControlType.Custom);
             Rect rect = info.BoundingRectangle;
             string key = path + "/" + Id(node) + "/" + type.Id + "/" + Hash(id) + "/" + Hash(name);
-            if (info.IsEnabled && rect.Width > 0 && rect.Height > 0 && bounds.Contains(rect) &&
+            CaptureContext(node, key, context, active);
+            if (!info.IsOffscreen && info.IsEnabled && rect.Width > 0 && rect.Height > 0 && bounds.Contains(rect) &&
                 name.Length > 0 && name.Length <= 128 && !name.Any(Char.IsControl)) {
                 object raw = null;
                 string kind = null, state = "";
                 if (type == ControlType.Edit && node.TryGetCurrentPattern(ValuePattern.Pattern, out raw)) {
                     var edit = ((ValuePattern)raw).Current;
                     if (!edit.IsReadOnly) {
+                        Require(active() && !info.IsPassword);
                         string value = edit.Value;
                         Require(value != null && !Sensitive(value));
                         if (value.Length == 0 || name != value.Trim()) {
@@ -144,31 +168,37 @@ namespace Flow {
             if (type == ControlType.Edit || type == ControlType.TitleBar) return;
             var tree = TreeWalker.ControlViewWalker;
             for (var child = tree.GetFirstChild(node); child != null; child = tree.GetNextSibling(child))
-                Visit(child, pid, key, bounds, items, depth + 1, ref count, clock);
+                Visit(child, pid, key, bounds, items, depth + 1, ref count, clock, context, active);
         }
-        static List<Candidate> Observe(IntPtr hwnd) {
+        static List<Candidate> Observe(IntPtr hwnd, Func<bool> active) {
+            Require(active());
             int pid = Foreground(hwnd);
             string identity = Identify(hwnd, pid);
             var root = AutomationElement.FromHandle(hwnd);
             Require(root.Current.NativeWindowHandle == hwnd.ToInt32());
             var items = new List<Candidate>();
             int count = 0;
-            Visit(root, pid, identity, root.Current.BoundingRectangle, items, 0, ref count, Stopwatch.StartNew());
+            var context = new StringBuilder();
+            Visit(root, pid, identity, root.Current.BoundingRectangle, items, 0, ref count, Stopwatch.StartNew(), context, active);
+            string snapshot = Hash(context.ToString());
+            foreach (var item in items) item.Control.Context = snapshot;
             Require(Foreground(hwnd) == pid && Identify(hwnd, pid) == identity);
             return items.Where(a => items.Count(b => String.Equals(a.Control.Label, b.Control.Label,
                 StringComparison.OrdinalIgnoreCase) && a.Control.Kind == b.Control.Kind) == 1).ToList();
         }
-        public static List<NativeControl> List(IntPtr hwnd) {
-            return Observe(hwnd).Select(c => c.Control).ToList();
+        public static List<NativeControl> List(IntPtr hwnd, Func<bool> active) {
+            return Observe(hwnd, active).Select(c => c.Control).ToList();
         }
-        static Candidate Resolve(IntPtr hwnd, NativeControl control) {
-            Candidate item = Observe(hwnd).SingleOrDefault(c => c.Control.Key == control.Key && c.Control.Kind == control.Kind);
-            Require(item != null && item.Control.State == control.State);
+        static Candidate Resolve(IntPtr hwnd, NativeControl control, Func<bool> active) {
+            Candidate item = Observe(hwnd, active).SingleOrDefault(c => c.Control.Key == control.Key && c.Control.Kind == control.Kind);
+            Require(item != null && item.Control.State == control.State && item.Control.Context == control.Context);
             return item;
         }
-        public static string Read(IntPtr hwnd, NativeControl control) {
+        public static string Read(IntPtr hwnd, NativeControl control, Func<bool> active) {
             Require(control.Editable && control.Used == 0);
-            string text = ((ValuePattern)Resolve(hwnd, control).Pattern).Current.Value;
+            var field = (ValuePattern)Resolve(hwnd, control, active).Pattern;
+            Require(active());
+            string text = field.Current.Value;
             Require(text != null && !Sensitive(text) && Hash(text) == control.State);
             Foreground(hwnd);
             return text;
@@ -176,7 +206,16 @@ namespace Flow {
         public static string Apply(IntPtr hwnd, NativeControl control, string value, Func<bool> active) {
             Require(Interlocked.Exchange(ref control.Used, 1) == 0 && active());
             Require(control.Editable ? !String.IsNullOrWhiteSpace(value) && !Sensitive(value) : String.IsNullOrEmpty(value));
-            object raw = Resolve(hwnd, control).Pattern;
+            object raw = Resolve(hwnd, control, active).Pattern;
+            Require(active());
+            if (control.Editable) {
+                var field = ((ValuePattern)raw).Current;
+                Require(!field.IsReadOnly && active() && Hash(field.Value) == control.State);
+            } else if (control.Kind == "Toggle") {
+                Require(((TogglePattern)raw).Current.ToggleState.ToString() == control.State);
+            } else if (control.Kind == "Select") {
+                Require(((SelectionItemPattern)raw).Current.IsSelected.ToString() == control.State);
+            }
             Foreground(hwnd);
             Require(active());
             try {
@@ -191,7 +230,7 @@ namespace Flow {
                 }
                 for (int attempt = 0; attempt < 3 && active(); attempt++) {
                     if (attempt > 0) Thread.Sleep(80);
-                    var result = List(hwnd).SingleOrDefault(c => c.Key == control.Key);
+                    var result = List(hwnd, active).SingleOrDefault(c => c.Key == control.Key);
                     if (result == null) break;
                     bool verified = (control.Editable && result.Editable && result.State == Hash(value)) ||
                         (control.Kind == "Toggle" && result.Kind == "Toggle" && result.State != control.State) ||

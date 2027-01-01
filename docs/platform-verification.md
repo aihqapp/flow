@@ -23,6 +23,9 @@ BLOCKED needs a resource or authorization. NOT TESTED makes no claim.
 | Settings after payload swap and forced process exit | PASS | NOT TESTED | NOT TESTED |
 | Ask protocol, history and cancellation fixtures | PASS | PASS | PASS |
 | Ask workspace, named conversation, restart, cancellation, synthetic voice and playback controls | PASS x64 fixture | NOT TESTED | FAIL |
+| Selectable formatted Ask answers, tables, code, streaming and passage highlighting | PASS x64 fixtures | NOT TESTED | NOT TESTED |
+| Selected read-only window OCR and text location | PASS x64 painted text | NOT TESTED | NOT TESTED |
+| Reviewed UI Automation field transfer between selected apps, stale field and delayed Stop | PASS x64 WinForms | NOT TESTED | NOT TESTED |
 | Complete formatting, interview with live provider and voice interruption | FAIL | NOT TESTED | FAIL |
 | Reviewed browser and native button through installed workspace | PASS x64 fixtures | NOT TESTED | FAIL |
 | Complete floating conversation and general app actions | FAIL | NOT TESTED | FAIL |
@@ -72,7 +75,41 @@ synthetic package revision upgrade and a headless render. Both packages
 are for validation only. Use `desktop/build.sh` and
 `desktop/tests/rebuild.sh` on macOS.
 
-## Windows workspace · 0.1.13 development build
+## Windows workspace · 0.1.14 development build
+
+**Computer Use → Windows apps · local** uses the reviewed editor. Choose
+**Add window**, then bring the desired app to the foreground within ten
+seconds. Hold it there until selected. Return to Flow, repeat for the next
+app and check the window numbers. Each inspection shows the target title.
+Review the selected window, field and proposed value before approving.
+Keep the mouse and keyboard still during dispatch. Stop clears the list.
+
+- **Read window** uses offline Windows OCR on the selected read-only client
+  area. Try `Where is Notebook?` for the location of a matching line.
+  A Windows OCR language pack is required. This is text recognition, not
+  general scene interpretation. No coordinates are used to inject input.
+- **Show controls** lists eligible UI Automation controls. Try `Toggle Reviewed`,
+  `Select Green`, `Click Mark` or `Set Message to Hello`. Set replaces
+  the entire field. A button invocation alone does not prove its effect.
+- `Copy Draft from 1 to Message in 2` previews the local source snapshot,
+  switches to the destination after review and offers one write. No clipboard
+  or provider is involved. Review again if the destination form changes.
+  Unnamed, duplicate, sensitive, unsupported and elevated targets may be
+  unavailable. Sensitive-text detection is heuristic. Use disposable data.
+- Ask renders selectable headings, emphasis, lists, tables, quotes and code.
+  Links are inert. Large or complex replies fall back to silent plain text.
+  Full CommonMark and live spoken highlighting remain unqualified.
+
+Run `scripts/windows-format-smoke.ps1 LAYOUT` and
+`scripts/windows-vision-smoke.ps1 LAYOUT` in Windows PowerShell with STA.
+Use a non-elevated interactive desktop for the OCR test. Run
+`pwsh -STA -File scripts/windows-desktop-smoke.ps1 LAYOUT` and
+`pwsh -File scripts/windows-controls-smoke.ps1` separately with no other
+focus-changing tests. The last test compiles the adapter directly. The
+desktop test exercises the bundled workspace and independently checks the
+destination application's change log. LAYOUT is the installed directory
+or unpacked package. The build uses Windows SDK metadata and the .NET
+Framework UI Automation assemblies.
 
 After onboarding, open **Flow Ask** or **Computer Use** in the sidebar
 or tray. Both open the same native workspace. Switching panes stops active
@@ -141,7 +178,7 @@ stop the speech preview without dropping the validated answer. A saturated
 queue retains the latest cumulative activity before finishing. ARM64 CI
 exposed stale activity after a burst on the previous implementation.
 
-The unsigned per-user MSI upgraded 0.1.6 through 0.1.10 and 0.1.12 to 0.1.13. All six application
+The unsigned per-user MSI upgraded 0.1.6 through 0.1.10, 0.1.12 and 0.1.13 to 0.1.14. All six application
 files matched the expanded package. The onboarding marker and three model
 hashes matched, and settings.json remained absent on both sides. A separate
 fixture installation preserved a nondefault release-microphone preference

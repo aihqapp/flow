@@ -81,6 +81,12 @@ class Demo {
             var check=new CheckBox{Left=10,Top=90,Text="Reviewed"};
             var folder=AppDomain.CurrentDomain.BaseDirectory;
             var log=Path.Combine(folder,args[0]+".txt");
+            w.Activated += delegate {
+                if(args[0]=="Message" && File.Exists(Path.Combine(folder,"delay"))) {
+                    File.WriteAllText(Path.Combine(folder,"blocked"),"yes");
+                    System.Threading.Thread.Sleep(1800);
+                }
+            };
             File.WriteAllText(log, field.Text);
             field.TextChanged += delegate { File.AppendAllText(log,"|"+field.Text); };
             var timer=new Timer{Interval=100};
@@ -138,7 +144,24 @@ class Demo {
     Wait-Until { Find-Control 'Effect unconfirmed. Check the app before continuing.' } 'stale refusal'
     if((Read-Changes) -ne 'Unchanged|Blue café 417|Changed externally'){throw 'Stale edit overwrote field'}
     'PASS stale state'
-    Select-Fixture $children[2] 3
+    Focus-Fixture $p
+    Set-Field 'Computer instruction' 'Set Message to Cancelled'
+    Press-Control Send
+    Approve-Step 'Switch and inspect' $children[1]
+    Wait-Until { (Find-Control 'Approve once').Current.IsEnabled } 'delayed provider review'
+    Focus-Fixture $p
+    Set-Content "$qa/delay" 'go'
+    Press-Control 'Approve once'
+    Wait-Until { Test-Path -LiteralPath "$qa/blocked" } 'delayed foreground window'
+    Start-Sleep -Milliseconds 250
+    Press-Control Stop
+    Wait-Until { Find-Control Stopped } 'stop during dispatch'
+    Start-Sleep -Milliseconds 2200
+    if(!(Find-Control Stopped) -or (Read-Changes) -ne 'Unchanged|Blue café 417|Changed externally'){
+        throw 'Cancelled dispatch changed state'
+    }
+    'PASS Stop during delayed provider'
+    Select-Fixture $children[2] 1
     Focus-Fixture $p
     Press-Control 'Read window'
     Approve-Step 'Switch and inspect' $children[2]
@@ -150,6 +173,13 @@ class Demo {
     Approve-Step 'Switch and inspect' $children[2]
     Wait-Until { (Read-Result) -match 'Upper (left|center).*Blue Notebook 417' } 'location'
     'PASS text location'
+    Focus-Fixture $p
+    Press-Control 'Read window'
+    Wait-Until { (Find-Control 'Switch and inspect').Current.IsEnabled } 'final review'
+    if(!$children[2].CloseMainWindow() -or !$children[2].WaitForExit(3000)){throw 'Fixture still alive'}
+    Press-Control 'Switch and inspect'
+    Wait-Until { Find-Control 'Window changed or unavailable. Select the target again.' } 'closed target rejection'
+    'PASS window loss'
     Press-Control Stop
     Wait-Until { Find-Control Stopped } 'stop'
     if(Read-Result){throw 'Retained observation'}
