@@ -95,6 +95,52 @@ are for validation only. Use `desktop/build.sh` and
   rejected changed, duplicate and sensitive controls. Only direct standard
   push buttons in a foreground button-only window qualify.
 
+## Windows per-user install
+
+Build the staged host and helpers with the release profile. Run
+`scripts/windows-package.ps1` with the staged host and a new destination.
+Use the validated expanded directory as input to the MSI builder. Use
+the verified WiX 3.14.1 tools from the WiX NuGet package.
+
+```powershell
+./scripts/windows-msi.ps1 -Layout target/package/expanded -WixTools target/wix/tools -Destination target/installer -Version 0.1.5
+```
+
+The MSI installs the bundled host, both helpers and notices under the
+current account's LocalAppData Programs folder. It adds a Start shortcut
+and a Windows Installer uninstall entry. It does not change PATH or the
+certificate trust store. Use Apps in Settings to remove it. The MSI
+preserves profile data. The per-user WiX ICE91 diagnostic is expected.
+Use the -Fixture switch for a separate product identity when testing
+upgrades. Always point the fixture at disposable engine and data folders.
+The MSIX and MSI are alternative development packages. Install only one.
+
+## Mac workstation handoff
+
+Resume from [PR 16](https://github.com/aihqapp/flow/pull/16) in a clean
+checkout. Read AGENTS.md and the floating conversation checkpoint before
+changing anything. Check the latest head, compare against the protected
+base and preserve local settings, permissions and signing identity. Keep
+the installed Mac app untouched until the build and identity checks pass
+and installation is authorized.
+
+- [Mac build at e47864d](https://github.com/aihqapp/flow/actions/runs/53108151573/job/164456010634)
+  built the unified app and reached plan acceptance. Recheck progress
+  timing with the new native writer. Run desktop/test.sh, integration/test.sh,
+  desktop/build.sh, desktop/tests/rebuild.sh and scripts/plan-acceptance.py.
+  Run the paired 1,000-trial benchmark on an idle Mac. Keep real accounts
+  opt-in. Resume the live session at the documented unresolved turn.
+- [Linux runtime at 811567b](https://github.com/aihqapp/flow/actions/runs/53110025539/job/164461682018)
+  returned ETXTBSY while starting the disposable controller in
+  ambiguous_or_changed_target_consumes_approval. Earlier Linux tests passed.
+  Reproduce on a native Linux runner with repeated parallel tests and
+  inspect fixture file descriptor lifetimes. Keep approval assertions.
+  [Ubuntu package test](https://github.com/aihqapp/flow/actions/runs/53108151573/job/164456010482)
+  passed with SHA-256
+  `7f71652f3d16c1880dcf0cd97419d854130d17d7fbcb842d8f356fdd50b3db6a`.
+  Rebuild on Ubuntu. No package was published. A Mac session alone cannot
+  qualify Linux input, portals or permission recovery.
+
 ## Outstanding native gates
 
 1. On fresh Windows x64 and ARM64 VMs sign with a trusted test identity,
