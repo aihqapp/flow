@@ -133,7 +133,7 @@ namespace Flow
             }
         }
 
-        static string Describe(byte[] pixels, Size size, string find, Func<bool> active)
+        static string Describe(byte[] pixels, Size size, string find, Func<bool> active, bool imageOnly)
         {
             var engine = OcrEngine.TryCreateFromUserProfileLanguages();
             if (engine == null) throw new Refused("Install Windows OCR for a preferred language.");
@@ -147,6 +147,7 @@ namespace Flow
                 foreach (var line in result.Lines) {
                     if (line.Words.Count == 0 || String.IsNullOrWhiteSpace(line.Text)) continue;
                     rawText.AppendLine(line.Text);
+                    if (imageOnly) continue; // Scan the whole frame, even beyond the local report limit.
                     if (find != null && line.Text.IndexOf(find, StringComparison.OrdinalIgnoreCase) < 0) continue;
                     var bounds = line.Words[0].BoundingRect;
                     foreach (var word in line.Words) bounds.Union(word.BoundingRect);
@@ -162,6 +163,7 @@ namespace Flow
                     if (output.Length >= 8000) { output.AppendLine("…"); break; }
                 }
                 Require(!NativeControls.Sensitive(rawText.ToString()));
+                if (imageOnly) return "";
                 if (output.Length == 0) throw new Refused(find == null ? "No readable text in this window." : "No matching text recognized.");
                 return String.Format(CultureInfo.InvariantCulture,
                     "Local OCR · {0} × {1} pixels · line position and size\n{2}", size.Width, size.Height, output);
@@ -174,6 +176,37 @@ namespace Flow
         }
 
         internal static string Find(IntPtr hwnd, string find, Func<bool> active)
+        {
+            return Capture(hwnd, find, active, null);
+        }
+
+        internal static byte[] Snapshot(IntPtr hwnd, Func<bool> active)
+        {
+            byte[] png = null;
+            Capture(hwnd, null, active, (pixels, size) => {
+                // PrintWindow may leave alpha undefined. Preview and send the
+                // same opaque pixels seen by the OCR check, without metadata.
+                var source = System.Windows.Media.Imaging.BitmapSource.Create(size.Width, size.Height, 96, 96,
+                    System.Windows.Media.PixelFormats.Bgr32, null, pixels, size.Width * 4);
+                for (double scale = 1; scale >= 0.25; scale *= 0.75) {
+                    Require(active());
+                    var image = scale == 1 ? source : new System.Windows.Media.Imaging.TransformedBitmap(
+                        source, new System.Windows.Media.ScaleTransform(scale, scale));
+                    var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                    encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+                    using (var stream = new System.IO.MemoryStream()) {
+                        encoder.Save(stream);
+                        if (stream.Length > 1400000) continue;
+                        png = stream.ToArray();
+                        return;
+                    }
+                }
+                throw new Refused("Choose a smaller window for visual questions.");
+            });
+            return png;
+        }
+
+        static string Capture(IntPtr hwnd, string find, Func<bool> active, Action<byte[], Size> snapshot)
         {
             Require(active() && hwnd != IntPtr.Zero && hwnd == GetForegroundWindow());
             int pid;
@@ -196,9 +229,10 @@ namespace Flow
                         CheckFocus(hwnd, process, thread, size);
                         Render(hwnd, size, pixels, active);
                         Require(shape == Shape(hwnd, process, thread, size, active));
-                        string report = Describe(pixels, size, find, active);
+                        string report = Describe(pixels, size, find, active, snapshot != null);
                         Require(shape == Shape(hwnd, process, thread, size, active));
                         Require(identity == NativeControls.Identify(hwnd, pid));
+                        if (snapshot != null) snapshot(pixels, size);
                         return report;
                     } finally { Array.Clear(pixels, 0, pixels.Length); }
                 }

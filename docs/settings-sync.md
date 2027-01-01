@@ -8,7 +8,26 @@ the app is running. Include writing styles, app rules, custom Transform prompts
 and supported Labs. This supersedes the first manual backup design. The original
 Flow app and its account data are independent.
 
-## Setup and everyday use
+## Windows development build
+
+Open **Google sync** from the sidebar, tray or Ask workspace. Select
+**Sign in with Google**, choose a Desktop client JSON for the same project
+used by the Mac and authorize Drive app data access in your browser.
+A web client registered for a different application cannot be used here.
+Keep the file private. Sign-in stores the session with current-user DPAPI.
+The first connection can replace supported local values with cloud values.
+The workspace checks for changes every minute while open. Select **Sync now**
+for an immediate check. A conflict pauses sync. Resolve conflicting settings
+on the Mac before retrying. If the account has only a legacy v1 file,
+migrate it by syncing on a Mac before the first Windows upload.
+
+Windows sync covers an explicit subset of writable sound, dictation,
+formatting, shortcut mode and Labs preferences. It excludes shortcut keys,
+usage totals, prompts, writing modes, history, permissions and credentials.
+Each computer updates its own v2 replica. Live Google and two-machine
+verification require the configured client and interactive account consent.
+
+## Setup and everyday use on Mac
 
 1. Open the account control beside the bell in the top right of any pane. If necessary,
    choose a Google Desktop OAuth client file. Enable the Drive API for the

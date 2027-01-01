@@ -31,6 +31,8 @@ namespace Flow
             desktopBar.Children.Add(Kit.Btn("Add window", PickWindow));
             desktopBar.Children.Add(Kit.Btn("Read window", delegate { DesktopCommand("Read window"); }));
             desktopBar.Children.Add(Kit.Btn("Show controls", delegate { DesktopCommand("Show controls"); }));
+            desktopBar.Children.Add(Kit.Btn("Ask about image", AskWindowImage));
+            desktopBar.Children.Add(Kit.Btn("Plan with AI", PlanWorkflow));
             desktopBar.Children.Add(Kit.Btn("Clear windows", Cancel));
             Add(desktopBar, Dock.Top);
             var worker = new Thread(delegate() {
@@ -45,6 +47,7 @@ namespace Flow
         }
         void ClearDesktop() {
             InvalidateDesktop();
+            lastWorkflow = null;
             foreach (DesktopWindow window in windows.Items) window.Dispose();
             windows.Items.Clear();
             if (Apps) {
@@ -114,14 +117,25 @@ namespace Flow
         }
 
         // Do not block the dispatcher or queue work behind a stalled provider.
-        void OnWindow<T>(DesktopWindow window, Func<Func<bool>, T> work, Action<T> done, bool writing=false) {
+        void OnWindow<T>(DesktopWindow window, Func<Func<bool>, T> work, Action<T> done, bool writing=false, uint? workflowInput=null) {
             InvalidateDesktop();
             if (!VisibleSession() || !window.Valid()) { DesktopEnd(Lost); return; }
+            if (Volatile.Read(ref desktopBusy) != 0) { DesktopEnd("Waiting for the previous app to respond."); return; }
+            if (writing && !workflowInput.HasValue) {
+                workflowInput = DesktopWindow.LastInput();
+                if (!workflowInput.HasValue) { DesktopEnd("Cannot verify input."); return; }
+            }
+            if (workflowInput.HasValue && workflowInput != DesktopWindow.LastInput()) {
+                DesktopEnd("Input changed. Workflow stopped."); return;
+            }
             Change(Stage.Working, "Switch to " + window + " if it is not in front.");
             window.Activate();
             var watch = Stopwatch.StartNew();
             Tick(delegate {
                 if (watch.ElapsedMilliseconds >= 5000 || !window.Valid()) { DesktopEnd(Lost); return; }
+                if (workflowInput.HasValue && workflowInput != DesktopWindow.LastInput()) {
+                    DesktopEnd("Input changed. Workflow stopped."); return;
+                }
                 if (!window.Current()) return;
                 InvalidateDesktop();
                 if (Interlocked.CompareExchange(ref desktopBusy, 1, 0) != 0) {
@@ -138,7 +152,7 @@ namespace Flow
                 });
                 desktopJobs.Add(delegate {
                     Func<bool> active = () => stamp == generation && !locked && watch.ElapsedMilliseconds < 10000 && window.Current()
-                        && inputStamp.HasValue && inputStamp == DesktopWindow.LastInput();
+                        && inputStamp.HasValue && (!workflowInput.HasValue || workflowInput == inputStamp) && inputStamp == DesktopWindow.LastInput();
                     string error = null;
                     T result = default(T);
                     try {
@@ -217,6 +231,7 @@ namespace Flow
             if (command.Length > 4096) { status.Text = "Use at most 4,096 characters."; return; }
             Silence();
             response.Clear();
+            if (TryWorkflow(command)) return;
             var copy = Instruction(command, @"^copy (.{1,150}?) from ([1-8]) to (.{1,150}?) in ([1-8])$");
             var edit = Instruction(command, @"^set (.{1,150}?) to ([\s\S]+)$");
             var click = Instruction(command, @"^(click|press|select|toggle|expand|collapse) (.{1,150})$");

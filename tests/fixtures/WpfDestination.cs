@@ -6,10 +6,12 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 
 class Fixture {
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
     [STAThread] public static void Main() {
         var root=AppDomain.CurrentDomain.BaseDirectory;
         var log=Path.Combine(root,"Message.txt");
         var window=new Window{Title="Flow WPF destination", Width=490,Height=370};
+        window.Activated += delegate { if (!File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"running"))) AllowSetForegroundWindow(int.Parse(Environment.GetEnvironmentVariable("FLOW_TEST_PID"))); };
         var content=new StackPanel {Margin=new Thickness(14)};
         var field=new TextBox{Text="Unchanged",FontSize=18};
         AutomationProperties.SetName(field,"Message");

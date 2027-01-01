@@ -35,7 +35,8 @@ namespace Flow {
         readonly AskPane ask = new AskPane();
         readonly ComputerPane computer = new ComputerPane();
         readonly ContentControl view = new ContentControl { HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch };
-        readonly Button askTab, computerTab;
+        readonly GooglePane google = new GooglePane();
+        readonly Button askTab, computerTab, googleTab;
         Workspace() {
             Width=1060; Height=800; MinWidth=760; MinHeight=570;
             MaxHeight=SystemParameters.WorkArea.Height;
@@ -45,7 +46,9 @@ namespace Flow {
             var root = new DockPanel { Margin=new Thickness(20,12,20,16) };
             askTab=Kit.Btn("Ask",()=>Open("ask"));
             computerTab=Kit.Btn("Computer Use",()=>Open("computer"));
-            var nav=Kit.Row(Kit.Label("Flow   ",22,true),askTab,computerTab);
+            googleTab=Kit.Btn("Google sync",()=>Open("google"));
+            var nav=Kit.Row(Kit.Label("Flow   ",22,true),askTab,computerTab,googleTab);
+            Loaded+=delegate { google.Resume(); };
             nav.Margin = new Thickness(0,0,0,12);
             DockPanel.SetDock(nav,Dock.Top);
             root.Children.Add(nav);
@@ -61,7 +64,7 @@ namespace Flow {
             SystemEvents.SessionSwitch += OnSessionSwitch;
             Closed += delegate {
                 SystemEvents.SessionSwitch -= OnSessionSwitch;
-                ask.Stop(); computer.Stop(); Voice.Stop();
+                ask.Stop(); computer.Stop(); google.Stop(); Voice.Stop();
             };
         }
         void OnSessionSwitch(object sender, SessionSwitchEventArgs e) {
@@ -71,25 +74,26 @@ namespace Flow {
             if (!resume) Dispatcher.BeginInvoke(new Action(ask.Stop));
         }
         void Open(string mode) {
-            bool chat = mode=="ask";
-            if (!chat && computer.IsFloating) { computer.Float(); return; }
-            Title=chat?"Flow Ask":"Flow Computer Use";
-            if (view.Content != null && (view.Content == ask) != chat) {
-                if (chat) computer.Stop(); else ask.Stop();
-            }
-            view.Content=chat?(object)ask:computer;
+            bool chat = mode=="ask", settings=mode=="google", control=!chat&&!settings;
+            if (control && computer.IsFloating) { computer.Float(); return; }
+            Title=chat?"Flow Ask":settings?"Flow Google sync":"Flow Computer Use";
+            if(view.Content==computer && !control) computer.Stop();
+            if(view.Content==ask && !chat) ask.Stop();
+            view.Content=chat?(object)ask:settings?(object)google:computer;
             askTab.FontWeight=chat?FontWeights.Bold:FontWeights.Normal;
-            computerTab.FontWeight=chat?FontWeights.Normal:FontWeights.Bold;
+            computerTab.FontWeight=control?FontWeights.Bold:FontWeights.Normal;
+            googleTab.FontWeight=settings?FontWeights.Bold:FontWeights.Normal;
             askTab.Background=chat?Kit.Color("#D7EEE8"):Brushes.White;
-            computerTab.Background=chat?Brushes.White:Kit.Color("#D7EEE8");
+            computerTab.Background=control?Kit.Color("#D7EEE8"):Brushes.White;
+            googleTab.Background=settings?Kit.Color("#D7EEE8"):Brushes.White;
             if (WindowState==WindowState.Minimized) WindowState=WindowState.Normal;
             Show(); Activate();
-            ArmStop(!chat);
+            ArmStop(control);
             if(mode=="float") computer.Float();
         }
         [STAThread]
         public static int Main(string[] args) {
-            string[] modes={"ask","computer","float"};
+            string[] modes={"ask","computer","float","google"};
             int index=args.Length==1 ? Array.IndexOf(modes,args[0]) : -1;
             if(index<0) return 2;
             string identity=WindowsIdentity.GetCurrent().User.Value+"|"+AppDomain.CurrentDomain.BaseDirectory+"|"+Environment.GetEnvironmentVariable("FLOW_DATA_DIR");

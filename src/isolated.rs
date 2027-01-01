@@ -235,6 +235,10 @@ pub(crate) fn request_for(
     }
     if let Some(encoded) = png {
         let image = dir.join("window.png");
+        anyhow::ensure!(
+            !image.as_os_str().as_encoded_bytes().contains(&b','),
+            "Unsupported temporary folder"
+        );
         fs::write(
             &image,
             STANDARD.decode(encoded).context("Invalid window image")?,
@@ -287,6 +291,8 @@ mod tests {
 
     #[test]
     fn interrupts_and_reaps_planner() {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         for stop in [false, true] {
             let mut cmd = crate::process::test_shell();
             cmd.args(["-c", "sleep 10"]);

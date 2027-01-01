@@ -24,16 +24,19 @@ BLOCKED needs a resource or authorization. NOT TESTED makes no claim.
 | Ask protocol, history and cancellation fixtures | PASS | PASS | PASS |
 | Ask workspace, named conversation, restart, cancellation, synthetic voice and playback controls | PASS x64 fixture | NOT TESTED | FAIL |
 | Selectable formatted Ask answers, tables, code, streaming and passage highlighting | PASS x64 fixtures | NOT TESTED | NOT TESTED |
+| Selected image preview, cancellation and reply with disposable CLI | PASS x64 | NOT TESTED | NOT TESTED |
+| Multi-window control listing, maximize, restore and focus | PASS x64 WinForms and WPF | NOT TESTED | NOT TESTED |
+| Google callback validation and v2 preference merge | PASS offline | NOT TESTED | NOT TESTED |
 | Selected read-only window OCR and text location | PASS x64 painted text | NOT TESTED | NOT TESTED |
 | Reviewed UI Automation field transfer between selected apps, stale field and delayed Stop | PASS x64 WinForms | NOT TESTED | NOT TESTED |
 | Complete formatting, interview with live provider and voice interruption | FAIL | NOT TESTED | FAIL |
 | Reviewed browser and native button through installed workspace | PASS x64 fixtures | NOT TESTED | FAIL |
 | Complete floating conversation and general app actions | FAIL | NOT TESTED | FAIL |
 | Live providers, AI transforms and Google sync | BLOCKED opt-in | BLOCKED opt-in | BLOCKED opt-in |
-| Home, usage and Google workspace UI | FAIL | NOT TESTED | FAIL |
+| Home and usage workspace UI | FAIL | NOT TESTED | FAIL |
 | Reviewed native button, stale approval and sensitive targets | PASS limited Win32 fixture | NOT TESTED | FAIL no controller |
 | Browser helper with disposable local pages | PASS visible Chromium | NOT TESTED | NOT TESTED |
-| Screen understanding, general keyboard and mouse actions and cross-app floating follow-ups | FAIL | NOT TESTED | FAIL |
+| Open-ended autonomous workflows, general keyboard and mouse actions and cross-app floating follow-ups | FAIL | NOT TESTED | FAIL |
 | Global Computer Use stop registration, conflict and cancellation message | PASS x64 fixture | NOT TESTED | NOT TESTED |
 | Private storage and process cleanup tests | PASS | PASS | PASS |
 | OS credential store and permission prompts | NOT TESTED | NOT TESTED | NOT TESTED |
@@ -75,20 +78,33 @@ synthetic package revision upgrade and a headless render. Both packages
 are for validation only. Use `desktop/build.sh` and
 `desktop/tests/rebuild.sh` on macOS.
 
-## Windows workspace · 0.1.15 development build
+## Windows workspace · 0.1.16 development build
 
 The Windows browser checks readiness with a private protocol version
 request before applying the download policy. A cold browser has 15 seconds
 to establish that connection. Subsequent commands retain their five-second
 limit and any shorter task deadline. No failed command is replayed.
 
-**Computer Use → Windows apps · local** uses the reviewed editor. Choose
+**Computer Use → Windows apps** uses the reviewed editor. Choose
 **Add window**, then bring the desired app to the foreground within ten
 seconds. Hold it there until selected. Return to Flow, repeat for the next
 app and check the window numbers. Each inspection shows the target title.
 Review the selected window, field and proposed value before approving.
 Keep the mouse and keyboard still during dispatch. Stop clears the list.
 
+- **Ask about image** previews one still of the selected read-only app.
+  Inspect it for sensitive information. Sharing sends the reviewed image
+  and question to the selected Codex CLI in an isolated session. Responses
+  are text only. Live visual accuracy remains unverified.
+- Type `List controls in 1 then maximize 2 then restore 2 then focus 1`.
+  The editor reviews the whole sequence. Floating local sequences run
+  directly. A final field replacement has separate confirmation. Use
+  `What did you do?` to recall completed steps. Stop clears that context.
+  **Plan with AI** can translate an instruction using Codex after consent.
+  It receives no screenshots, control values or window titles from Flow.
+  Plans must fit the same eight-step limit and supported operations.
+  Unsupported or stale steps halt execution. Windows can deny a foreground
+  change. No focus rights or input events are synthesized by the app.
 - **Read window** uses offline Windows OCR on the selected read-only client
   area. Try `Where is Notebook?` for the location of a matching line.
   A Windows OCR language pack is required. This is text recognition, not
@@ -117,6 +133,14 @@ to transfer from WinForms to WPF, toggle a checkbox, select a tab and
 expand a combo box. LAYOUT is the installed directory
 or unpacked package. The build uses Windows SDK metadata and the .NET
 Framework UI Automation assemblies.
+
+For [Google sync](settings-sync.md), open the sidebar or tray entry.
+Run `scripts/windows-google-smoke.ps1 LAYOUT` in Windows PowerShell STA.
+The callback and merge checks use synthetic inputs. Run the Rust suite
+separately from this desktop automation because it detects manual takeover.
+The high-core Windows test suite now schedules at most three simultaneous
+synthetic process fixtures in the unit test binary. The worker count,
+production timeouts and all in-test deadlines are unchanged.
 
 After onboarding, open **Flow Ask** or **Computer Use** in the sidebar
 or tray. Both open the same native workspace. Switching panes stops active

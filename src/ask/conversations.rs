@@ -563,6 +563,8 @@ mod tests {
 
     #[test]
     fn separate_launches_resume_only_the_bound_checkout_and_directory() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let tmp = tempdir()?;
         let root = tmp.path().join("repo");
         repo(&root, "first")?;
@@ -613,6 +615,8 @@ mod tests {
 
     #[test]
     fn provider_resolution_rejects_drift_but_allows_workspace_cleanup() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let tmp = tempdir()?;
         let root = tmp.path().join("repo");
         repo(&root, "first")?;
@@ -676,6 +680,8 @@ mod tests {
 
     #[test]
     fn replacement_during_turn_never_binds_the_answer() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let tmp = tempdir()?;
         let root = tmp.path().join("repo");
         repo(&root, "original")?;
@@ -690,6 +696,8 @@ mod tests {
 
     #[test]
     fn releasing_a_turn_unlocks_even_with_a_duplicate_handle() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let tmp = tempdir()?;
         let root = tmp.path().join("repo");
         repo(&root, "first")?;
@@ -706,6 +714,8 @@ mod tests {
 
     #[test]
     fn errors_release_lock_and_never_change_or_recreate_a_binding() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let tmp = tempdir()?;
         let root = tmp.path().join("repo");
         repo(&root, "first")?;
@@ -748,6 +758,8 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_names_symlinks_and_invalid_or_duplicate_ids() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let tmp = tempdir()?;
         let store = Store::open(tmp.path().join("data"))?;
         for name in ["", "../other", "A", "-bad", "a/b", "a\nb", &"z".repeat(65)] {

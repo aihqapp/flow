@@ -9,7 +9,14 @@ $p = $null
 function Wait-Until($Condition,$Label) {
     $deadline = [datetime]::UtcNow.AddSeconds(14)
     while (!( & $Condition )) {
-        if ($p.HasExited -or [datetime]::UtcNow -gt $deadline) { throw "Failed waiting for $Label" }
+        if ($p.HasExited -or [datetime]::UtcNow -gt $deadline) {
+            if($w -and !$p.HasExited){
+                $texts=$w.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Text))
+                $texts | ForEach-Object { $_.Current.Name } | Select-Object -Last 5 | Out-Host
+                Read-Result | Out-Host
+            }
+            throw "Failed waiting for $Label"
+        }
         Start-Sleep -Milliseconds 100
     }
 }
@@ -49,7 +56,16 @@ function Select-Fixture($child,$number) {
 function Approve-Step($label,$child) {
     Wait-Until { (Find-Control $label).Current.IsEnabled } $label
     Focus-Fixture $p
-    Press-Control $label
+    if($label -eq 'Run workflow') {
+        # Exercise a real user gesture. InvokePattern alone does not give
+        # Windows a last-input owner for the next foreground transition.
+        Add-Type -AssemblyName System.Windows.Forms
+        $button=Find-Control $label
+        $button.SetFocus()
+        if(!($button.Current.HasKeyboardFocus) -or [DesktopFixture]::GetForegroundWindow() -ne $p.MainWindowHandle) { throw 'Expected workflow button focus' }
+        Set-Content "$qa/running" 'yes'
+        [System.Windows.Forms.SendKeys]::SendWait(' ')
+    } else { Press-Control $label }
     Wait-Until { [DesktopFixture]::GetForegroundWindow() -eq $child.MainWindowHandle } "switch to $($child.ProcessName)"
 }
 function Read-Result {
@@ -59,6 +75,7 @@ try{
     $null=New-Item -ItemType Directory -Path $qa
     $env:FLOW_DATA_DIR="$qa\data"
     $env:FLOW_ENGINE_DIR="$qa\engine"
+    $env:FLOW_TEST_PID="$PID"
     $env:HOME=$qa
     $env:USERPROFILE=$qa
     $env:APPDATA="$qa\roaming"
@@ -69,6 +86,7 @@ using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
 class Demo {
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
     [STAThread] static void Main(string[] args) {
         var w=new Form {Text="Flow desktop "+args[0],ClientSize=new Size(660,200),BackColor=Color.White};
         if(args[0]=="Board"){
@@ -98,6 +116,8 @@ class Demo {
             timer.Start();
             w.Controls.AddRange(new Control[]{field,check});
         }
+        // Let the test driver return to the workspace after the user-facing step.
+        w.Activated += delegate { if (!File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"running"))) AllowSetForegroundWindow(int.Parse(Environment.GetEnvironmentVariable("FLOW_TEST_PID"))); };
         Application.Run(w);
     }
 }
@@ -112,21 +132,52 @@ class Demo {
         if($LASTEXITCODE){ throw 'Compilation failed' }
         $children+=Start-Process -FilePath "$qa\Fixture$item.exe" -ArgumentList $item -PassThru
     }
-    $p=Start-Process -FilePath "$bin/FlowWorkspace.exe" -ArgumentList computer -PassThru
+    $p=& "$PSScriptRoot/windows-visual-fixture.ps1" -Layout $bin -Scratch $qa
     $children+=$p
     foreach($child in $children){ Wait-Until { $child.Refresh(); $child.MainWindowHandle -ne 0 } $child.ProcessName }
+    Wait-Until { $p.Refresh(); $p.MainWindowTitle -eq 'Flow Computer Use' } 'Flow workspace'
     $w=[Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
     Wait-Until { Find-Control 'Computer Use mode' } 'mode'
+    'PASS workspace mode'
     $m=Find-Control 'Computer Use mode'
     $m.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Start-Sleep -Milliseconds 400
     $items=$m.GetCurrentPattern([Windows.Automation.ItemContainerPattern]::Pattern)
-    $item=$items.FindItemByProperty($null,[Windows.Automation.AutomationElement]::NameProperty,'Windows apps · local')
+    $item=$items.FindItemByProperty($null,[Windows.Automation.AutomationElement]::NameProperty,'Windows apps')
     $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     $m.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
     Select-Fixture $children[0] 1
     Select-Fixture $children[1] 2
     function Read-Changes { [IO.File]::ReadAllText("$qa/Message.txt") }
+    Focus-Fixture $p
+    Set-Field 'Computer instruction' 'Focus 1 then click Send in 2'
+    Press-Control Send
+    Wait-Until { Find-Control 'Use up to eight supported steps with window numbers. A transfer must come last.' } 'whole-plan rejection'
+    if((Find-Control 'Run workflow') -or (Read-Changes) -ne 'Unchanged'){throw 'Partial invalid plan'}
+    Set-Field 'Computer instruction' 'List controls in 1 then maximize 2 then restore 2 then focus 1'
+    Press-Control Send
+    Approve-Step 'Run workflow' $children[0]
+    Wait-Until { Find-Control 'Workflow complete' } 'autonomous window changes'
+    Remove-Item -LiteralPath "$qa/running"
+    $verified=Read-Result
+    foreach($effect in 'Draft','Verified maximized','Verified restored','In front'){
+        if(!$verified.Contains($effect)){throw "Missing effect $effect"}
+    }
+    Focus-Fixture $p
+    Set-Field 'Computer instruction' 'What did you do?'
+    Press-Control Send
+    Wait-Until { (Read-Result) -eq $verified } 'workflow recall'
+    'PASS local multi-window geometry, context and whole-plan rejection'
+    Focus-Fixture $p
+    Set-Field 'Computer instruction' 'Arrange selected windows 1 and 2'
+    Press-Control 'Plan with AI'
+    Wait-Until { (Find-Control 'Share instruction').Current.IsEnabled } 'AI sharing'
+    Press-Control 'Share instruction'
+    Approve-Step 'Run workflow' $children[0]
+    Wait-Until { Find-Control 'Workflow complete' } 'AI workflow'
+    Remove-Item -LiteralPath "$qa/running"
+    if(!(Read-Result).Contains('Message')){throw 'AI workflow failed'}
+    'PASS isolated AI plan and local execution'
     Focus-Fixture $p
     Set-Field 'Computer instruction' 'Copy Draft from 1 to Message in 2'
     Press-Control Send
@@ -189,6 +240,8 @@ class Demo {
     Approve-Step 'Switch and inspect' $children[2]
     Wait-Until { (Read-Result) -match 'Upper (left|center).*Blue Notebook 417' } 'location'
     'PASS text location'
+    Focus-Fixture $p
+    & "$PSScriptRoot/windows-visual-smoke.ps1" -Board $children[2]
     Focus-Fixture $p
     Press-Control 'Read window'
     Wait-Until { (Find-Control 'Switch and inspect').Current.IsEnabled } 'final review'

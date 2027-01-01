@@ -87,6 +87,8 @@ printf '%s\n' '{reply}'
 
 #[test]
 fn exact_scoped_protocol_and_single_approval() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     assert_eq!(label("Press Save")?, "Save");
     assert!(label("Do not press Save").is_err());
     let fake = Fixture::new(replies());
@@ -123,6 +125,8 @@ fn exact_scoped_protocol_and_single_approval() -> Result<()> {
 
 #[test]
 fn stopped_task_cannot_dispatch() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let fake = Fixture::new(replies());
     let mut task = fake.propose()?;
     task.stop();
@@ -134,6 +138,8 @@ fn stopped_task_cannot_dispatch() -> Result<()> {
 
 #[test]
 fn ambiguous_or_changed_target_consumes_approval() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     for case in 0..6 {
         let mut data = replies();
         match case {
@@ -158,6 +164,8 @@ fn ambiguous_or_changed_target_consumes_approval() -> Result<()> {
 
 #[test]
 fn permission_check_and_uncertain_dispatch_do_not_leak_or_retry() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let denied = Fixture::new(vec![json!({"ax_trusted":false})]);
     assert!(check(&denied.executable).is_err());
     assert_eq!(denied.requests().len(), 1);
@@ -174,6 +182,8 @@ fn permission_check_and_uncertain_dispatch_do_not_leak_or_retry() -> Result<()> 
 
 #[test]
 fn empty_accessibility_outline_blocks_review_and_invalidates_approval() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     for index in [2, 5] {
         let mut data = replies();
         data[index]["outline"] = json!([]);
@@ -194,6 +204,8 @@ fn empty_accessibility_outline_blocks_review_and_invalidates_approval() -> Resul
 
 #[test]
 fn reject_unscoped_or_incomplete_proposals() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     for case in 0..3 {
         let mut data = replies();
         match case {
@@ -216,6 +228,8 @@ fn reject_unscoped_or_incomplete_proposals() {
 
 #[test]
 fn reject_overlapping_panels_and_missing_or_ambiguous_window_evidence() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     for case in 0..9 {
         let mut data = replies();
         let nodes = data[5]["outline"].as_array_mut().unwrap();
@@ -243,6 +257,8 @@ fn reject_overlapping_panels_and_missing_or_ambiguous_window_evidence() -> Resul
 
 #[test]
 fn missing_visible_title_still_requires_stable_accessibility_title() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let mut data = replies();
     for index in [1, 3, 4, 6] {
         data[index]["roots"][0]["title"] = json!("");

@@ -80,6 +80,19 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**1 January 2027 · Windows 0.1.16 development package.** One approved
+sequence listed controls in a WinForms app, maximized and restored a WPF
+window and focused the first app. The progress question recalled the
+observed effects. Initial runs lost foreground permission or triggered
+takeover. The test now sends the actual Run workflow gesture and avoids
+assigning foreground rights during execution. The app preserves input
+checks. A disposable CLI exercised a second plan, one image reply and
+delayed cancellation. These tests do not establish live provider accuracy.
+D04, D06, D14–D16 and D18 still need the uninterrupted real session,
+including physical takeover, general planning and critical-effect review.
+Keep the Mac checkpoint below separate.
+
+
 **1 January 2027 · Windows development build 0.1.14.** The reviewed
 editor read painted text and located a line using local OCR. A transfer
 between two selected test processes produced one destination change.

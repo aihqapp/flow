@@ -401,6 +401,29 @@ pub(crate) fn terminate_group(child: &mut Child) {
     let _ = child.wait();
 }
 
+// On high-core Windows hosts dozens of freshly written test executables
+// competing for startup can exceed even the shortest pipe idle deadline.
+// Bound only external fixture workloads before the test starts its clock.
+// Keep launches, deadlines and concurrent interactions inside each case.
+#[cfg(all(test, windows))]
+pub(crate) fn fixture_slot() -> impl Drop {
+    use std::sync::{Condvar, Mutex};
+    static FREE: Mutex<usize> = Mutex::new(3);
+    static READY: Condvar = Condvar::new();
+    struct Slot;
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            *FREE.lock().unwrap() += 1;
+            READY.notify_one();
+        }
+    }
+    let mut slots = READY
+        .wait_while(FREE.lock().unwrap(), |count| *count == 0)
+        .unwrap();
+    *slots -= 1;
+    Slot
+}
+
 #[cfg(test)]
 pub(crate) fn test_shell() -> Command {
     #[cfg(unix)]
@@ -452,6 +475,8 @@ mod tests {
 
     #[test]
     fn progress_extends_capture_beyond_the_idle_window() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let (_dir, active) = native_fixture("letters");
         let mut observed = Vec::new();
         let output = capture_active(
@@ -472,6 +497,8 @@ mod tests {
 
     #[test]
     fn inherited_stdout_cannot_bypass_either_deadline() {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         for (progress, expected) in [
             (false, "test timed out due to inactivity"),
             (true, "test timed out"),
@@ -492,6 +519,8 @@ mod tests {
 
     #[test]
     fn capture_limits_live_output_and_keeps_errors_private() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let mut noisy = test_shell();
         noisy.args(["-c", "while :; do printf private; done"]);
         let start = Instant::now();
@@ -503,6 +532,8 @@ mod tests {
 
     #[test]
     fn capture_accepts_exact_limit_and_bounds_wait_for_inherited_stdout() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let mut exact = test_shell();
         exact.args(["-c", "printf test"]);
         assert_eq!(capture(exact, Duration::from_secs(5), "test", 4)?, "test");

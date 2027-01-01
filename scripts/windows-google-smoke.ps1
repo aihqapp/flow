@@ -1,0 +1,73 @@
+# Windows PowerShell -STA, disposable data only. No real account or network.
+param([Parameter(Mandatory)][string]$Layout)
+$ErrorActionPreference = 'Stop'
+$env:FLOW_DATA_DIR = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+Add-Type -AssemblyName PresentationCore,PresentationFramework,WindowsBase
+$asm = [Reflection.Assembly]::LoadFile((Resolve-Path "$Layout/FlowWorkspace.exe").Path)
+$drive = $asm.GetType('Flow.GoogleDrive',$true)
+$sync = $asm.GetType('Flow.GoogleSync',$true)
+$static = [Reflection.BindingFlags]'NonPublic,Static'
+$private = [Reflection.BindingFlags]'NonPublic,Instance'
+$read = $drive.GetMethod('Read',$static)
+$callback = $drive.GetMethod('Callback',$static)
+$address = '127.0.0.1:45120'
+$header = "GET /?state=s&code=one%2Btwo HTTP/1.1`r`nHost: $address`r`n`r`n"
+if ($callback.Invoke($null,@($header,$address,'s')) -cne 'one+two') { throw 'Expected valid callback' }
+foreach ($bad in @($header.Replace('state=s','state=t'),$header.Replace('state=s','state=s&state=s'),
+    $header.Replace('code=','code=x&code='),$header.Replace($address,'localhost'),
+    $header.Replace('code=','error=denied&code='),$header.Replace('Host:',"Host: $address`r`nHost:"))) {
+    if ($callback.Invoke($null,@($bad,$address,'s'))) { throw 'Accepted invalid callback' }
+}
+$device = [guid]::NewGuid().ToString().ToUpperInvariant()
+$other = [guid]::NewGuid().ToString().ToUpperInvariant()
+$report = '{"settings":[{"key":"sound_effects","available":true,"writable":true,"value":true},
+    {"key":"history_retention","available":true,"writable":true,"value":"forever"},
+    {"key":"double_tap_lock","available":true,"writable":false,"value":true},
+    {"key":"sound_theme","available":true,"writable":true,"choices":["a","b"],"value":"a"}]}'
+function New-Plan($text) {
+    $data = $read.Invoke($null,@($text))
+    $sync.GetConstructors($private)[0].Invoke(@($data))
+}
+function Read-PlanField($plan,$key) {
+    $sync.GetField($key,$private).GetValue($plan)
+}
+$empty = $read.Invoke($null,@('{}'))
+$check = $drive.GetMethod('CheckToken',$static)
+$token = $read.Invoke($null,@('{"token_type":"Bearer","expires_in":300,"scope":"https://www.googleapis.com/auth/drive.appdata","access_token":"synthetic"}'))
+if ($check.Invoke($null,@($token,$false)) -cne 'synthetic') { throw 'Expected app data scope' }
+$token.scope = 'https://www.googleapis.com/auth/drive'
+$rejected = $false
+try { $check.Invoke($null,@($token,$false)) }
+catch { $rejected = $_.Exception.GetBaseException().GetType().Name -eq 'SyncError' }
+if (!$rejected) { throw 'Expanded Drive scope accepted' }
+$records = [System.Collections.Generic.Dictionary[string,System.Collections.Generic.Dictionary[string,object]]]::new()
+$merge = $sync.GetMethod('Merge',$private)
+$first = New-Plan $report
+$merge.Invoke($first,@($device,$empty,$records))
+$outgoing = Read-PlanField $first Outgoing
+if ($outgoing.edits.Count -ne 2 -or !$outgoing.edits.sound_effects.value.flag._0 -or $outgoing.edits.sound_theme.value.choice._0 -cne 'a') {
+    throw 'Unexpected exported fields'
+}
+$records.Add('A',$outgoing)
+$second = New-Plan ($report.Replace('"value":true','"value":false'))
+$merge.Invoke($second,@($other,$empty,$records))
+if (!(Read-PlanField $second Patch).sound_effects -or (Read-PlanField $second Publish)) { throw 'Failed initial cloud restore' }
+$base = Read-PlanField $second Baseline
+$changed = New-Plan ($report.Replace('"value":true','"value":false'))
+$merge.Invoke($changed,@($other,$base,$records))
+$next = Read-PlanField $changed Outgoing
+if ($next.edits.sound_effects.seen.Count -ne 2 -or $next.edits.sound_effects.value.flag._0) { throw 'Failed local edit' }
+$records.Add('B',$next)
+$receive = New-Plan $report
+$merge.Invoke($receive,@($device,$base,$records))
+$patch = Read-PlanField $receive Patch
+if (!$patch.ContainsKey('sound_effects') -or $patch.sound_effects -or $patch.Count -ne 1) { throw 'Failed return trip' }
+$records.Add('duplicate',$next)
+$rejected = $false
+try { $merge.Invoke((New-Plan $report),@($device,$base,$records)) }
+catch { $rejected = $_.Exception.GetBaseException().GetType().Name -eq 'SyncError' }
+if (!$rejected) { throw 'Duplicate replica accepted' }
+$pane = $asm.GetType('Flow.GooglePane',$true).GetConstructors($private)[0].Invoke(@())
+$login = $pane.GetType().GetField('login',$private).GetValue($pane)
+if ($login.IsEnabled -or $login.Content -cne 'Sign in with Google') { throw 'Expected isolated sign-in protection' }
+Write-Output 'PASS Google callback checks, portable allowlist, two-device edits and restoration, duplicate protection and isolated UI'

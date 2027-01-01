@@ -521,6 +521,8 @@ mod tests {
 
     #[test]
     fn structured_adapters_keep_isolation_use_stdin_and_filter_results() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let dir = tempdir()?;
         for (cli, flags, response) in [
             (
@@ -643,6 +645,8 @@ case "$line" in *session/prompt*private*) ;; *) exit 4;; esac
 
     #[test]
     fn only_current_session_updates_extend_kimi_ask() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let dir = tempdir()?;
         // Allow for process startup on busy builders. The 2.5s stream must
         // still exceed one idle interval, so only matching updates can save it.
@@ -677,6 +681,8 @@ echo '{"id":4,"result":{"stopReason":"end_turn"}}'
 
     #[test]
     fn kimi_keeps_default_mode_for_ask_and_never_grants_permissions() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let dir = tempdir()?;
         for (kind, denied) in [
             (RequestKind::Ask, false),

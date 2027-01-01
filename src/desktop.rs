@@ -19,7 +19,11 @@ const MAX_LINE: u64 = 2 * 1024 * 1024;
 // If the app crashes during a provider call there is no pending stdin read
 // to receive EOF. Stop at the same checkpoints used for SIGTERM.
 #[cfg(windows)]
+mod visual;
+#[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod workflow;
 #[cfg(unix)]
 use std::sync::OnceLock;
 #[cfg(windows)]
@@ -44,6 +48,17 @@ pub fn disconnected() -> bool {
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
     Status,
+    #[cfg(windows)]
+    Workflow {
+        goal: String,
+        share: bool,
+    },
+    #[cfg(windows)]
+    Visual {
+        question: String,
+        png: String,
+        share: bool,
+    },
     Providers(crate::providers::Request),
     Byok {
         host: String,
@@ -439,6 +454,14 @@ fn handle(request: Request) -> Result<Value> {
         Request::BrowserSession => browser::run("List tabs", "offline"),
         Request::Browser { text, provider } => browser::run(words(&text)?, &provider),
         Request::Providers(request) => request.settings(),
+        #[cfg(windows)]
+        Request::Workflow { goal, share } => workflow::plan(&goal, share),
+        #[cfg(windows)]
+        Request::Visual {
+            question,
+            png,
+            share,
+        } => visual::answer(&question, &png, share),
         Request::Byok {
             host,
             model,

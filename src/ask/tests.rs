@@ -55,6 +55,8 @@ pub(super) fn provider(directory: &Path, body: &str) -> Result<PathBuf> {
 
 #[test]
 fn same_question_uses_each_worktrees_own_files_and_skills() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let scratch = tempdir()?;
     #[cfg(windows)]
     let fake = native_provider(scratch.path(), "workspace")?;
@@ -104,6 +106,8 @@ fn same_question_uses_each_worktrees_own_files_and_skills() -> Result<()> {
 
 #[test]
 fn rejects_missing_non_repo_and_replaced_worktrees() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let scratch = tempdir()?;
     let root = scratch.path().join("repo");
     assert!(Workspace::open(&root).is_err());
@@ -126,6 +130,8 @@ fn rejects_missing_non_repo_and_replaced_worktrees() -> Result<()> {
 
 #[test]
 fn provider_errors_are_private_and_wait_is_bounded() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let scratch = tempdir()?;
     repo(scratch.path(), "project")?;
     let workspace = Workspace::open(scratch.path())?;
@@ -159,6 +165,8 @@ fn provider_errors_are_private_and_wait_is_bounded() -> Result<()> {
 
 #[test]
 fn codex_idle_timeout_tracks_verified_activity_even_when_the_stage_repeats() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let scratch = tempdir()?;
     repo(scratch.path(), "project")?;
     let workspace = Workspace::open(scratch.path())?;
@@ -197,6 +205,8 @@ fn codex_idle_timeout_tracks_verified_activity_even_when_the_stage_repeats() -> 
 
 #[test]
 fn rejects_replaced_subdirectory_even_in_same_worktree() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let scratch = tempdir()?;
     repo(scratch.path(), "default")?;
     let nested = scratch.path().join("frontend");
@@ -218,6 +228,8 @@ fn rejects_replaced_subdirectory_even_in_same_worktree() -> Result<()> {
 
 #[test]
 fn named_questions_cannot_be_redirected_to_another_cli() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let scratch = tempdir()?;
     repo(scratch.path(), "project")?;
     let workspace = Workspace::open(scratch.path())?;

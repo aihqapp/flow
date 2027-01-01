@@ -32,6 +32,7 @@ pub(crate) enum Workspace {
     Ask,
     Computer,
     Float,
+    Google,
 }
 
 impl Workspace {
@@ -48,6 +49,7 @@ impl Workspace {
             Self::Ask => "ask",
             Self::Computer => "computer",
             Self::Float => "float",
+            Self::Google => "google",
         };
         // The workspace owns its window lifetime independently of the voice tray.
         let _workspace = std::process::Command::new(&exe)
@@ -83,6 +85,7 @@ fn flow_menu(view: &TrayView) -> Vec<rune::TrayItem> {
         TrayItem::action("flow-ask", "Flow Ask"),
         TrayItem::action("flow-computer", "Computer Use"),
         TrayItem::action("flow-float", "Start on desktop"),
+        TrayItem::action("flow-google", "Google sync"),
         TrayItem::Separator,
     ];
     items.extend(view.menu());
@@ -109,6 +112,9 @@ def stage(dest: Path) -> None:
         }))
         .child(nav_slot(p, "nav-computer", &icons::HAND, "Computer Use", false, |_, _| {
             Workspace::Computer.open();
+        }))
+        .child(nav_slot(p, "nav-google", &icons::SPARKLES, "Google sync", false, |_, _| {
+            Workspace::Google.open();
         }))'''),
         # Both tray creation and subsequent recording/model updates rebuild the menu.
         (host, "view.menu()", 2, "flow_menu(&view)"),
@@ -116,6 +122,7 @@ def stage(dest: Path) -> None:
         (host, "        rune::TrayEvent::Menu(id) => match TrayCommand::from_id(&id) {", 1, '''        rune::TrayEvent::Menu(id) if id == "flow-ask" => Workspace::Ask.open(),
         rune::TrayEvent::Menu(id) if id == "flow-computer" => Workspace::Computer.open(),
         rune::TrayEvent::Menu(id) if id == "flow-float" => Workspace::Float.open(),
+        rune::TrayEvent::Menu(id) if id == "flow-google" => Workspace::Google.open(),
         rune::TrayEvent::Menu(id) => match TrayCommand::from_id(&id) {'''),
     ]:
         if path not in changes:
