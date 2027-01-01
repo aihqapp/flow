@@ -32,6 +32,29 @@ demonstrations, research and prototype results separate from Flow behavior.
   `main`. If rules cannot be verified, pause before proceeding. Obtain
   explicit approval for any specific rule bypass.
 
+## Default pull request workflow
+
+For reviewed Flow PRs you prepare for `main`, unless the user directs otherwise:
+
+1. Push the reviewed commit and open the PR so hosted CI starts immediately.
+   Verify the PR head matches the reviewed SHA. Keep drafts, third-party
+   submissions and work awaiting a decision out of this workflow.
+2. For app changes, run the local checks and build a clean export of that
+   SHA with `desktop/build.sh` while CI runs. Verify the bundle and upgrade
+   signing identity before replacing the user's existing Flow Voice.app in
+   Applications. Quit normally when idle, preserve settings and permissions,
+   then launch that same installed path and verify the changed behavior.
+   Leave the running app alone for documentation-only changes.
+3. Once review and local checks pass, enable GitHub auto-merge on the PR
+   with a merge commit and `--match-head-commit` set to the reviewed SHA.
+   Verify auto-merge is enabled or the PR has merged. Keep all required
+   checks and protections in place. Disable pending auto-merge before
+   pushing revisions, then review and verify the new head again.
+4. Report the installed revision, local results and PR link without waiting
+   for hosted CI. Distinguish queued from merged. If checks fail, investigate
+   before merging. Remove temporary builds and worktrees. Do not reinstall
+   after merge when the production files are unchanged.
+
 ## Agent skills
 
 - Split independent files across parallel agents. Assign each file one owner,
