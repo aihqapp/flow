@@ -52,32 +52,47 @@ namespace Flow {
         }
         void PlanWorkflow() {
             string goalText = input.Text.Trim();
-            if (!Apps || !VisibleSession() || stage != Stage.Idle) return;
+            if (!Apps || !VisibleSession() || stage != Stage.Idle || recording != null) return;
             if (windows.Items.Count == 0 || goalText.Length == 0 || NativeControls.Sensitive(goalText)) {
                 status.Text = "Select windows and enter a non-sensitive task with window numbers."; return;
             }
+            handsFree.IsChecked = false;
             Silence();
             ReviewDesktop("Send only this instruction to Codex for planning? Provider quota may apply. No screenshots or control values are included.\n\n" + goalText,
-                "Share instruction", delegate {
-                    Change(Stage.Working, "Planning with Codex…");
-                    int stamp = ++turn;
-                    helper = Bridge.Run(new { op="workflow", goal=goalText, share=true }, item => {
-                        if (stamp != turn || !VisibleSession()) return;
-                        var values = Bridge.Get(item,"steps") as object[];
-                        Reset("Cannot plan this task. Check the Codex selection and sign-in.");
-                        if (Bridge.Text(item,"event") == "workflow" && values != null)
-                            StartWorkflow(values.Select(value => value as string).ToArray(), true);
-                    }, error => { if (turn == stamp) Reset(error ?? "No plan returned."); });
-                });
+                "Share instruction", delegate { RequestWorkflow(goalText, null, null); });
         }
-        void StartWorkflow(string[] lines, bool proposed) {
+        void RequestWorkflow(string goalText, DesktopWindow source, byte[] png) {
+            object image = null;
+            if (source != null) {
+                int number = windows.Items.IndexOf(source) + 1;
+                if (number < 1 || !source.Valid()) { DesktopEnd(Lost); return; }
+                image = new { window=number, share=true, png=Convert.ToBase64String(png) };
+            }
+            response.Clear();
+            Change(Stage.Working, "Planning with Codex…");
+            int stamp = ++turn;
+            helper = Bridge.Run(new { op="workflow", goal=goalText, share=true, image }, item => {
+                if (stamp != turn || !VisibleSession()) return;
+                var values = Bridge.Get(item,"steps") as object[];
+                Reset("Cannot plan this task. Check the Codex selection and sign-in.");
+                if (Bridge.Text(item,"event") == "workflow" && values != null)
+                    StartWorkflow(values.Select(value => value as string).ToArray(), true, source);
+            }, error => { if (turn == stamp) Reset(error ?? "No plan returned."); });
+        }
+        void StartWorkflow(string[] lines, bool proposed, DesktopWindow source = null) {
             var steps = lines.Length <= 8 ? lines.Select(ParseStep).ToArray() : new Step[0];
             if (steps.Length == 0 || steps.Any(s => s == null) || steps.Take(steps.Length-1).Any(s => s.To != null)) {
                 response.Clear();
                 DesktopEnd("Use up to eight supported steps with window numbers. A transfer must come last.");
                 return;
             }
+            // Refuse the whole proposal before any earlier step can change
+            // focus or geometry if a later target disappeared during review.
+            Func<bool> valid = () => (source == null || source.Valid()) &&
+                steps.All(s => s.Window.Valid() && (s.To == null || s.To.Valid()));
+            if (!valid()) { DesktopEnd(Lost); return; }
             Action run = delegate {
+                if (!valid()) { DesktopEnd(Lost); return; }
                 response.Clear();
                 input.Clear();
                 lastWorkflow = null;

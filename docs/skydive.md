@@ -80,6 +80,17 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**1 January 2027 · Windows 0.1.18.** The signed-in Codex CLI recognized
+two labeled shapes on a generated image. A second request used the label
+under the blue shape to propose a search in window 1 and focus on window 2.
+The installed helper repeated both checks after the MSI upgrade. Separately,
+the packaged workspace ran a reviewed live text plan across disposable
+WinForms and WPF windows. A mock image planner exercised the preview,
+approval and local OCR path on a painted board. No live desktop image
+went to the provider. Plans stay within eight supported operations on
+selected windows. A final field replacement needs its own confirmation.
+General autonomous control and spoken cross-app follow-ups remain open.
+
 **1 January 2027 · Windows 0.1.16 development package.** One approved
 sequence listed controls in a WinForms app, maximized and restored a WPF
 window and focused the first app. The progress question recalled the

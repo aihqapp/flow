@@ -1,11 +1,17 @@
 ﻿# Run in a fresh PowerShell process. Target only the bundled workspace launched here.
-param([Parameter(Mandatory)][string]$Layout,[switch]$WpfDestination)
+param([Parameter(Mandatory)][string]$Layout,[switch]$WpfDestination,[switch]$LiveCodexWorkflow)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $bin = (Resolve-Path -LiteralPath $Layout).Path
 $base = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $qa = Join-Path $base ("Flow café " + [guid]::NewGuid())
 $p = $null
+if ($LiveCodexWorkflow) {
+    # Only the fixed text instruction below may leave the fixture. Stop
+    # before image tests and do not send editor contents or window titles.
+    $cliHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
+    $cliBin = Split-Path (Get-Command codex.exe -CommandType Application | Select-Object -First 1).Source
+}
 function Wait-Until($Condition,$Label) {
     $deadline = [datetime]::UtcNow.AddSeconds(14)
     while (!( & $Condition )) {
@@ -132,7 +138,20 @@ class Demo {
         if($LASTEXITCODE){ throw 'Compilation failed' }
         $children+=Start-Process -FilePath "$qa\Fixture$item.exe" -ArgumentList $item -PassThru
     }
-    $p=& "$PSScriptRoot/windows-visual-fixture.ps1" -Layout $bin -Scratch $qa
+    if ($LiveCodexWorkflow) {
+        $env:APPDATA="$qa\AppData\Roaming"
+        $env:LOCALAPPDATA="$qa\AppData\Local"
+        $start=[Diagnostics.ProcessStartInfo]::new("$bin\FlowWorkspace.exe","computer")
+        $start.UseShellExecute=$false
+        $start.EnvironmentVariables["PATH"]="$cliBin;$env:WINDIR\System32;$env:WINDIR"
+        $start.EnvironmentVariables["CODEX_HOME"]=$cliHome
+        $start.EnvironmentVariables.Remove("CODEX_API_KEY")
+        $start.EnvironmentVariables.Remove("OPENAI_API_KEY")
+        foreach ($dir in $env:APPDATA,$env:LOCALAPPDATA) { $null=[IO.Directory]::CreateDirectory($dir) }
+        $p=[Diagnostics.Process]::Start($start)
+    } else {
+        $p=& "$PSScriptRoot/windows-visual-fixture.ps1" -Layout $bin -Scratch $qa
+    }
     $children+=$p
     foreach($child in $children){ Wait-Until { $child.Refresh(); $child.MainWindowHandle -ne 0 } $child.ProcessName }
     Wait-Until { $p.Refresh(); $p.MainWindowTitle -eq 'Flow Computer Use' } 'Flow workspace'
@@ -169,10 +188,22 @@ class Demo {
     Wait-Until { (Read-Result) -eq $verified } 'workflow recall'
     'PASS local multi-window geometry, context and whole-plan rejection'
     Focus-Fixture $p
-    Set-Field 'Computer instruction' 'Arrange selected windows 1 and 2'
+    if ($LiveCodexWorkflow) {
+        Set-Field 'Computer instruction' 'Maximize window 1, restore window 1, then list controls in window 2.'
+    } else {
+        Set-Field 'Computer instruction' 'Arrange selected windows 1 and 2'
+    }
     Press-Control 'Plan with AI'
     Wait-Until { (Find-Control 'Share instruction').Current.IsEnabled } 'AI sharing'
     Press-Control 'Share instruction'
+    if ($LiveCodexWorkflow) {
+        $deadline=[datetime]::UtcNow.AddSeconds(95)
+        while (!(Find-Control 'Run workflow')) {
+            if (Find-Control 'Cannot plan this task. Check the Codex selection and sign-in.') {throw 'Live plan rejected'}
+            if ($p.HasExited -or [datetime]::UtcNow -gt $deadline) {throw 'Live plan unavailable'}
+            Start-Sleep -Milliseconds 200
+        }
+    }
     Approve-Step 'Run workflow' $children[0]
     Wait-Until { Find-Control 'Workflow complete' } 'AI workflow'
     Remove-Item -LiteralPath "$qa/running"
@@ -189,6 +220,7 @@ class Demo {
     Wait-Until { (Read-Result).Contains('Verified Edit') } 'verified write'
     if((Read-Changes) -ne 'Unchanged|Blue café 417'){throw 'Destination mismatch'}
     'PASS two-app transfer'
+    if ($LiveCodexWorkflow) { return }
     if($WpfDestination){
         foreach($row in @(@('Toggle Reviewed','Verified Toggle'),@('Select More','Verified Select'),@('Expand Colour','Verified Expand'))){
             Focus-Fixture $p

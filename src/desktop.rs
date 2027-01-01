@@ -57,6 +57,7 @@ enum Request {
     Workflow {
         goal: String,
         share: bool,
+        image: Option<workflow::ReviewedImage>,
     },
     #[cfg(windows)]
     Visual {
@@ -464,7 +465,7 @@ fn handle(request: Request) -> Result<Value> {
             crate::isolated::login::change(&action, confirm)
         }
         #[cfg(windows)]
-        Request::Workflow { goal, share } => workflow::plan(&goal, share),
+        Request::Workflow { goal, share, image } => workflow::plan(&goal, share, image),
         #[cfg(windows)]
         Request::Visual {
             question,

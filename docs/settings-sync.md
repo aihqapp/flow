@@ -29,11 +29,15 @@ minute. Pause or close the workspace to stop. A conflict pauses sync.
 Resolve conflicting settings on the Mac before retrying. If the account
 has only a legacy v1 file, migrate it by syncing on a Mac first.
 
-Windows sync covers a subset of writable sound, dictation, formatting,
-shortcut mode and Labs preferences. It excludes shortcut keys, usage totals,
-prompts, writing modes, history, permissions and credentials. The read-only
-schema check validates modes, prompts, deletions and aggregate usage without
-displaying their contents. Each computer updates only its own v2 replica.
+Windows sync covers supported sound, dictation, formatting, shortcut mode
+and Labs preferences, typing speed, volume, global and per-app modes,
+vocabulary, corrections and custom prompt text. Open **Synced prompts and
+usage** after syncing to manage prompts and view Mac totals. A prompt edit
+or deletion can reach other devices on the next sync. Mac style metadata
+survives edits but the Windows engine does not apply those presets. Windows
+does not yet contribute usage totals or run Transform from this library.
+Shortcut keys, history, permissions, provider settings, commands and credentials
+stay local. Each computer updates only its own v2 replica.
 The Windows checkpoint and local preference backup use current-user DPAPI.
 A successful read-only check does not verify a live two-way transfer.
 
@@ -255,5 +259,5 @@ current settings, so check the account before proceeding.
 - macOS may request Keychain access again after a local signing change.
   Only approve prompts for the expected installed app and Google sign-in
   item. Keychain operations run outside the UI thread.
-- Sync across two physical Macs is a separate acceptance check. Windows
-  desktop support is still pending.
+- Sync across two physical Macs and live Mac-to-Windows convergence remain
+  separate acceptance checks.

@@ -26,13 +26,14 @@ BLOCKED needs a resource or authorization. NOT TESTED makes no claim.
 | Selectable formatted Ask answers, tables, code, streaming and passage highlighting | PASS x64 fixtures | NOT TESTED | NOT TESTED |
 | Selected image preview, cancellation and reply with disposable CLI | PASS x64 | NOT TESTED | NOT TESTED |
 | Multi-window control listing, maximize, restore and focus | PASS x64 WinForms and WPF | NOT TESTED | NOT TESTED |
-| Google callback validation and v2 preference merge | PASS offline | NOT TESTED | NOT TESTED |
+| Google callback validation and v2 preference merge | PASS synthetic and live read-only | NOT TESTED | NOT TESTED |
 | Selected read-only window OCR and text location | PASS x64 painted text | NOT TESTED | NOT TESTED |
 | Reviewed UI Automation field transfer between selected apps, stale field and delayed Stop | PASS x64 WinForms | NOT TESTED | NOT TESTED |
 | Complete formatting, interview with live provider and voice interruption | FAIL | NOT TESTED | FAIL |
 | Reviewed browser and native button through installed workspace | PASS x64 fixtures | NOT TESTED | FAIL |
 | Complete floating conversation and general app actions | FAIL | NOT TESTED | FAIL |
-| Live providers, AI transforms and Google sync | BLOCKED opt-in | BLOCKED opt-in | BLOCKED opt-in |
+| Live Codex synthetic visual recognition and planning | PASS x64 | NOT TESTED | NOT TESTED |
+| Live two-way Google sync and AI transforms | NOT TESTED | BLOCKED opt-in | BLOCKED opt-in |
 | Home and usage workspace UI | FAIL | NOT TESTED | FAIL |
 | Reviewed native button, stale approval and sensitive targets | PASS limited Win32 fixture | NOT TESTED | FAIL no controller |
 | Browser helper with disposable local pages | PASS visible Chromium | NOT TESTED | NOT TESTED |
@@ -92,8 +93,11 @@ app and check the window numbers. Each inspection shows the target title.
 Review the selected window, field and proposed value before approving.
 Keep the mouse and keyboard still during dispatch. Stop clears the list.
 
-- **Codex account** offers a separate browser sign-in for isolated tasks on
-  Windows when the usual temporary authentication link is unavailable.
+- Windows uses the signed-in Codex CLI by default. Codex resolves its own
+  session without a temporary authentication link. Flow runs ephemeral
+  read-only requests in a disposable directory with user config, rules,
+  hooks, plugins and memory disabled. **Codex account** optionally selects
+  a separate account for these tasks.
   This uses a private Codex home and the operating system keyring. The
   normal Ask account remains separate. Sign out in the same menu to
   restore the original authentication path. Test this boundary with
@@ -101,7 +105,15 @@ Keep the mouse and keyboard still during dispatch. Stop clears the list.
 - **Ask about image** previews one still of the selected read-only app.
   Inspect it for sensitive information. Sharing sends the reviewed image
   and question to the selected Codex CLI in an isolated session. Responses
-  are text only. Live visual accuracy remains unverified.
+  are text only. **Plan from image** shares one separately reviewed still
+  for planning. Inspect the proposed operations before running them.
+  A synthetic two-shape image passed live recognition and label-based
+  planning. This does not establish general accuracy on arbitrary desktops.
+  For an opt-in live text workflow run `scripts/windows-desktop-smoke.ps1
+  LAYOUT -WpfDestination -LiveCodexWorkflow`. It uses provider quota and
+  stops before any image cases. Run the default fixture separately.
+  Use `pwsh -File scripts/windows-live-visual.ps1 -Layout LAYOUT -Live`
+  for two quota-consuming checks with a generated image only.
 - Type `List controls in 1 then maximize 2 then restore 2 then focus 1`.
   The editor reviews the whole sequence. Floating local sequences run
   directly. A final field replacement has separate confirmation. Use

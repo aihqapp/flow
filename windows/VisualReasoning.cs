@@ -13,9 +13,9 @@ namespace Flow
             if (!Apps || !VisibleSession() || stage != Stage.Idle || recording != null) return;
             handsFree.IsChecked = false;
             Silence();
-            ReviewDesktop("Use a separate Codex login for isolated tasks, including visual questions, plans and rewrites? " +
-                "Sign in through your browser. Flow uses the Windows credential store. Your normal CLI and Ask account stay unchanged. " +
-                "Signing out restores the original authentication method.", "Sign in", delegate { ChangeAccount("login"); });
+            ReviewDesktop("Flow uses your existing Codex CLI login by default. Choose Discard to keep your current setup. " +
+                "An optional separate account for visual questions, plans and rewrites opens your browser and uses the Windows credential store. " +
+                "Your normal CLI and Ask account stay unchanged.", "Sign in separately", delegate { ChangeAccount("login"); });
             int stamp = generation;
             decisions.Children.Add(Kit.Btn("Sign out", delegate {
                 if (generation != stamp || !VisibleSession() || stage != Stage.Review) return;
@@ -39,10 +39,19 @@ namespace Flow
 
         void AskWindowImage()
         {
+            CaptureImage(false);
+        }
+
+        void CaptureImage(bool planning)
+        {
             if (!Apps || !VisibleSession() || stage != Stage.Idle || recording != null) return;
             var window = windows.SelectedItem as DesktopWindow;
             if (window == null) { status.Text = "Add a window first."; return; }
             string question = input.Text.Trim();
+            if (planning && question.Length == 0) {
+                status.Text = "Enter a task for this window. Use numbers for other selected windows.";
+                return;
+            }
             if (question.Length == 0)
                 question = "Explain what this window shows and how its visible elements relate.";
             if (NativeControls.Sensitive(question)) {
@@ -55,22 +64,25 @@ namespace Flow
                 "Only choose a read-only window without private data. Review the image before sharing.\n\n" + question,
                 "Capture preview", delegate {
                     OnWindow(window, active => WindowVision.Snapshot(window.Handle, active),
-                        png => ReviewImage(window, question, png));
+                        png => ReviewImage(window, question, png, planning));
                 });
         }
 
-        void ReviewImage(DesktopWindow window, string question, byte[] png)
+        void ReviewImage(DesktopWindow window, string question, byte[] png, bool planning)
         {
             BitmapFrame frame;
             try {
                 using (var stream = new MemoryStream(png, false))
                     frame = BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
             } catch (Exception) { DesktopEnd("Cannot display the image. Nothing shared."); return; }
-            ReviewDesktop("Share this still of " + window.Description + " and this question once with Codex? " +
-                "Check the entire image for private data. May use provider quota. No actions will run.\n\n" + question,
-                "Share with Codex", delegate {
+            string review = planning ? "Share this numbered still and task once with Codex to propose steps? Review the plan before anything runs."
+                : "Share this still and question once with Codex? No actions will run.";
+            ReviewDesktop(review + "\n" + window.Description +
+                "\nCheck the entire image for private data. May use provider quota.\n\n" + question,
+                planning ? "Share for planning" : "Share with Codex", delegate {
                     if (!window.Valid()) { DesktopEnd(Lost); return; }
-                    SendImage(question, png);
+                    if (planning) RequestWorkflow(question, window, png);
+                    else SendImage(question, png);
                 });
             var preview = new Image { Source = frame, MaxWidth = 200, MaxHeight = 108,
                 ToolTip = new Image { Source = frame, MaxWidth = SystemParameters.WorkArea.Width * 0.85,
@@ -91,7 +103,7 @@ namespace Flow
                     bool ok = Bridge.Text(item, "event") == "visual";
                     Reset(ok ? "Codex · Interpretation of one still" : "Visual question failed");
                     response.Text = ok ? Bridge.Text(item, "text") :
-                        "Check the Codex provider selection and image support. Use Codex account for a separate Windows login.";
+                        "Check the Codex provider selection, CLI connection and image support.";
                     response.ScrollToHome();
                 }, error => {
                     if (turn == stamp) Reset(error ?? "No visual reply received.");

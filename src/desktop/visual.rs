@@ -9,7 +9,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-fn validate(question: &str, png: &str, share: bool) -> Result<()> {
+pub(super) fn validate(question: &str, png: &str, share: bool) -> Result<()> {
     ensure!(share, "Image sharing requires confirmation.");
     ensure!(words(question)?.len() <= 16_384, "Question too long.");
     let bytes = STANDARD.decode(png).context("Invalid image")?;

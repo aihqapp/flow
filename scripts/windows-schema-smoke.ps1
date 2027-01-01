@@ -38,6 +38,13 @@ $records['one']=$parse.Invoke($null,@($first))
 $summary=Read-Summary
 if ($summary -notlike '*Settings 3*Windows allowlist 1*Prompts 1*Modes 1*Deletions 0*Home sources 1*Legacy totals 1*Conflicts 0') { throw 'Incorrect single replica' }
 $records['two']=$parse.Invoke($null,@($second))
+$totals=$assembly.GetType('Flow.GoogleSync',$true).GetMethod('Totals',$static)
+$combined=$totals.Invoke($null,@($records))
+if($combined.words -ne 51 -or $combined.audioMs -ne 12012 -or $combined.dictations -ne 1) { throw 'Repeated source counted twice' }
+$records['two']=$parse.Invoke($null,@($second.Replace('"source":"'+$a+'"','"source":"'+$b+'"')))
+$combined=$totals.Invoke($null,@($records))
+if($combined.words -ne 60 -or $combined.audioMs -ne 24012 -or $combined.dictations -ne 2) { throw 'Independent sources not summed' }
+$records['two']=$parse.Invoke($null,@($second))
 if ((Read-Summary) -notlike '*Prompts 0*Modes 0*Deletions 2*Home sources 1*Legacy totals 1*Conflicts 1') { throw 'Concurrent edits, deletion or usage deduplication failed' }
 $records['two']=$parse.Invoke($null,@($second.Replace('false','true')))
 if ((Read-Summary) -notlike '*Conflicts 0') { throw 'Equal concurrent writes conflict' }
@@ -46,6 +53,9 @@ $records['two']=$parse.Invoke($null,@($concurrent))
 if ((Read-Summary) -notlike '*Deletions 1*Conflicts 2') { throw 'Unseen prompt deletion silently won' }
 $disagree=$second.Replace('"usage":','"oldFlowV1":{"words":43,"audioMs":12},"usage":')
 $records['two']=$parse.Invoke($null,@($disagree))
+$blocked=$false
+try { $null=$totals.Invoke($null,@($records)) } catch { $blocked=$_.Exception.GetBaseException().GetType().Name -eq 'SyncError' }
+if(!$blocked){throw 'Ambiguous legacy totals exported'}
 if ((Read-Summary) -notlike '*Legacy totals 2*Conflicts 2') { throw 'Conflicting old totals merged' }
 $records.Remove('two') | Out-Null
 foreach($invalid in @($first.Replace('lowercase','shell'),$first.Replace('"percent":99','"percent":101'),

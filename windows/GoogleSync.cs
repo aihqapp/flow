@@ -9,7 +9,7 @@ using Map = System.Collections.Generic.Dictionary<string,object>;
 
 namespace Flow {
     // A Windows subset of PortableProfile. Never treat an unavailable key as a deletion.
-    internal sealed class GoogleSync {
+    internal sealed partial class GoogleSync {
         const string Flags = "sound_effects pause_browser_media double_tap_lock double_tap_only cjk_spacing clean_up_what_i_say "
             +"release_microphone_while_idle avoid_bluetooth_microphone labs.live_text labs.faster_live_text "
             +"labs.only_my_languages labs.spoken_formatting labs.spoken_symbols labs.filler_words labs.tech_words "
@@ -26,6 +26,7 @@ namespace Flow {
                 var key=(string)item["key"];
                 if(!Object.Equals(Bridge.Get(item,"available"),true) || !Object.Equals(Bridge.Get(item,"writable"),true)) continue;
                 object value=Bridge.Get(item,"value");
+                ReadExtra(key,value);
                 if(value is bool && Flags.Split(' ').Contains(key)) Local.Add(key,value);
                 if(value is string && Choices.Split(' ').Contains(key)) {
                     var options=Bridge.Get(item,"choices") as object[];
@@ -243,7 +244,7 @@ namespace Flow {
                     else if(key=="global" || key.StartsWith("mode/",StringComparison.Ordinal)) modes++;
                     else {
                         settings++;
-                        if(Flags.Split(' ').Contains(key) || Choices.Split(' ').Contains(key)) compatible++;
+                        if(Portable(key) && key!="modeOrder") compatible++;
                     }
                 }
                 return "Drive v2 records "+devices.Count+" · Settings "+settings+" · Windows allowlist "+compatible+
@@ -253,25 +254,33 @@ namespace Flow {
         }
 
         internal void Merge(string device,Map baseline,Dictionary<string,Map> records) {
-            var sources=new HashSet<Guid>();
+            Audit(records);
+            Prior=baseline;
+            CarryStyles(baseline);
             var mine=new Map();
             Baseline=new Map(baseline);
             foreach(var record in records) {
                 var data=record.Value;
                 string who=(string)data["device"];
-                Check((int)data["format"]==2 && sources.Add(Guid.ParseExact(who,"D")));
                 var edits=(Map)data["edits"];
-                Check(edits.Count<=4096);
-                foreach(var pair in edits) Validate((Map)pair.Value,who);
-                if(who==device) {
+                if(Guid.Parse(who)==Guid.Parse(device)) {
+                    Check(who==device);
                     // This installation never creates other fields. Refuse to rewrite unexpected data.
-                    Check(data.Count==3 && edits.Keys.All(k=>Flags.Split(' ').Contains(k)||Choices.Split(' ').Contains(k)));
+                    Check(data.Count==3 && edits.Keys.All(Portable));
                     mine=new Map(edits); FileId=record.Key;
                 }
             }
             Outgoing.Add("device",device); Outgoing.Add("format",2); Outgoing.Add("edits",mine);
-            foreach(var pair in Local) {
-                string key=pair.Key,type=pair.Value is bool?"flag":"choice";
+            var keys=Local.Keys.Union(records.Values.SelectMany(r=>((Map)r["edits"]).Keys))
+                .Union(baseline.Keys).Distinct().OrderBy(k=>k=="modeOrder"?1:0).ToList();
+            Target=new Map(Local);
+            foreach(var key in keys) {
+                bool mode=key.StartsWith("mode/",StringComparison.Ordinal);
+                bool named=mode || (Prompts!=null && IsPrompt(key));
+                if(!Local.ContainsKey(key) && !(mode && Local.ContainsKey("modeOrder")) &&
+                    !(IsPrompt(key) && Prompts!=null)) continue;
+                object local=Bridge.Get(Local,key);
+                var type=Kind(key);
                 var previous=(Map)Bridge.Get(baseline,key);
                 var versions=records.Values.Select(r=>(Map)Bridge.Get(r["edits"],key)).Where(e=>e!=null).ToList();
                 var latest=Latest(versions);
@@ -279,23 +288,37 @@ namespace Flow {
                 foreach(var edit in latest) foreach(var count in Clock(edit))
                     if(!clock.ContainsKey(count.Key)||(int)clock[count.Key]<(int)count.Value) clock[count.Key]=count.Value;
                 Check(previous==null || Includes(clock,Clock(previous)));
-                object cloud=latest.Count==0 ? null : Raw(latest[0],type);
-                Check(latest.All(e=>Object.Equals(Raw(e,type),cloud)));
-                if(latest.Count>0) Check(type=="flag" ? cloud is bool : cloud is string && ((object[])choices[key]).Contains(cloud));
-                bool changed=previous!=null && !Object.Equals(Raw(previous,type),pair.Value);
-                bool newRemote=previous!=null && !Includes(Clock(previous),clock);
-                Check(!(changed && newRemote && !Object.Equals(cloud,pair.Value)));
-                bool write=latest.Count==0 || (changed && !Object.Equals(cloud,pair.Value));
-                var target=write ? pair.Value : cloud;
-                if(!Object.Equals(target,pair.Value)) Patch[key]=target;
+                object cloud=latest.Count==0 ? null : Contents(latest[0],type);
+                Check(latest.All(e=>SameValue(Contents(e,type),cloud)));
+                if(latest.Count>0) {
+                    if(choices.ContainsKey(key)) Check(((object[])choices[key]).Contains(cloud));
+                    if(type=="number") Check(Numeric(key,cloud));
+                }
+                bool changed=previous!=null ? !SameValue(Contents(previous,type),local)
+                    : named && baseline.Count!=0 && local!=null;
+                bool remote=previous==null ? latest.Count>0 : !Includes(Clock(previous),clock);
+                Check(!(changed && remote && !SameValue(cloud,local)));
+                bool write=latest.Count==0 || (changed && !SameValue(cloud,local));
+                object target=write ? local : cloud;
+                if(key=="modeOrder") {
+                    var remaining=new SortedSet<string>(Target.Keys.Where(k=>k.StartsWith("mode/",StringComparison.Ordinal)).Select(k=>k.Substring(5)),StringComparer.Ordinal);
+                    var order=Strings(target).Concat(Strings(local)).Where(n=>remaining.Remove(n)).ToList();
+                    order.AddRange(remaining);
+                    if(!SameValue(order.ToArray(),target)) { target=order.ToArray(); write=true; }
+                }
+                if(target==null) Target.Remove(key); else Target[key]=target;
+                if(!SameValue(target,local)) Patch[key]=target;
                 if(write) {
                     clock[device]=1+Convert.ToInt32(Bridge.Get(clock,device));
                     Check(clock.Count<=128 && (int)clock[device]<=1000000000);
                 }
-                var next=new Map {{"value",new Map {{type,new Map {{"_0",target}}}}},{"seen",clock}};
+                var next=new Map {{"seen",clock}};
+                if(target!=null) next["value"]=new Map {{type,new Map {{"_0",target}}}};
+                Preference(key,(Map)Bridge.Get(next,"value"));
                 Baseline[key]=next;
                 if(write) { mine[key]=next; Publish=true; }
             }
+            Check(mine.Count<=4096);
         }
 
         // Match SettingsStore's bundled CLI boundary. No path or command is supplied by Drive.
@@ -320,35 +343,41 @@ namespace Flow {
             }
         }
         internal static bool Equal(Map a,Map b) {
-            return a.Count==b.Count && a.All(pair=>b.ContainsKey(pair.Key)&&Object.Equals(pair.Value,b[pair.Key]));
+            return SameValue(a,b);
         }
         internal void Exchange(GoogleDrive drive,Map state,CancellationToken stop,Action<Map> backup) {
             var versions=drive.List();
             var records=versions.Keys.ToDictionary(k=>k,k=>drive.Fetch(k));
             Merge((string)state["device"],(Map)state["baseline"],records);
-            if(Publish||Patch.Count>0) {
-                Check(versions.SequenceEqual(drive.List()));
-                Check(Equal(Local,new GoogleSync(Settings()).Local));
-            }
+            var patch=HostPatch();
+            var totals=Totals(records);
+            Check(versions.SequenceEqual(drive.List()));
+            stop.ThrowIfCancellationRequested();
+            if(Publish||Patch.Count>0) Check(Unchanged());
             if(Publish) {
                 Check(FileId!=null || versions.Count<64);
+                stop.ThrowIfCancellationRequested();
                 var id=drive.Publish(FileId,Outgoing);
                 var updated=drive.List();
                 Check((FileId==null ? !versions.ContainsKey(id) : id==FileId) && updated.ContainsKey(id)
                     && versions.Where(p=>p.Key!=id).SequenceEqual(updated.Where(p=>p.Key!=id)));
                 var confirmed=drive.Fetch(id);
-                Check(GoogleDrive.Json(confirmed)==GoogleDrive.Json(Outgoing));
+                Check(Equal(confirmed,Outgoing));
+                versions=updated;
             }
             if(Patch.Count>0) {
                 stop.ThrowIfCancellationRequested();
-                Check(Equal(Local,new GoogleSync(Settings()).Local));
-                backup(Local);
+                Check(versions.SequenceEqual(drive.List()));
+                Check(Unchanged());
+                backup(Backup());
                 stop.ThrowIfCancellationRequested();
-                Settings(Patch);
-                var expected=new Map(Local);
-                foreach(var pair in Patch) expected[pair.Key]=pair.Value;
-                Check(Equal(expected,new GoogleSync(Settings()).Local));
+                if(patch.Count>0) Settings(patch);
+                var applied=new GoogleSync(Settings());
+                applied.CarryStyles(Baseline);
+                Check(Equal(HostOnly(Target),applied.Local));
             }
+            if(Prompts!=null) state["prompts"]=Target.Where(p=>IsPrompt(p.Key)).ToDictionary(p=>p.Key.Substring(7),p=>p.Value);
+            state["usage"]=totals;
             state["baseline"]=Baseline;
         }
     }

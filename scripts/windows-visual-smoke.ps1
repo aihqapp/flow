@@ -31,3 +31,20 @@ foreach ($case in 'discard','share','pause') {
     }
 }
 'PASS visual preview, discard, isolated image request, reply and cancellation'
+Focus-Fixture $p
+Set-Field 'Computer instruction' 'Locate the notebook on this board'
+Press-Control 'Plan from image'
+Approve-Step 'Capture preview' $Board
+Wait-Until { (Find-Control 'Share for planning').Current.IsEnabled } 'plan preview'
+Focus-Fixture $p
+if ([IO.File]::ReadAllText($requests) -ne 'xx') {throw 'Image plan sent without approval'}
+Press-Control 'Share for planning'
+Wait-Until { (Find-Control 'Run workflow').Current.IsEnabled } 'image plan review'
+if (!(Read-Result).Contains('find Notebook') -or [IO.File]::ReadAllText($requests) -ne 'xxx') {
+    throw 'Unexpected visual proposal'
+}
+Approve-Step 'Run workflow' $Board
+Wait-Until { Find-Control 'Workflow complete' } 'image workflow'
+Remove-Item -LiteralPath "$qa/running"
+if (!(Read-Result).Contains('Blue Notebook 417')) {throw 'Image plan did not locate the verified text'}
+'PASS separate image sharing, plan review and local OCR execution'

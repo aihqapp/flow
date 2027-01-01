@@ -5,7 +5,7 @@ $flow=(Resolve-Path -LiteralPath "$Layout\flow.exe").Path
 $base=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $qa=Join-Path $base ("Flow private "+[guid]::NewGuid())
 $profileDir="$qa\AppData\Local\FlowIsolatedCodex"
-function Request($Body) {
+function Request($Body,[switch]$Existing) {
     $start=[Diagnostics.ProcessStartInfo]::new($flow,"desktop")
     $start.UseShellExecute=$false
     $start.RedirectStandardInput=$true
@@ -19,7 +19,7 @@ function Request($Body) {
     $start.EnvironmentVariables['LOCALAPPDATA']="$qa\AppData\Local"
     $start.EnvironmentVariables['FLOW_ENGINE_DIR']="$qa\engine"
     $start.EnvironmentVariables['CODEX_HOME']="$qa\original"
-    $start.EnvironmentVariables['CODEX_API_KEY']='synthetic-only'
+    if (!$Existing) { $start.EnvironmentVariables['CODEX_API_KEY']='synthetic-only' }
     $p=[Diagnostics.Process]::Start($start)
     try {
         $p.StandardInput.WriteLine(($Body | ConvertTo-Json -Compress))
@@ -46,6 +46,18 @@ class FakeCodex {
     static int Main(string[] args) {
         string qa = Path.GetDirectoryName(AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'));
         string home = Env("CODEX_HOME");
+        if (home == Path.Combine(qa,"original")) {
+            if (Env("CODEX_API_KEY") != null || Env("HOME") == qa || Env("HOME") == home ||
+                File.Exists(Path.Combine(Env("HOME"),"auth.json")) ||
+                File.ReadAllText(Path.Combine(home,"auth.json")) != "fixture-sentinel") return 5;
+            foreach (string arg in new[]{"exec","--ignore-user-config","--ignore-rules","--ephemeral",
+                "read-only","project_doc_max_bytes=0","skills.include_instructions=false",
+                "memories.use_memories=false","computer_use","hooks","plugins","shell_tool"})
+                if (Array.IndexOf(args,arg) < 0) return 6;
+            File.WriteAllText(args[Array.IndexOf(args,"--output-last-message")+1],"{\"steps\":[\"Focus 1\"]}");
+            File.AppendAllText(Path.Combine(qa,"calls"),"existing ");
+            return 0;
+        }
         if (home != Path.Combine(qa,@"AppData\Local\FlowIsolatedCodex\account") ||
             Env("HOME") == home || Env("HOME") == qa || Env("TMP") != Env("HOME") ||
             Env("CODEX_API_KEY") != null || File.Exists(Path.Combine(home,"auth.json")) ||
@@ -101,7 +113,8 @@ class FakeCodex {
     Remove-Item -LiteralPath "$profileDir\account\config.toml"
     $login.action='logout'
     if ((Request $login).action -ne 'logout' -or (Test-Path "$profileDir\enabled")) {throw 'Logout failed'}
-    if ([IO.File]::ReadAllText("$qa\calls") -ne 'login status exec exec logout ' -or
+    if ((Request $workflow -Existing).event -ne 'workflow') {throw 'Existing session not reused'}
+    if ([IO.File]::ReadAllText("$qa\calls") -ne 'login status exec exec logout existing ' -or
         [IO.File]::ReadAllText("$qa\original\auth.json") -ne 'fixture-sentinel') {throw 'Unexpected profile change'}
     'PASS isolated login, status, workflow and image use, config rejection and logout via mock CLI'
 } finally {

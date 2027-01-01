@@ -520,16 +520,23 @@ mod tests {
             (true, "test timed out"),
         ] {
             let (_dir, inherited) = native_fixture("inherit");
+            let mut received = 0;
             let error = capture_active(
                 inherited,
                 Duration::from_millis(200),
                 Duration::from_millis(400),
                 "test",
                 10,
-                |_| progress,
+                |bytes| {
+                    received += bytes.len();
+                    progress
+                },
             )
             .unwrap_err();
             assert_eq!(error.to_string(), expected);
+            if progress {
+                assert!(received > 1, "missing inherited writer output");
+            }
         }
     }
 

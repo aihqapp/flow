@@ -24,7 +24,9 @@ class VisualFixture {
             return 0;
         }
         File.AppendAllText(Path.Combine(folder, "requests"), "x");
-        if (!prompt.Contains("Explain this board")) return 3;
+        bool plan = prompt.Contains("Locate the notebook on this board");
+        if (plan && (!prompt.Contains("\"imageWindow\":1") || prompt.Contains("FixtureBoard"))) return 7;
+        if (!plan && !prompt.Contains("Explain this board")) return 3;
         using (var image = new Bitmap(args[index+1])) {
             if (image.Width < 350 || image.Height < 100 || image.Width < image.Height * 2) return 4;
             int dark = 0;
@@ -34,7 +36,8 @@ class VisualFixture {
             if (dark < 100) return 5;
         }
         if (prompt.Contains("pause")) System.Threading.Thread.Sleep(30000);
-        File.WriteAllText(args[output+1], "{\"text\":\"Wide board with dark marks above.\"}");
+        File.WriteAllText(args[output+1], plan ? "{\"steps\":[\"Find Notebook in 1\"]}" :
+            "{\"text\":\"Wide board with dark marks above.\"}");
         return 0;
     }
 }

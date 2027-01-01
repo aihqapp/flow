@@ -12,7 +12,7 @@ using Microsoft.Win32;
 using Map = System.Collections.Generic.Dictionary<string,object>;
 
 namespace Flow {
-    internal sealed class GooglePane : StackPanel {
+    internal sealed partial class GooglePane : StackPanel {
         const string Root=@"Software\aihqapp\Flow Workspace\Google";
         string verified;
         Map previous;
@@ -59,9 +59,10 @@ namespace Flow {
             Children.Add(Kit.Row(login,check,logout,cancel));
             Children.Add(new ScrollViewer { Content=status, VerticalScrollBarVisibility=ScrollBarVisibility.Auto, MaxHeight=120 });
             Children.Add(Kit.Label("Optional preference sync",16,true));
-            Children.Add(Kit.Label("After a successful check, you can opt into two-way sync for this workspace session. Only supported sound, dictation, formatting and Labs settings transfer. History, recordings, prompts, writing modes, shortcuts, usage totals and credentials stay out of transfers."));
+            Children.Add(Kit.Label("After a successful check, you can opt into two-way sync for this workspace session. Sync supported preferences, writing modes, app and site rules, vocabulary, corrections and custom prompt text. Mac style presets are preserved but do not run on Windows. View account usage totals from your Macs. Recordings, History, shortcut keys and credentials stay on device."));
             sync=Kit.Btn("Enable sync for this session",EnableSync);
-            Children.Add(Kit.Row(sync));
+            library=Kit.Btn("Synced prompts and usage",Library);
+            Children.Add(Kit.Row(sync,library));
             timer.Tick+=delegate { if(work==null && syncing) Start(null,true); };
             RefreshLink();
         }
@@ -82,6 +83,7 @@ namespace Flow {
             check.IsEnabled=!isolated&&work==null&&!syncing;
             logout.IsEnabled=linked&&work==null;
             sync.IsEnabled=linked&&verified!=null&&work==null;
+            library.IsEnabled=sync.IsEnabled;
             sync.Content=syncing ? "Pause sync" : "Enable sync for this session";
             cancel.IsEnabled=work!=null;
         }
@@ -168,13 +170,14 @@ namespace Flow {
             if(key!=verified) throw new SyncError("Google account changed. Check the connection again.");
             stop.ThrowIfCancellationRequested();
             var plan=new GoogleSync(GoogleSync.Settings());
-            if(previous!=null && GoogleSync.Equal(previous,plan.Local) && DateTime.UtcNow<nextCheck) return null;
             var state=Load(key)??new Map {{"device",Guid.NewGuid().ToString().ToUpperInvariant()},{"baseline",new Map()}};
+            plan.CarryStyles((Map)state["baseline"]);
+            plan.IncludePrompts((Map)Bridge.Get(state,"prompts")??new Map());
+            if(previous!=null && GoogleSync.Equal(previous,plan.Local) && DateTime.UtcNow<nextCheck) return null;
             Save(key,state);
             plan.Exchange(Connect(session,stop),state,stop,local=>Save(key+"-backup",local));
             Save(key,state);
-            previous=new Map(plan.Local);
-            foreach(var pair in plan.Patch) previous[pair.Key]=pair.Value;
+            previous=plan.Target;
             nextCheck=DateTime.UtcNow.AddMinutes(1);
             return "Synced "+plan.Local.Count+" preferences · "+plan.Patch.Count+" restored";
         }

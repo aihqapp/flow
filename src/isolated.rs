@@ -13,7 +13,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 #[cfg(windows)]
-use std::os::windows::fs::{OpenOptionsExt, symlink_file as symlink};
+use std::os::windows::fs::OpenOptionsExt;
 use std::{
     env,
     fs::{self, File},
@@ -169,6 +169,7 @@ pub(crate) fn request_for(
     let account: Option<&Path> = None;
     // An explicit key needs no access to the account file. Never copy
     // a refresh token into temporary storage to work around Windows policy.
+    #[cfg(unix)]
     if account.is_none()
         && home.join("auth.json").is_file()
         && env::var_os("CODEX_API_KEY").is_none_or(|key| key.is_empty())
@@ -212,6 +213,11 @@ pub(crate) fn request_for(
     .arg(&spec)
     .arg("--output-last-message")
     .arg(&response);
+    // Only exec receives this override. Login/logout always use Flow's account.
+    #[cfg(windows)]
+    if account.is_none() && env::var_os("CODEX_API_KEY").is_none_or(|key| key.is_empty()) {
+        existing_session(&mut cmd, &home);
+    }
     codex_model(&mut cmd, &home)?;
     for feature in [
         "shell_tool",
@@ -248,6 +254,28 @@ pub(crate) fn request_for(
         File::open(response).context("Missing Codex reply")?,
         64 * 1024,
     )
+}
+
+#[cfg(windows)]
+fn existing_session(cmd: &mut std::process::Command, home: &Path) {
+    // Let exec resolve credentials without linking or copying tokens.
+    // Paired with --ignore-user-config, --ignore-rules and --ephemeral.
+    cmd.env("CODEX_HOME", home).args([
+        "-c",
+        "skills.bundled.enabled=false",
+        "-c",
+        "skills.include_instructions=false",
+        "-c",
+        "memories.use_memories=false",
+        "-c",
+        "memories.generate_memories=false",
+        "--disable",
+        "external_agent_memory_import",
+        "--disable",
+        "computer_use",
+        "--disable",
+        "memories",
+    ]);
 }
 
 fn environment(

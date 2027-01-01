@@ -97,3 +97,62 @@ foreach($badPage in @('{"files":[],"nextPageToken":"loop"}','{"files":[],"incomp
     if(!$blocked){throw 'Invalid listing accepted'}
 }
 'PASS paginated listings, incomplete and repeated page refusal, sanitized Google failures'
+# Round trip through the real serializer to catch CLR array and number changes.
+$serialize=$drive.GetMethod('Json',$static)
+$include=$sync.GetMethod('IncludePrompts',$private)
+$hostPatch=$sync.GetMethod('HostPatch',$private)
+$sourceProfile='{"settings":[
+ {"key":"dictation_processing.modes","available":true,"writable":true,"value":[
+ {"name":"Docs","applications":["test"],"browser_hosts":["local.invalid"],"flow_style":"notes",
+ "transformations":["lowercase","private-command"],"post_processing":{"enabled":true,"model":"private-model","prompt":"Use notes"},
+ "replacements":[{"matched_phrase":"red","output":"blue","command":"private-hook"}],"vocabulary":["term"]}]},
+ {"key":"typing_wpm","available":true,"writable":true,"value":43},
+ {"key":"recording_duck_volume","available":true,"writable":true,"value":0.25}]}'
+$destination='{"settings":[
+ {"key":"dictation_processing.modes","available":true,"writable":true,"value":[
+ {"name":"Local"},{"name":"Docs","transformations":["local-tool"],"post_processing":{"enabled":true,"model":"local-model"}}]},
+ {"key":"typing_wpm","available":true,"writable":true,"value":35},
+ {"key":"recording_duck_volume","available":true,"writable":true,"value":0.5}]}'
+$records.Clear()
+$from=New-Plan $sourceProfile
+$include.Invoke($from,@($read.Invoke($null,@('{"Draft":"A\nB"}'))))
+$merge.Invoke($from,@($device,$empty,$records))
+$text=$serialize.Invoke($null,@((Read-PlanField $from Outgoing)))
+if($text -match 'private-') {throw 'Private engine fields reached the replica'}
+$records['A']=$read.Invoke($null,@($text))
+$to=New-Plan $destination
+$include.Invoke($to,@($empty))
+$merge.Invoke($to,@($other,$empty,$records))
+$changes=$hostPatch.Invoke($to,@())
+$modes=$changes['dictation_processing.modes']
+if($modes.Count -ne 2 -or $modes[0].name -ne 'Docs' -or $modes[1].name -ne 'Local' -or
+   $modes[0].ContainsKey('flow_style') -or (Read-PlanField $to Target)['mode/Docs'].style -ne 'notes' -or $modes[0].post_processing.enabled -or
+   $modes[0].post_processing.model -ne 'local-model' -or $modes[0].post_processing.prompt -ne 'Use notes' -or
+   $modes[0].transformations[1] -ne 'local-tool' -or $changes.typing_wpm -ne 43 -or $changes.recording_duck_volume -ne 0.25 -or
+   $changes.ContainsKey('prompt/Draft') -or (Read-PlanField $to Target)['prompt/Draft'] -ne "A`nB") {throw 'Mode transfer or prompt isolation failed'}
+$records['B']=Read-PlanField $to Outgoing
+$restored=$read.Invoke($null,@($destination.Replace(':35',':43').Replace(':0.5',':0.25')))
+$restored.settings[0]['value']=$modes
+$restoredReport=$serialize.Invoke($null,@($restored))
+$stable=New-Plan $restoredReport
+$include.Invoke($stable,@($read.Invoke($null,@('{"Draft":"A\nB"}'))))
+$merge.Invoke($stable,@($other,(Read-PlanField $to Baseline),$records))
+if((Read-PlanField $stable Publish) -or (Read-PlanField $stable Patch).Count -ne 0) {throw 'Stable replica rewritten'}
+$edited=New-Plan ($restoredReport.Replace('Use notes','Keep it short'))
+$include.Invoke($edited,@($read.Invoke($null,@('{"Draft":"New"}'))))
+$merge.Invoke($edited,@($other,(Read-PlanField $to Baseline),$records))
+$published=(Read-PlanField $edited Outgoing).edits
+if($published['mode/Docs'].value.mode._0.style -ne 'notes' -or $published['prompt/Draft'].value.choice._0 -ne 'New') {throw 'Style lost on edit'}
+$delete=New-Plan ($destination.Replace(',{"name":"Docs","transformations":["local-tool"],"post_processing":{"enabled":true,"model":"local-model"}}','').Replace(':35',':43').Replace(':0.5',':0.25'))
+$include.Invoke($delete,@($empty))
+$merge.Invoke($delete,@($other,(Read-PlanField $to Baseline),$records))
+$revisions=(Read-PlanField $delete Outgoing).edits
+foreach($key in 'mode/Docs','prompt/Draft'){
+    if(!$revisions.ContainsKey($key) -or $revisions[$key].ContainsKey('value') -or $revisions[$key].seen.Count -ne 2) {throw 'Missing deletion clock'}
+}
+$records['B']=Read-PlanField $delete Outgoing
+$return=New-Plan $sourceProfile
+$include.Invoke($return,@($read.Invoke($null,@('{"Draft":"A\nB"}'))))
+$merge.Invoke($return,@($device,(Read-PlanField $from Baseline),$records))
+if((Read-PlanField $return Target).ContainsKey('prompt/Draft') -or $hostPatch.Invoke($return,@())['dictation_processing.modes'][0].name -ne 'Local') {throw 'Deletion did not reach source'}
+'PASS portable modes, local-only preservation, ordering, numeric preferences, prompt edits and tombstones'
