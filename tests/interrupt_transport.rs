@@ -1,6 +1,5 @@
 //! A22 uses the real controller cancellation channel and gesture worker.
 //! Neither a Window Server connection nor event injection is involved.
-#![cfg(feature = "computer-plans")]
 #[path = "../src/computer/native/interrupt.rs"]
 mod interrupt;
 #[path = "../src/bin/control/revoke.rs"]

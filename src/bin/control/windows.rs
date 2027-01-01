@@ -47,7 +47,6 @@ pub struct Window {
 // Launch Services can omit launchDate for an app started directly via
 // Process. Require the kernel's full start timestamp in that case. A PID,
 // window title or current time alone cannot establish process identity.
-#[cfg(feature = "computer-plans")]
 fn kernel_start(pid: i32) -> Option<u64> {
     if pid <= 0 {
         return None;
@@ -89,14 +88,7 @@ fn bundle(pid: i32) -> (String, u64) {
         // NSString and CFString are toll-free bridged.
         let date: *mut AnyObject = msg_send![app, launchDate];
         let start = if date.is_null() {
-            #[cfg(feature = "computer-plans")]
-            {
-                kernel_start(pid).unwrap_or(0)
-            }
-            #[cfg(not(feature = "computer-plans"))]
-            {
-                0
-            }
+            kernel_start(pid).unwrap_or(0)
         } else {
             let seconds: f64 = msg_send![date, timeIntervalSince1970];
             (seconds * 1_000_000.) as u64
@@ -203,7 +195,6 @@ impl Window {
                 return Err("blocked_window");
             }
             let same_title = self.title.is_empty() || self.title == title;
-            #[cfg(feature = "computer-plans")]
             let same_title = same_title
                 || (crate::privacy::owner_title(&self.app_name, &self.title, &title)
                     && root.flag("AXMain")
@@ -223,7 +214,6 @@ impl Window {
     }
 }
 
-#[cfg(feature = "computer-plans")]
 impl Window {
     pub(super) fn same_except_title(&self, other: &Self) -> bool {
         self.launched != 0
@@ -278,7 +268,6 @@ impl Window {
     }
 }
 
-#[cfg(feature = "computer-plans")]
 fn clear_of(b: Bounds, region: Bounds) -> Result<()> {
     if ![b.x, b.y, b.width, b.height].iter().all(|n| n.is_finite()) || b.width < 0. || b.height < 0.
     {
@@ -294,7 +283,6 @@ fn clear_of(b: Bounds, region: Bounds) -> Result<()> {
     Err("obscured_surface")
 }
 
-#[cfg(feature = "computer-plans")]
 pub(super) fn destination(windows: Vec<Window>, name: &str) -> Result<Window> {
     let name = crate::visual::normalized(name);
     let mut candidates = windows
@@ -314,7 +302,7 @@ pub(super) fn destination(windows: Vec<Window>, name: &str) -> Result<Window> {
     Ok(found)
 }
 
-#[cfg(all(feature = "computer-plans", test))]
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]

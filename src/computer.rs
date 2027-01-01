@@ -1,12 +1,10 @@
 //! The simulated target is the default. Native operation requires an explicit helper and PID.
 
 pub mod browser;
-#[cfg(feature = "computer-plans")]
 pub(crate) mod byok;
 pub(crate) mod history;
 pub mod listen;
 pub mod native;
-#[cfg(feature = "computer-plans")]
 pub(crate) mod plan;
 pub(crate) use runtime::undo;
 pub mod planner;

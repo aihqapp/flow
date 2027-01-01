@@ -1,5 +1,5 @@
 //! Real local recognition over synthetic UI. No windows or model service.
-#![cfg(all(feature = "computer-plans", target_os = "macos"))]
+#![cfg(target_os = "macos")]
 
 #[path = "../src/visual.rs"]
 mod visual;

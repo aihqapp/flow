@@ -81,10 +81,7 @@ fn a10_plans_only_never_dispatches_a_legacy_command() {
     for request in [browser, malformed, json!({"op":"cancel"})] {
         let reply = finish(start_with_flags(dir, request, &["--plans-only"]));
         assert_eq!(reply["event"], "error");
-        #[cfg(feature = "computer-plans")]
         assert_eq!(reply["text"], "Invalid v2 task.");
-        #[cfg(not(feature = "computer-plans"))]
-        assert_eq!(reply["text"], "A matching planned task is required.");
     }
     let ordinary = finish(start(dir, json!({"op":"cancel"})));
     assert_eq!(ordinary["event"], "cancelled");

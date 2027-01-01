@@ -11,7 +11,7 @@ enum ComputerMode: String, CaseIterable {
 }
 
 enum Phase {
-    case idle, starting, recording, transcribing, asking, restoring, inspecting, reviewing, paused, pressing, task
+    case idle, starting, recording, transcribing, asking, restoring, inspecting, task
     var label: String {
         switch self {
         case .idle: return ""
@@ -19,12 +19,9 @@ enum Phase {
         case .recording: return "Listening"
         case .transcribing: return "Transcribing…"
         case .restoring: return "Restoring conversation…"
-        case .paused: return "Sequence paused"
         case .task: return "Flow task"
         case .asking: return "Preparing question…"
         case .inspecting: return "Checking the target…"
-        case .reviewing: return "Review this press"
-        case .pressing: return "Waiting for the app…"
         }
     }
 }
@@ -148,15 +145,11 @@ final class VoiceModel: ObservableObject {
         let cli: AIProvider?
     }
     @Published private var textGrant: TextGrant?
-    @Published private(set) var preview = ""
-    @Published private(set) var result = ""
     @Published private(set) var computerMode = ComputerMode.tasks
     @Published var options = TaskOptions()
-#if FLOW_COMPUTER_PLANS
     @Published private(set) var savingAI = false
     var computerAI: ComputerAI { options.ai }
     private let keyStore: Bridge
-#endif
     @Published private(set) var reviewMode: ReviewMode
     let providers: AIProviderStore
     private var providerObserver: AnyCancellable?
@@ -328,10 +321,6 @@ final class VoiceModel: ObservableObject {
     private let undoStack = UndoStack()
     var matchedCount: Int { watches.filter { $0.state == .matched }.count }
     @Published private(set) var task: FlowTask?
-    @Published private(set) var steps = [String]()
-    @Published private(set) var completed = 0
-    @Published private(set) var reviewID = UUID()
-    private var attempted = false
     @Published private(set) var started = Date()
     @Published private(set) var askStatus: String?
     @Published private(set) var askActivity: AskActivity?
@@ -345,7 +334,6 @@ final class VoiceModel: ObservableObject {
         didSet { if error.isEmpty { failedQuestion = nil } }
     }
     @Published var showController = false
-    @Published var showPlanner = false
     @Published var draft = "" {
         didSet {
             if oldValue != draft {
@@ -409,7 +397,6 @@ final class VoiceModel: ObservableObject {
 
     let targets: Targets
     private var threads = [String: String]()
-    private var token: String?
     @Published private(set) var historyUnavailable = false
     private var titles = [String: String]()
     private var recovered = [Turn]()
@@ -434,16 +421,12 @@ final class VoiceModel: ObservableObject {
         self.targets = targets ?? Targets()
         self.defaults = defaults
         reviewMode = ReviewMode.load(from: defaults)
-#if FLOW_COMPUTER_PLANS
         keyStore = Bridge(executable: executable)
-#endif
         operation = Bridge(executable: executable)
         discovery = Bridge(executable: executable)
         projects = Bridge(executable: executable)
         controllers = Bridge(executable: executable)
-#if FLOW_COMPUTER_PLANS
         options.ai = ComputerAI.load(from: defaults)
-#endif
         self.speaker.onPosition = { [weak self] line, paused in
             self?.readingLine = line
             self?.paused = paused
@@ -477,9 +460,7 @@ final class VoiceModel: ObservableObject {
     }
 
     var idle: Bool {
-#if FLOW_COMPUTER_PLANS
         if savingAI { return false }
-#endif
         return phase == .idle
     }
     var ready: Bool {
@@ -487,10 +468,10 @@ final class VoiceModel: ObservableObject {
         if computerMode == .tasks && options.browser { return true }
         return controller != nil && target != nil && !connecting
     }
-    var canCompose: Bool { ready || (options.usesPlan && mode == .computer && surface == .tasks) }
-    var autoTargets: Bool { options.usesPlan && mode == .computer && surface == .tasks && target == nil }
+    var canCompose: Bool { ready || (mode == .computer && surface == .tasks) }
+    var autoTargets: Bool { mode == .computer && surface == .tasks && target == nil }
     var canAllowTextPlanning: Bool {
-        options.usesPlan && mode == .computer && surface == .tasks && ready &&
+        mode == .computer && surface == .tasks && ready &&
             options.planner != .offline && options.validProvider
     }
     var automaticTextPlanning: Bool {
@@ -693,7 +674,6 @@ final class VoiceModel: ObservableObject {
         options.browser = false
         draft = next == .ask ? drafts[conversation] ?? "" : ""
         error = ""
-        result = ""
         resetSharing()
         if next == .computer {
             targets.refresh()
@@ -711,7 +691,7 @@ final class VoiceModel: ObservableObject {
 
     func setApproveEachAction(_ enabled: Bool) {
         let mode: ReviewMode = enabled ? .action : .plan
-        guard !conversationActive, options.usesPlan, mode != reviewMode, task?.canChangeReviewMode != false else { return }
+        guard !conversationActive, mode != reviewMode, task?.canChangeReviewMode != false else { return }
         task?.changeReviewMode(mode)
         reviewMode = mode
         mode.save(to: defaults)
@@ -735,7 +715,6 @@ final class VoiceModel: ObservableObject {
         options.browser = false
         computerMode = next
         draft = ""
-        result = ""
         error = ""
     }
 
@@ -752,7 +731,6 @@ final class VoiceModel: ObservableObject {
         options.browser = next == .browser
         resetSharing()
         error = ""
-        result = ""
         draft = ""
         if next != .browser && helper == nil { connect() }
     }
@@ -761,7 +739,6 @@ final class VoiceModel: ObservableObject {
         guard mode == .computer, idle, !connecting else { return }
         selectSurface(kind == "browser" ? .browser : kind == "computer" ? .buttons : .tasks)
         resetSharing()
-        if !options.usesPlan { options.planner = .offline }
         if kind == "watch" {
             watchText = goal
             showWatches = true
@@ -775,10 +752,23 @@ final class VoiceModel: ObservableObject {
         undoLast(redo: false)
     }
 
+    func startBrowserSession() {
+        guard mode == .computer, surface == .browser, idle, !conversationActive,
+              !connecting, text.isEmpty else { return }
+        var session = TaskOptions()
+        session.browser = true
+        session.planner = .offline
+        error = ""
+        task = FlowTask(goal: "Private browser commands", target: .browser, options: session,
+                        targets: targets, controller: flowExecutable, identity: "",
+                        runtime: operation, browserSession: true)
+        phase = .task
+        task?.start()
+    }
+
     func undoLast(redo: Bool) {
         guard mode == .computer, idle, !connecting, let helper else { return }
         error = ""
-        result = ""
         task = FlowTask(goal: redo ? "Redo the last undone Mac window action" : "Undo the last reversible Mac window action",
                         target: .previous, options: TaskOptions(), targets: targets,
                         controller: helper.url, identity: helper.identity, runtime: operation,
@@ -848,20 +838,18 @@ final class VoiceModel: ObservableObject {
         }
         needsTarget = false
         target = app
-        result = ""
         error = ""
         if pending { submit() }
     }
 
     func useAutomaticTarget() {
-        guard idle, mode == .computer, options.usesPlan else { return }
+        guard idle, mode == .computer else { return }
         if surface != .tasks { selectSurface(.tasks) }
         textGrant = nil
         target = nil
         needsTarget = false
         resetSharing()
         error = ""
-        result = ""
     }
 
     func editFailedCommand() {
@@ -960,7 +948,7 @@ final class VoiceModel: ObservableObject {
         // A control label belongs to the target, so never turn it into multiple commands.
         let delimiters = [" then ", " and click ", " and press ", "; ", "\n", "\r"]
         let name = control.name.lowercased()
-        let ambiguous = options.usesPlan && (
+        let ambiguous = (
             [",", ";", " within ", " and "].contains(where: name.contains)
                 || [" twice", " times", " button", ".", "?"].contains(where: name.hasSuffix)
                 || ["this", "that"].contains(name) || name.hasPrefix("the "))
@@ -970,7 +958,7 @@ final class VoiceModel: ObservableObject {
             controls = []
             return
         }
-        let instruction = options.usesPlan ? "Click " + control.name : "Click control " + control.ref + " " + control.name
+        let instruction = "Click " + control.name
         draft = text.isEmpty ? instruction : text + ", then " + instruction
         showControls = false
         controls = []
@@ -1020,7 +1008,7 @@ final class VoiceModel: ObservableObject {
     }
 
     func resignActive() {
-        if mode == .computer && options.usesPlan && [.starting, .recording, .transcribing].contains(phase) {
+        if mode == .computer && [.starting, .recording, .transcribing].contains(phase) {
             cancel()
             error = "Voice input stopped because Flow lost focus."
             return
@@ -1321,7 +1309,6 @@ final class VoiceModel: ObservableObject {
         handsFree = false
         retryTake = nil
         error = ""
-        result = ""
         if speakingID != nil {
             closeMic()
             _ = speaker.pause()
@@ -1329,7 +1316,7 @@ final class VoiceModel: ObservableObject {
         checkingSpeech = false
         phase = .starting
         var request: [String: Any] = ["op": "record"]
-        if options.usesPlan && (mode == .computer || autoFinish) { request["autoFinish"] = true }
+        if mode == .computer || autoFinish { request["autoFinish"] = true }
         if mode == .ask && voiceChat {
             request["autoFinish"] = true
             if take == .followUp { request["afterPlayback"] = true }
@@ -1347,7 +1334,7 @@ final class VoiceModel: ObservableObject {
             case .transcript:
                 if let speech = event.text, !speech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.phase = .idle
-                    if self.mode == .computer && self.options.usesPlan {
+                    if self.mode == .computer {
                         self.prepareSpeech(speech)
                         return
                     }
@@ -1385,7 +1372,7 @@ final class VoiceModel: ObservableObject {
     private var savedWorkspaceDraft: String?
 
     func beginComputerConversation() {
-        guard options.usesPlan, mode == .computer, computerMode == .tasks, idle,
+        guard mode == .computer, computerMode == .tasks, idle,
               !conversationActive, !showingTools, !showTaskHistory else { return }
         desktopConversation = DesktopConversation()
         savedWorkspaceDraft = draft
@@ -1645,7 +1632,7 @@ final class VoiceModel: ObservableObject {
     }
 
     func prepareSpeech(_ speech: String) {
-        guard mode == .computer, options.usesPlan, idle, FlowTask.accepts(speech) else { return }
+        guard mode == .computer, idle, FlowTask.accepts(speech) else { return }
         let fresh = text.isEmpty
         draft = fresh ? speech : text + " " + speech
         // Editing an existing draft and preparing a new turn are separate.
@@ -1706,12 +1693,8 @@ final class VoiceModel: ObservableObject {
         let stamp = session == nil ? nil : Self.takeoverStamp()
         guard idle, !autoSendPending, canCompose, !text.isEmpty else { return }
         error = ""
-        result = ""
         if mode == .ask { ask(); return }
         needsTarget = false
-#if !FLOW_COMPUTER_PLANS
-        if computerMode == .buttons { inspect(text); return }
-#endif
         if computerMode == .tasks && !options.browser && ["undo last", "undo flow", "redo last", "redo flow"].contains(text.lowercased().trimmingCharacters(in: .punctuationCharacters)) {
             guard session == nil else {
                 conversationReply = "I can't verify a reversal here. Use Undo or Redo in the original app."
@@ -1727,7 +1710,7 @@ final class VoiceModel: ObservableObject {
             var spokenWindow: UInt32?
             var continuation: String?
             var expectedApp: TargetApp?
-            if options.usesPlan, !options.browser, computerMode == .tasks, session != nil || target == nil {
+            if !options.browser, computerMode == .tasks, session != nil || target == nil {
                 targets.refresh()
                 switch targets.addressed(request, includeWindowCommands: session != nil) {
                 case .named(let app, let command):
@@ -1817,12 +1800,6 @@ final class VoiceModel: ObservableObject {
                 }
                 chosen = destination
             }
-            if !options.usesPlan && !options.validProvider {
-                error = options.planner == .cli
-                    ? "Choose an available planner or change the AI provider in General."
-                    : "Enter the port and model in planner settings, for example 1234/my-model."
-                return
-            }
             guard FlowTask.accepts(text) else {
                 error = "Use a shorter task description."
                 return
@@ -1840,37 +1817,35 @@ final class VoiceModel: ObservableObject {
                             controller: helper?.url ?? flowExecutable, identity: helper?.identity ?? "",
                             runtime: operation, stack: undoStack)
             phase = .task
-            if submission.usesPlan {
-                if let session {
-                    task?.routineStamp = stamp
-                    if let demonstration {
-                        task?.demonstration = "I can point to a control without clicking it. You can ask me to use it next."
-                        task?.requestedMedia = DesktopConversation.MediaRequest(demonstration)
-                    }
-                    task?.reference = reference
-                    if let continuation, let coordinator = desktopConversation, let stamp {
-                        coordinator.queue(continuation, expected: expectedApp)
-                        let generation = coordinator.generation
-                        task?.afterLaunch = { [weak self] launch in
-                            self?.continueInOpenedWindow(launch, expected: expectedApp, generation: generation, stamp: stamp)
-                        }
-                    }
-                    task?.permitsRoutine = { [weak self] job in
-                        guard let self, self.conversationID == session, self.conversationActive,
-                              self.task === job, self.mode == .computer,
-                              self.computerMode == .tasks else { return false }
-                        return job.options.applications || job.options.browser || self.targets.isCurrent(job.target)
-                    }
-                    task?.permitsTextProposal = { [weak self] job in
-                        guard let self, self.conversationID == session else { return false }
-                        return self.permitsTextProposal(job, inConversation: true)
-                    }
-                } else {
-                    task?.permitsTextProposal = { [weak self] in self?.permitsTextProposal($0) == true }
+            if let session {
+                task?.routineStamp = stamp
+                if let demonstration {
+                    task?.demonstration = "I can point to a control without clicking it. You can ask me to use it next."
+                    task?.requestedMedia = DesktopConversation.MediaRequest(demonstration)
                 }
-                options.resetPermissions()
-                task?.start()
+                task?.reference = reference
+                if let continuation, let coordinator = desktopConversation, let stamp {
+                    coordinator.queue(continuation, expected: expectedApp)
+                    let generation = coordinator.generation
+                    task?.afterLaunch = { [weak self] launch in
+                        self?.continueInOpenedWindow(launch, expected: expectedApp, generation: generation, stamp: stamp)
+                    }
+                }
+                task?.permitsRoutine = { [weak self] job in
+                    guard let self, self.conversationID == session, self.conversationActive,
+                          self.task === job, self.mode == .computer,
+                          self.computerMode == .tasks else { return false }
+                    return job.options.applications || job.options.browser || self.targets.isCurrent(job.target)
+                }
+                task?.permitsTextProposal = { [weak self] job in
+                    guard let self, self.conversationID == session else { return false }
+                    return self.permitsTextProposal(job, inConversation: true)
+                }
+            } else {
+                task?.permitsTextProposal = { [weak self] in self?.permitsTextProposal($0) == true }
             }
+            options.resetPermissions()
+            task?.start()
         }
     }
 
@@ -2041,76 +2016,6 @@ final class VoiceModel: ObservableObject {
         }
         return true
     }
-
-#if !FLOW_COMPUTER_PLANS
-    private func inspect(_ command: String) {
-        guard let helper, let target, check(target) else { return }
-        steps = []
-        completed = 0
-        attempted = false
-        phase = .inspecting
-        operation.start(["op": "computer", "controller": helper.url.path, "pid": target.id,
-                         "identity": helper.identity,
-                         "text": command]) { [weak self] event in
-            guard let self else { return }
-            switch event.event {
-            case .preview, .paused:
-                let index = self.completed + (self.phase == .pressing ? 1 : 0)
-                guard self.phase == .inspecting || self.phase == .pressing,
-                      let steps = event.steps, steps.indices.contains(index), event.index == index,
-                      let description = event.text,
-                      let nonce = event.token, !nonce.isEmpty else {
-                    self.cancel()
-                    self.error = "The controller returned an invalid preview."
-                    return
-                }
-                self.preview = description
-                self.token = nonce
-                self.steps = steps
-                self.completed = index
-                self.reviewID = UUID()
-                self.phase = event.event == .paused ? .paused : .reviewing
-            case .result where self.phase == .pressing:
-                self.result = event.text ?? "Check the target app for the result."
-                self.draft = ""
-                self.phase = .idle
-            default:
-                self.failed(event, self.phase == .pressing
-                    ? "Press unconfirmed. Check the app before retrying."
-                    : "Check that the app has one visible standard window and one matching button.")
-            }
-        }
-    }
-
-#endif
-
-    enum ButtonCommand: String { case approve, pause, resume, replan }
-
-    func review(_ op: ButtonCommand, id: UUID, text: String = "") {
-        guard let token, let target, id == reviewID else { return }
-        var message: [String: Any] = ["op": op.rawValue, "token": token]
-        switch (op, phase) {
-        case (.approve, .reviewing), (.pause, .reviewing), (.resume, .paused): break
-        case (.replan, .paused) where FlowTask.accepts(text): message["text"] = text
-        default: return
-        }
-        guard targets.isCurrent(target) else {
-            cancel()
-            error = "The target closed. Select it again."
-            return
-        }
-        self.token = nil
-        preview = ""
-        if op == .approve {
-            attempted = true
-            draft = ""
-            phase = .pressing
-        } else {
-            phase = .inspecting
-        }
-        operation.send(message)
-    }
-
     func cancel() {
         voiceChat = false
         stopPlayback()
@@ -2124,18 +2029,11 @@ final class VoiceModel: ObservableObject {
             historyUnavailable = true
             recovered = []
         }
-        let previous = phase
-        let dispatched = phase == .pressing
         operation.cancel()
         askStatus = nil
         askActivity = nil
         phase = .idle
-        preview = ""
-        token = nil
-        if mode == .computer && attempted && [.reviewing, .paused, .inspecting, .pressing].contains(previous) {
-            result = "Stopped. Confirmed presses so far — \(completed)."
-        }
-        error = dispatched ? "Press unconfirmed. Check the target before trying again." : ""
+        error = ""
     }
 
     func shutdown() {
@@ -2154,21 +2052,14 @@ final class VoiceModel: ObservableObject {
         projects.cancel()
         controllers.cancel()
         discovery.cancel()
-#if FLOW_COMPUTER_PLANS
         keyStore.cancel()
-#endif
         targets.stopPractice()
     }
 
     private func failed(_ event: DesktopEvent, _ fallback: String) {
         operation.cancel()
         error = message(event, fallback)
-        if phase == .pressing && !error.lowercased().contains("unconfirmed") {
-            error += " Check the target before trying again."
-        }
         phase = .idle
-        preview = ""
-        token = nil
     }
 
     private func message(_ event: DesktopEvent, _ fallback: String) -> String {
@@ -2200,7 +2091,6 @@ final class VoiceModel: ObservableObject {
     }
 }
 
-#if FLOW_COMPUTER_PLANS
 extension VoiceModel {
     func saveComputerAI(_ draft: ComputerAI, key: String = "", delete: Bool = false,
                         completion: @escaping (String?) -> Void) {
@@ -2256,4 +2146,3 @@ extension VoiceModel {
         completion(nil)
     }
 }
-#endif

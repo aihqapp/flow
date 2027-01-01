@@ -3,25 +3,13 @@ import ApplicationServices
 import Foundation
 
 struct TaskOptions {
-    // Enable only in a matched internal desktop/helper/controller build.
-    static var plansEnabled: Bool {
-#if FLOW_COMPUTER_PLANS
-        true
-#else
-        false
-#endif
-    }
-
     enum Planner: String, CaseIterable, Codable {
         case offline = "Offline", cli = "Default CLI", local = "Local model"
-#if FLOW_COMPUTER_PLANS
         case byok = "API key"
-#endif
     }
 
     // This is the destination for a proposal only when local resolution
     // fails. It confers no permission to share or execute anything.
-#if FLOW_COMPUTER_PLANS
     var ai = ComputerAI()
     var planner: Planner {
         get { ai.planner }
@@ -31,19 +19,12 @@ struct TaskOptions {
         get { ai.localModel }
         set { ai.localModel = newValue }
     }
-#else
-    var planner = Planner.offline
-    var localModel = ""
-#endif
     var cli: AIProvider?
     var vision = false
     var allowSwitch = false
     var applications = false
     var browser = false
     var buttons = false
-    // The matched build fixes the protocol for every surface. A review
-    // preference only changes how often the plan asks for approval.
-    var usesPlan: Bool { Self.plansEnabled }
     var localVision = false
     var reviewMode = ReviewMode.plan
     var windowID: UInt32?
@@ -51,21 +32,15 @@ struct TaskOptions {
     var provider: String {
         switch planner {
         case .offline: return "offline"
-        case .cli: return usesPlan && !validProvider ? "" : cli?.id ?? ""
+        case .cli: return !validProvider ? "" : cli?.id ?? ""
         case .local: return "local:" + localModel.trimmingCharacters(in: .whitespacesAndNewlines)
-#if FLOW_COMPUTER_PLANS
         case .byok: return "byok:" + ai.apiHost + "/" + ai.apiModel
-#endif
         }
     }
 
     var validProvider: Bool {
         if planner == .cli { return cli?.installed == true && cli?.planner == true }
-#if FLOW_COMPUTER_PLANS
         return ai.valid
-#else
-        return planner != .local || Self.validLocalModel(localModel)
-#endif
     }
 
     static func validLocalModel(_ value: String) -> Bool {
@@ -78,7 +53,6 @@ struct TaskOptions {
     var cliLabel: String { cli?.label ?? Planner.cli.rawValue }
     var plannerLabel: String {
         let label = planner == .cli ? cliLabel : planner.rawValue
-        guard usesPlan else { return label }
         if planner == .offline { return "AI off" }
         return validProvider ? label + " when needed" : "Set up AI"
     }
@@ -87,14 +61,11 @@ struct TaskOptions {
         case .local: return "Local model · " + localModel
         case .cli: return cliLabel
         case .offline: return planner.rawValue
-#if FLOW_COMPUTER_PLANS
         case .byok: return ai.apiHost + " · " + ai.apiModel
-#endif
         }
     }
     var supportsImages: Bool { planner == .local || (planner == .cli && cli?.id == "codex") }
     var requestsPlannerImage: Bool { !buttons && !browser && vision && supportsImages && validProvider }
-    var capturesWindow: Bool { !usesPlan && requestsPlannerImage }
 
     mutating func resetPermissions() {
         localVision = false
@@ -109,7 +80,6 @@ struct TaskOptions {
     }
 }
 
-#if FLOW_COMPUTER_PLANS
 // Keep preferences separate from task state. Neither the API key nor a
 // window ID or one-task permission can enter this record.
 struct ComputerAI: Codable, Equatable {
@@ -139,7 +109,6 @@ struct ComputerAI: Codable, Equatable {
     }
 
 }
-#endif
 
 // Receipts stay in memory unless local undo storage was explicitly enabled.
 // Rust always reconstructs and rechecks the exact proposed action.
@@ -182,6 +151,7 @@ final class FlowTask: ObservableObject {
     let target: TargetApp
     let options: TaskOptions
     let redo: Bool?
+    let browserSession: Bool
     let stack: UndoStack?
     @Published private(set) var stage = Stage.review
     @Published private(set) var status = ""
@@ -272,7 +242,8 @@ final class FlowTask: ObservableObject {
     private let targets: Targets
 
     init(goal: String, target: TargetApp, options: TaskOptions, targets: Targets,
-         controller: URL, identity: String, runtime: Bridge, stack: UndoStack? = nil, redo: Bool? = nil) {
+         controller: URL, identity: String, runtime: Bridge, stack: UndoStack? = nil, redo: Bool? = nil, browserSession: Bool = false) {
+        self.browserSession = browserSession
         self.stack = stack
         self.redo = redo
         self.goal = goal
@@ -282,7 +253,7 @@ final class FlowTask: ObservableObject {
         self.controller = controller
         self.identity = identity
         self.runtime = runtime
-        if options.usesPlan, redo == nil {
+        if redo == nil && !browserSession {
             plan = TaskPlan(mode: options.reviewMode, buttons: options.buttons, browser: options.browser,
                             applications: options.applications,
                             allowsSharing: !options.buttons && options.planner != .offline && options.validProvider,
@@ -292,11 +263,6 @@ final class FlowTask: ObservableObject {
 
     func start() {
         guard stage == .review else { return }
-        guard plan != nil || redo != nil || options.validProvider else {
-            stage = .failed
-            status = "Choose an available planner and review the task again."
-            return
-        }
         guard options.browser || options.applications || redo != nil || targets.isCurrent(target), Self.accepts(goal) else {
             stage = .failed
             status = "Check the goal and choose a running app."
@@ -305,14 +271,18 @@ final class FlowTask: ObservableObject {
         stage = .working
         status = "Starting Flow…"
         var request: [String: Any]
-        if let redo {
+        if browserSession {
+            guard options.browser, redo == nil, permitsRoutine == nil else { return invalid() }
+            // A separate, explicit offline session. Never retry a failed plan here.
+            request = ["op": "browsersession"]
+        } else if let redo {
             request = ["op": "undo", "redo": redo, "controller": controller.path, "identity": identity]
             request["entry"] = stack?.latest(redo: redo)
-        } else if options.applications && plan != nil {
+        } else if options.applications {
             request = ["op": PlannedTaskOp.applications.rawValue, "text": goal]
         } else if options.browser {
             request = ["op": PlannedTaskOp.browser.rawValue, "text": goal, "provider": options.provider]
-        } else if plan != nil && options.buttons {
+        } else if options.buttons {
             request = ["op": PlannedTaskOp.computer.rawValue, "text": goal, "pid": target.id,
                        "controller": controller.path, "identity": identity]
         } else {
@@ -340,13 +310,10 @@ final class FlowTask: ObservableObject {
     private func receive(_ event: DesktopEvent) {
         guard stage != .failed && stage != .finished else { return }
         if plan != nil { return receivePlan(event) }
-        // In a planned build only an explicitly requested standalone
-        // Undo or Redo can use the inverse-action approval protocol.
-        if options.usesPlan {
-            guard redo != nil, event.session == nil, event.revision == nil,
-                  event.receipts == nil, event.rows == nil, event.event != .review else { return invalid() }
-        }
-        stack?.update(event)
+        // Standalone inverses and explicit browser sessions use step approval.
+        guard redo != nil || browserSession, event.session == nil, event.revision == nil,
+              event.receipts == nil, event.rows == nil, event.event != .review else { return invalid() }
+        if !browserSession { stack?.update(event) }
         if stage == .stopping {
             guard event.event.terminal else { return }
             stage = .failed

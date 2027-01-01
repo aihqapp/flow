@@ -18,9 +18,7 @@ pub(super) struct Pipe {
     child: Option<(Child, tempfile::TempDir)>,
     writer: UnixStream,
     reader: Reader,
-    #[cfg(feature = "computer-plans")]
     pub(super) lifecycle: super::lifecycle::Monitor,
-    #[cfg(feature = "computer-plans")]
     cancelled_read: Option<(u64, Option<String>)>,
     serial: u64,
 }
@@ -114,26 +112,18 @@ impl Pipe {
     }
 
     pub(super) fn connect(writer: UnixStream, input: UnixStream) -> Result<Self> {
-        #[cfg(feature = "computer-plans")]
         let lifecycle = super::lifecycle::Monitor::default();
-        let reader = Reader::start(
-            input,
-            #[cfg(feature = "computer-plans")]
-            lifecycle.clone(),
-        )?;
+        let reader = Reader::start(input, lifecycle.clone())?;
         Ok(Self {
             child: None,
             reader,
             writer,
             serial: 0,
-            #[cfg(feature = "computer-plans")]
             lifecycle,
-            #[cfg(feature = "computer-plans")]
             cancelled_read: None,
         })
     }
 
-    #[cfg(feature = "computer-plans")]
     pub(super) fn resume(
         &mut self,
         interrupt: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -177,7 +167,6 @@ impl Pipe {
         let mut bytes = serde_json::to_vec(&message)?;
         bytes.push(0);
         let deadline = Instant::now() + Duration::from_secs(5);
-        #[cfg(feature = "computer-plans")]
         let deadline = self
             .lifecycle
             .check()?
@@ -201,14 +190,12 @@ impl Pipe {
         deadline: Instant,
     ) -> Result<Value> {
         loop {
-            #[cfg(feature = "computer-plans")]
             if let Err(error) = self.lifecycle.check() {
                 self.cancelled_read = Some((id, session.map(str::to_owned)));
                 return Err(error);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() || crate::interrupted() {
-                #[cfg(feature = "computer-plans")]
                 self.lifecycle.disconnected();
                 anyhow::bail!("Browser stopped responding.");
             }
@@ -224,13 +211,11 @@ impl Pipe {
                         || !reply["result"].is_object()
                         || reply["sessionId"].as_str() != session
                     {
-                        #[cfg(feature = "computer-plans")]
                         self.lifecycle.disconnected();
                         anyhow::bail!(
                             "Browser rejected {method}. Check the page before continuing."
                         )
                     }
-                    #[cfg(feature = "computer-plans")]
                     self.lifecycle.check()?;
                     return Ok(reply["result"].take());
                 }
@@ -252,10 +237,7 @@ struct Reader {
 }
 
 impl Reader {
-    fn start(
-        socket: UnixStream,
-        #[cfg(feature = "computer-plans")] monitor: super::lifecycle::Monitor,
-    ) -> Result<Self> {
+    fn start(socket: UnixStream, monitor: super::lifecycle::Monitor) -> Result<Self> {
         let (send, replies) = mpsc::sync_channel(1);
         let mut input = BufReader::new(socket.try_clone()?);
         let worker = thread::Builder::new()
@@ -281,13 +263,11 @@ impl Reader {
                             break;
                         }
                     } else if frame["method"].is_string() {
-                        #[cfg(feature = "computer-plans")]
                         monitor.event(&frame);
                     } else {
                         break;
                     }
                 }
-                #[cfg(feature = "computer-plans")]
                 monitor.disconnected();
             })?;
         Ok(Self {

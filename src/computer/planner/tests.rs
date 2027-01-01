@@ -149,7 +149,6 @@ fn refuses_redirects_and_redacts_provider_errors() {
     );
 }
 
-#[cfg(feature = "computer-plans")]
 mod switch_routes {
     use super::*;
     use crate::computer::plan::Selector;

@@ -33,10 +33,20 @@ enum TaskHistoryTests {
         try await wait { !first.busy }
         precondition(first.settings.rememberUndo)
         let bridge = Bridge(executable: executable)
-        for goal in ["Click Blue", "Type hidden"] {
+        // A failed planned request must never save its unchecked draft.
+        // A watch still records an eligible search term through the same bridge.
+        for planned in [true, false] {
             var response: DesktopEvent?
-            bridge.start(["op": "computer", "pid": 42, "text": goal,
-                          "controller": dir.appendingPathComponent("absent").path, "identity": "fixture"]) {
+            var request: [String: Any] = [
+                "op": planned ? "computer" : "watch", "pid": 42,
+                "text": planned ? "Click hidden" : "Watch Blue",
+                "controller": dir.appendingPathComponent("absent").path, "identity": "fixture"
+            ]
+            if planned {
+                request["protocol"] = 2
+                request["review_mode"] = "plan"
+            }
+            bridge.start(request) {
                 response = $0
             }
             try await wait { response != nil }
@@ -50,7 +60,7 @@ enum TaskHistoryTests {
         let id = model.tasks[0].id
         model.detail(id)
         try await wait { !model.busy }
-        precondition(model.selected?.draft == "Click Blue" && model.timeline.last?.kind == "error")
+        precondition(model.selected?.draft == "Watch Blue" && model.timeline.last?.kind == "error")
         model.delete(id)
         try await wait { !model.busy }
         precondition(model.tasks.count == 1 && model.tasks[0].draft == nil && model.selected == nil)

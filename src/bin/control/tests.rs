@@ -199,7 +199,6 @@ fn field_identity_survives_an_edit_and_sensitive_text_blocks_capture() {
     });
 }
 
-#[cfg(feature = "computer-plans")]
 #[test]
 fn temporary_cell_children_are_read_early_but_keep_their_original_breadth_first_slots() {
     for limit in [1, 3, 4, 6, 7] {
@@ -265,7 +264,6 @@ fn inspection_counts_foreign_children_and_never_ignores_unreadable_owners() {
     assert!(local_children(vec![42, -1], &mut budget, 42, owner).is_err());
 }
 
-#[cfg(feature = "computer-plans")]
 #[test]
 fn switch_labels_require_exactly_one_safe_linked_static_text() {
     let node = || Node {

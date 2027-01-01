@@ -138,7 +138,6 @@ pub(crate) enum Planner<'a> {
     Offline,
     Cli(&'a str),
     Local(&'a str),
-    #[cfg(feature = "computer-plans")]
     Byok(&'a str),
 }
 
@@ -147,7 +146,6 @@ impl<'a> Planner<'a> {
         match id.split_once(':') {
             None if id == "offline" => Self::Offline,
             Some(("local", endpoint)) => Self::Local(endpoint),
-            #[cfg(feature = "computer-plans")]
             Some(("byok", endpoint)) => Self::Byok(endpoint),
             _ => Self::Cli(id),
         }
@@ -160,7 +158,6 @@ impl<'a> Planner<'a> {
             Self::Local(endpoint) => {
                 crate::computer::planner::parse_local(endpoint)?;
             }
-            #[cfg(feature = "computer-plans")]
             Self::Byok(endpoint) => {
                 crate::computer::byok::Endpoint::parse(endpoint)?;
                 ensure!(
@@ -174,14 +171,9 @@ impl<'a> Planner<'a> {
             }
             Self::Cli(id) => {
                 let cli = reviewed(Some(id))?;
-                let option = if cfg!(feature = "computer-plans") {
-                    "the masked layout"
-                } else {
-                    "screenshots"
-                };
                 ensure!(
                     !vision || cli == Cli::Codex,
-                    "This CLI supports text-only tasks. Turn off {option}."
+                    "This CLI supports text-only tasks. Turn off the masked layout."
                 );
                 cli.executable()?;
             }
@@ -194,7 +186,6 @@ pub fn check_planner(id: &str, vision: bool) -> Result<()> {
     Planner::checked(id, vision).map(|_| ())
 }
 
-#[cfg(feature = "computer-plans")]
 pub(crate) fn planner_label(id: &str) -> String {
     match Planner::decode(id) {
         Planner::Offline => "offline".into(),

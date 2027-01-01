@@ -154,8 +154,6 @@ def benchmark_build(work, peer_path, base):
     end = code.index("    pub(crate) fn check", start)
     stamp.write_text(code[:start] + "    pub(crate) fn now() -> Self { Self([0; 9]) }\n" + code[end:])
     command = ["cargo", "build", "--offline", "--locked", "--release", "--bin", "flow"]
-    if not base:
-        command.extend(["--features", "computer-plans"])
     target = work / "target"
     subprocess.run(command, cwd=folder, check=True,
                    env=dict(os.environ, CARGO_TARGET_DIR=str(target), FLOW_BROWSER_BENCH_PEER=str(peer_path)))

@@ -8,16 +8,12 @@ test -x "$flow" || { echo "Build Flow Voice or pass the path of its Rust executa
 work=$(mktemp -d "${TMPDIR:-/tmp}/flow-browser-test.XXXXXXXX")
 trap 'rm -r "$work"' EXIT
 flags=(-swift-version 5 -parse-as-library)
-if [[ ${FLOW_COMPUTER_PLANS:-0} == 1 ]]; then
-    flags+=(-D FLOW_COMPUTER_PLANS)
-fi
 source desktop/tests/voice-sources.sh
 swiftc "${flags[@]}" "${voice_sources[@]}" desktop/BrowserReview.swift \
     desktop/tests/BrowserTests.swift -o "$work/browser-tests"
 mkdir "$work/home" "$work/tmp"
-if [[ ${FLOW_COMPUTER_PLANS:-0} == 1 ]]; then
-    /usr/bin/env -i HOME="$work/home" CFFIXED_USER_HOME="$work/home" TMPDIR="$work/tmp" \
-        PATH="/usr/bin:/bin:/usr/sbin:/sbin" /usr/bin/python3 - "$work/browser-tests" "$flow" <<'PY'
+/usr/bin/env -i HOME="$work/home" CFFIXED_USER_HOME="$work/home" TMPDIR="$work/tmp" \
+    PATH="/usr/bin:/bin:/usr/sbin:/sbin" /usr/bin/python3 - "$work/browser-tests" "$flow" <<'PY'
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import subprocess, sys, threading
 
@@ -41,7 +37,3 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Pages) as server:
     if visits != ["/first", "/second"]:
         raise SystemExit("Expected one visit to each page in order")
 PY
-    exit
-fi
-/usr/bin/env -i HOME="$work/home" CFFIXED_USER_HOME="$work/home" TMPDIR="$work/tmp" \
-    PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$work/browser-tests" "$flow"

@@ -1,0 +1,386 @@
+--- a/src/recognition.rs
++++ b/src/recognition.rs
+@@ -113,7 +113,7 @@
+     /// What is recording, for `hex status`.
+     CaptureStatus { reply: SyncSender<CaptureSnapshot> },
+     /// Transitions an actively held hold-to-talk dictation into hands-free
+-    /// locked mode (Labs › Liquid Glass HUD, macOS).
++    /// locked mode from the macOS recording bar.
+     LockActive,
+     /// `hex capture` (the `capture` experiment; see `capture_host`).
+     #[cfg(hex_capture)]
+@@ -313,7 +313,7 @@
+ 
+     #[cfg(hex_capture)]
+     let mut capture_was_recording = false;
+-    let mut was_holding = crate::labs::liquid_glass_hud() && hotkeys.any_holding();
++    let mut was_holding = hotkeys.any_holding();
+     if was_holding {
+         indicator.send(DictationIndicatorEvent::Holding(true));
+     }
+@@ -417,7 +417,7 @@
+                         });
+                     }
+                     RecognitionControl::LockActive => {
+-                        if crate::labs::liquid_glass_hud() && hotkeys.lock_active() {
++                        if hotkeys.lock_active() {
+                             context.intend();
+                             capture_actions::make_control_capture_intentional(
+                                 &input,
+@@ -1082,7 +1082,7 @@
+         if !hotkey_capture_suspended && input_monitor.pending_events().oldest().is_none() {
+             hotkeys.break_chords(CaptureInstant::now());
+         }
+-        let now_holding = crate::labs::liquid_glass_hud() && hotkeys.any_holding();
++        let now_holding = hotkeys.any_holding();
+         if now_holding != was_holding {
+             was_holding = now_holding;
+             indicator.send(DictationIndicatorEvent::Holding(now_holding));
+--- a/src/suppression/hotkey.rs
++++ b/src/suppression/hotkey.rs
+@@ -1197,8 +1197,7 @@
+                     && ((now.duration_since(started_at) < MINIMUM_HOLD_DURATION
+                         && (chord_key_down
+                             || (matches!(event, InputEvent::MouseDown)
+-                                && !(crate::labs::liquid_glass_hud()
+-                                    && crate::rune_hud::pointer_over_hud()))
++                                && !crate::rune_hud::pointer_over_hud())
+                             || extra_modifiers))
+                         // A held modifier-only shortcut plus any key is a
+                         // chord at any time (Spaceman's Option-1 hides its
+--- a/src/rune_hud.rs
++++ b/src/rune_hud.rs
+@@ -161,11 +161,9 @@
+                 .update_if(move |hud, _| windows_pacing::meter_update(hud, event));
+             return;
+         }
+-        // With Labs › Liquid Glass HUD on (macOS), 100 Hz audio meters and
+-        // hold-state flips drive the 120 Hz Metal compositor directly without
+-        // dirtying `view()`. With the lab off, run the exact stock path.
++        // Both macOS recording bar styles share the hover compositor.
+         #[cfg(target_os = "macos")]
+-        if crate::labs::liquid_glass_hud() {
++        {
+             if matches!(&event, HudEvent::Meter { .. }) {
+                 self.overlay.update_if(move |hud, _| {
+                     let was_animating = hud.animating.load(Ordering::Acquire);
+@@ -996,7 +994,7 @@
+             let [r, g, b] = crate::rune_ui::glass::GLASS.tint;
+             colors.plate = [r, g, b, tuning.glass_tint.clamp(0.0, 1.0)];
+         }
+-        let widened = glass_hud && right_ext > 1e-3;
++        let widened = layout.island.is_none() && right_ext > 1e-3;
+         let pill_dx = if widened { right_ext * 0.5 } else { 0.0 };
+         let scale = pose.scale.max(0.001) * layout.fit.max(0.01);
+         let mut center = layout.center;
+@@ -1302,35 +1300,6 @@
+         #[cfg(target_os = "macos")]
+         {
+             let glass_hud = crate::labs::liquid_glass_hud();
+-            if !glass_hud
+-                && !f.rt.state.hover.ui_visible()
+-                && !f.rt.state.hover.ui_built()
+-                && !f.rt.state.hover.zone_mounted()
+-                && f.rt.state.hover.input_mode == rune::OverlayInput::None
+-            {
+-                // Exact stock macOS path while Labs › Liquid Glass HUD is off.
+-                let hud = &mut f.rt.state;
+-                hud.reduce = reduce;
+-                let now = Instant::now();
+-                if hud.model.active() {
+-                    hud.drawn = Some(hud.model.step(now, f.dt as f32, reduce));
+-                }
+-                let active = hud.model.active();
+-                hud.animating.store(active, Ordering::Release);
+-                if !active {
+-                    hud.fade_out();
+-                    drop(clear_pass(f.encoder, f.target));
+-                    return;
+-                }
+-                let (Some(drawn), layout) = (hud.drawn.take(), hud.layout) else {
+-                    drop(clear_pass(f.encoder, f.target));
+-                    return;
+-                };
+-                paint(painter(&mut self.gpu, f), f, &drawn, layout, target);
+-                f.rt.state.drawn = Some(drawn);
+-                return;
+-            }
+-
+             let hud = &mut f.rt.state;
+             hud.reduce = reduce;
+             let now = Instant::now();
+@@ -1373,8 +1342,8 @@
+             };
+             let submit_stale = hud.hover.view_submit_stale(hud.model.is_hands_free());
+             let geom =
+-                hover_lock::WingGeom::compute(&drawn, layout, glass_hud, hover_progress, hovered);
+-            let want_zone = glass_hud && can_hover && drawn.pose.opacity > 0.005;
++                hover_lock::WingGeom::compute(&drawn, layout, true, hover_progress, hovered);
++            let want_zone = can_hover && drawn.pose.opacity > 0.005;
+             let sensor_moved =
+                 want_zone && zone_mounted && hud.hover.sensor_moved(geom.hover_sensor);
+             let uniforms = {
+@@ -1419,8 +1388,7 @@
+                 || was_hovered != hovered
+                 || zone_mounted != want_zone
+                 || sensor_moved
+-                || submit_stale
+-                || (!glass_hud && ui_built);
++                || submit_stale;
+             f.rt.state.drawn = Some(drawn);
+             if view_dirty {
+                 f.rt.invalidate();
+--- a/src/rune_hud/hover_lock.rs
++++ b/src/rune_hud/hover_lock.rs
+@@ -1,6 +1,5 @@
+-//! Hover Lock -> Submit controls for the dictation HUD overlay (Labs › Liquid
+-//! Glass HUD, macOS). Runs strictly while recording on a non-island pill when
+-//! the lab is enabled: Lock while holding a hold-to-talk shortcut, Submit once
++//! Pin and Lock -> Submit controls for both macOS recording bar styles.
++//! On a non-island recording pill, show Lock while holding and Submit once
+ //! hands-free (never while transcribing or hidden), using `OverlayInput::Regions`
+ //! so hover and clicks never steal app focus or block clicks anywhere else.
+ 
+@@ -34,8 +33,7 @@
+ /// rest of a double click and ignored.
+ pub(super) const SUBMIT_GUARD: Duration = Duration::from_millis(400);
+ 
+-/// Whether the pointer is currently hovering the live recording HUD while
+-/// Labs › Liquid Glass HUD is enabled, so clicking Lock within
++/// Whether the pointer is over the live recording HUD, so clicking Pin or Lock within
+ /// `MINIMUM_HOLD_DURATION` is never mistaken for a chord.
+ static POINTER_OVER_HUD: AtomicBool = AtomicBool::new(false);
+ 
+@@ -65,8 +63,8 @@
+ /// Hover Lock -> Submit animation and overlay input state owned by `Hud`.
+ ///
+ /// Defaults to `OverlayInput::None` (zero AppKit event monitors when idle,
+-/// transcribing, hidden, or when Labs › Liquid Glass HUD is off). While
+-/// recording with the lab on, `OverlayInput::Regions` stays armed with zero
++/// transcribing or hidden). While
++/// recording, `OverlayInput::Regions` stays armed with zero
+ /// `.hit()` regions while unhovered (100% click-through), avoiding Rune's
+ /// dedicated 120 Hz region-polling timer and eliminating Hex's duplicate
+ /// `NSEvent::mouseLocation()` hover polling while Rune's shared mouse-move
+@@ -327,7 +325,7 @@
+     }
+ }
+ 
+-/// The HUD overlay's Rune view. While Labs › Liquid Glass HUD is on and a
++/// The HUD overlay's Rune view. While a
+ /// recording pill can hover-lock, mounts `hud-hover-zone` with
+ /// `on_hover_change` (omitting `.hit()` and all visual children while
+ /// unhovered so paint instances stay empty and the compositor skips Rune's UI
+@@ -348,10 +346,7 @@
+ 
+     let can_hover = hud.can_hover_lock();
+     let ui_visible = hud.hover.ui_visible();
+-    if !crate::labs::liquid_glass_hud()
+-        || crate::labs::classic_indicator()
+-        || !(can_hover || ui_visible)
+-    {
++    if crate::labs::classic_indicator() || !(can_hover || ui_visible) {
+         hud.hover.clear_view_flags();
+         return root;
+     }
+@@ -444,12 +439,11 @@
+ }
+ 
+ impl Hud {
+-    /// Hover controls show only while Labs › Liquid Glass HUD is on and the
++    /// Hover controls show only while the
+     /// HUD is recording on a non-island pill: Lock while holding, Submit once
+     /// hands-free (never while transcribing, processing, or hidden).
+     pub(super) fn can_hover_lock(&self) -> bool {
+-        crate::labs::liquid_glass_hud()
+-            && !crate::labs::classic_indicator()
++        !crate::labs::classic_indicator()
+             && self.is_shown()
+             && (self.model.is_holding() || self.model.is_hands_free())
+             && self.layout.island.is_none()
+@@ -475,7 +469,7 @@
+     /// Locks the held recording hands-free. The wing stays open under the
+     /// pointer and Lock turns into Submit.
+     pub(super) fn lock_active(&mut self) {
+-        if !crate::labs::liquid_glass_hud() {
++        if !self.can_hover_lock() {
+             return;
+         }
+         self.model.set_holding(false);
+@@ -491,7 +485,7 @@
+     /// `hex dictation stop` does; never cancels. A click right after Lock (a
+     /// double click) is ignored. HUD Lab's demo plays processing then done.
+     pub(super) fn submit_active(&mut self) {
+-        if !crate::labs::liquid_glass_hud() {
++        if !self.can_hover_lock() {
+             return;
+         }
+         if self
+--- a/src/rune_hud/tests.rs
++++ b/src/rune_hud/tests.rs
+@@ -1194,7 +1194,7 @@
+ }
+ 
+ #[test]
+-fn default_off_uniforms_wake_and_hover_gate_match_stock_hud() {
++fn flow_pin_default_hud_widens_without_changing_its_style() {
+     let _reset = ResetLiquidGlassLab;
+     crate::labs::apply(&crate::app_settings::LabsSettings::default());
+     assert!(!crate::labs::liquid_glass_hud());
+@@ -1210,14 +1210,10 @@
+     hud.drawn = Some(frame.clone());
+ 
+     assert!(hud.model.is_holding());
+-    assert!(
+-        !hud.can_hover_lock(),
+-        "hover lock stays off while lab is off"
+-    );
++    assert!(hud.can_hover_lock());
+     hud.set_hovered(true);
+-    assert!(!hud.hover.hovered);
+-    assert!(!pointer_over_hud());
+-    assert_eq!(hud.hover.input_mode, rune::OverlayInput::None);
++    assert!(hud.hover.hovered);
++    assert!(pointer_over_hud());
+ 
+     let target = Target::whole((640, 256), 2.0);
+     let stock = DotUniforms::new(&frame, Layout::default(), target);
+@@ -1226,6 +1222,13 @@
+     assert_eq!(off.field[3], 0.0);
+     assert_eq!(off.glass, [0.0; 4]);
+     assert_eq!(off.wing, [0.0; 4]);
++    let width = hover_lock::SINGLE_WING;
++    let expanded = DotUniforms::new_with_hud(&frame, Layout::default(), target, false, width);
++    assert_eq!(expanded.width, off.width + width);
++    assert_eq!(expanded.wing[0], -width * 0.5);
++    assert_eq!(expanded.plate, off.plate);
++    assert_eq!(expanded.glass, off.glass);
++    assert_eq!(expanded.glow, off.glow);
+ }
+ 
+ #[test]
+@@ -1442,14 +1445,21 @@
+ 
+ #[cfg(target_os = "macos")]
+ #[test]
+-fn macos_overlay_hover_lifecycle_rearms_across_leave_and_rapid_restart_during_retraction() {
++fn flow_pin_rearms_across_leave_and_rapid_restart_in_both_styles() {
+     let _reset = ResetLiquidGlassLab;
++    for glass in [false, true] {
++        check_pin_hover(glass);
++    }
++}
++
++#[cfg(target_os = "macos")]
++fn check_pin_hover(glass: bool) {
+     crate::labs::apply(&crate::app_settings::LabsSettings {
+-        liquid_glass_hud: true,
++        liquid_glass_hud: glass,
+         ..Default::default()
+     });
+-    assert!(crate::labs::liquid_glass_hud());
+-
++    // Create a real recording ID without looking up the user's editor.
++    crate::flow_pin::begin_fixture();
+     let start = Instant::now();
+     let mut hud = hud(true);
+     let placed = place_on(&studio_display(), Tuning::default());
+@@ -1457,11 +1467,10 @@
+     hud.set_placed(placed);
+     hud.model = IndicatorModel::new(Tuning::default(), start);
+     hud.model.handle(HudEvent::Started, start, false);
+-    hud.model.handle(HudEvent::DemoVoice, start, false);
+     hud.model.handle(HudEvent::Holding(true), start, false);
+     for n in 1..=20 {
+         let now = start + Duration::from_millis(n * 16);
+-        hud.drawn = Some(hud.model.step_with_start(now, 0.016, false, true));
++        hud.drawn = Some(hud.model.step_with_start(now, 0.016, false, glass));
+     }
+     assert!(hud.can_hover_lock());
+     assert!(!hud.hover.step_spring(true, 1.0 / 120.0, false, None));
+@@ -1530,6 +1539,12 @@
+         "expanded hover wing must mount the Lock button"
+     );
+ 
++    let (pin, _) = rt.presented("flow-hud-pin").expect("Pin beside Lock");
++    let (lock, _) = rt.presented("hud-lock-btn").unwrap();
++    assert!(pin[0] + pin[2] <= lock[0]);
++    assert!(pin[2] > 0.0);
++    crate::flow_pin::finish(None);
++
+     // 3. Stopping recording disarms OverlayInput::None and unmounts hud-hover-zone
+     //    while the retracting button still animates out on root.
+     let stop_at = start + Duration::from_secs(2);
+@@ -1551,6 +1566,7 @@
+         "hud-hover-zone must unmount while retracting so Rune clears hover_within"
+     );
+     assert!(rt.state.hover.ui_built());
++    assert!(rt.presented("flow-hud-pin").is_none());
+     assert!(rt.hit_regions().is_empty());
+     assert!(!rt.instances().is_empty());
+ 
+--- a/src/labs/card.rs
++++ b/src/labs/card.rs
+@@ -463,3 +463,3 @@
+             Self::LiquidGlassHud => {
+-                "Give the dictation HUD and Flow Voice's floating panels a smoked Liquid Glass shell, and a hover button to lock or finish dictation"
++                "Give the dictation HUD and Flow Voice's floating panels a smoked Liquid Glass shell"
+             }
+--- a/src/labs/description.rs
++++ b/src/labs/description.rs
+@@ -316,3 +316,3 @@
+             Self::LiquidGlassHud => {
+-                "Give the dictation HUD and Hex's other floating panels (the meeting capsules, Annotate's capsule and session list, the Paste Last picker, the screenshot card, and the voice remote echo) one smoked Liquid Glass shell with a hairline edge. The HUD appears at once when recording starts, and a hover control locks a held dictation hands-free and finishes it once locked; processing stays stock (macOS)"
++                "Give the dictation HUD and Flow Voice's other floating panels (the meeting capsules, Annotate's capsule and session list, the Paste Last picker, the screenshot card, and the voice remote echo) one smoked Liquid Glass shell with a hairline edge. The HUD appears immediately when recording starts (macOS)"
+             }
+--- a/src/desktop/i18n/labs.rs
++++ b/src/desktop/i18n/labs.rs
+@@ -249,3 +249,3 @@
+     ("Liquid Glass HUD", ["HUD Liquid Glass", "液态玻璃 HUD", "Liquid Glass HUD", "Liquid-Glass-HUD", "HUD Liquid Glass", "HUD Liquid Glass"]),
+-    ("Give the dictation HUD and Flow Voice's floating panels a smoked Liquid Glass shell, and a hover button to lock or finish dictation", ["Nadaj HUD-owi dyktowania i pływającym panelom Flow Voice przydymioną powłokę Liquid Glass oraz przycisk po najechaniu do zablokowania lub zakończenia dyktowania", "为听写 HUD 和 Flow Voice 的浮动面板提供烟熏色的液态玻璃外壳，以及悬停时锁定或完成听写的按钮", "音声入力 HUD と Flow Voice のフローティングパネルにスモーク調の Liquid Glass の外装と、ホバーで音声入力をロック・完了できるボタンを与えます", "Verleihe dem Diktier-HUD und den schwebenden Flow Voice-Panels eine rauchige Liquid-Glass-Hülle sowie eine Hover-Taste zum Feststellen oder Beenden des Diktats", "Dale al HUD de dictado y a los paneles flotantes de Flow Voice una carcasa ahumada de Liquid Glass y un botón al pasar el puntero para fijar o terminar el dictado", "Надайте HUD диктування та плаваючим панелям Flow Voice димчасту оболонку Liquid Glass і кнопку при наведенні для фіксації чи завершення диктування"]),
++    ("Give the dictation HUD and Flow Voice's floating panels a smoked Liquid Glass shell", ["Nadaj HUD-owi dyktowania i pływającym panelom Flow Voice przydymioną powłokę Liquid Glass", "为听写 HUD 和 Flow Voice 的浮动面板提供烟熏色的液态玻璃外壳", "音声入力 HUD と Flow Voice のフローティングパネルにスモーク調の Liquid Glass の外装を適用します", "Verleihe dem Diktier-HUD und den schwebenden Flow Voice-Panels eine rauchige Liquid-Glass-Hülle", "Dale al HUD de dictado y a los paneles flotantes de Flow Voice una carcasa ahumada de Liquid Glass", "Надайте HUD диктування та плаваючим панелям Flow Voice димчасту оболонку Liquid Glass"]),
+     ("Lock dictation hands-free", ["Zablokuj dyktowanie bez użycia rąk", "锁定免提听写", "音声入力をハンズフリーにロック", "Diktat freihändig feststellen", "Fijar dictado manos libres", "Зафіксувати диктування без рук"]),
+--- a/src/desktop/i18n/hud_height.rs
++++ b/src/desktop/i18n/hud_height.rs
+@@ -23,4 +23,4 @@
+     (
+-        "Give the dictation HUD and Flow Voice's floating panels a smoked Liquid Glass shell, and a hover button to lock or finish dictation",
+-        "Donnez au HUD de dictée et aux panneaux flottants de Flow Voice une coque Liquid Glass fumée, ainsi qu'un bouton au survol pour verrouiller ou terminer la dictée",
++        "Give the dictation HUD and Flow Voice's floating panels a smoked Liquid Glass shell",
++        "Donnez au HUD de dictée et aux panneaux flottants de Flow Voice une coque Liquid Glass fumée",
+     ),
+@@ -53,4 +53,4 @@
+     (
+-        "Give the dictation HUD and Flow Voice's floating panels a smoked Liquid Glass shell, and a hover button to lock or finish dictation",
+-        "Dê ao HUD de ditado e aos painéis flutuantes do Flow Voice uma carcaça fumê de Liquid Glass e um botão ao passar o cursor para travar ou concluir o ditado",
++        "Give the dictation HUD and Flow Voice's floating panels a smoked Liquid Glass shell",
++        "Dê ao HUD de ditado e aos painéis flutuantes do Flow Voice uma carcaça fumê de Liquid Glass",
+     ),
+@@ -80,4 +80,4 @@
+     (
+-        "Give the dictation HUD and Flow Voice's floating panels a smoked Liquid Glass shell, and a hover button to lock or finish dictation",
+-        "Придайте HUD диктовки и плавающим панелям Flow Voice дымчатую оболочку Liquid Glass и кнопку при наведении для фиксации или завершения диктовки",
++        "Give the dictation HUD and Flow Voice's floating panels a smoked Liquid Glass shell",
++        "Придайте HUD диктовки и плавающим панелям Flow Voice дымчатую оболочку Liquid Glass",
+     ),
+@@ -111,4 +111,4 @@
+     (
+-        "Give the dictation HUD and Flow Voice's floating panels a smoked Liquid Glass shell, and a hover button to lock or finish dictation",
+-        "Adjon a diktálás kijelzőjének és a Flow Voice lebegő paneljeinek füstszínű Liquid Glass burkot, valamint rámutatáskor megjelenő gombot a diktálás zárolásához vagy befejezéséhez",
++        "Give the dictation HUD and Flow Voice's floating panels a smoked Liquid Glass shell",
++        "Adjon a diktálás kijelzőjének és a Flow Voice lebegő paneljeinek füstszínű Liquid Glass burkot",
+     ),
+@@ -138,4 +138,4 @@
+     (
+-        "Give the dictation HUD and Flow Voice's floating panels a smoked Liquid Glass shell, and a hover button to lock or finish dictation",
+-        "Dikte göstergesine ve Flow Voice'in kayan panellerine füme bir Liquid Glass kabuk, ayrıca üzerine gelindiğinde dikteyi kilitleme ya da bitirme düğmesi kazandırın",
++        "Give the dictation HUD and Flow Voice's floating panels a smoked Liquid Glass shell",
++        "Dikte göstergesine ve Flow Voice'in kayan panellerine füme bir Liquid Glass kabuk kazandırın",
+     ),
+--- a/site/src/labs.json
++++ b/site/src/labs.json
+@@ -1045,3 +1045,3 @@
+       ],
+-      "summary": "Give the dictation HUD and Flow Voice's floating panels a smoked Liquid Glass shell, and a hover button to lock or finish dictation",
++      "summary": "Give the dictation HUD and Flow Voice's floating panels a smoked Liquid Glass shell",
+       "title": "Liquid Glass HUD"

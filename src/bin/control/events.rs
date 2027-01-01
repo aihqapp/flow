@@ -53,7 +53,6 @@ fn point(frame: Bounds, x: i32, y: i32) -> Result<Point> {
     })
 }
 
-#[cfg(feature = "computer-plans")]
 pub(super) fn prepare_mouse() -> Result<()> {
     use objc2::runtime::Bool;
     // SAFETY: the controller services requests on its main thread. AppKit
@@ -75,7 +74,6 @@ pub(super) fn prepare_mouse() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "computer-plans")]
 pub(super) fn check_mouse_window(window_id: u32, x: f64, y: f64) -> Result<()> {
     prepare_mouse()?;
     // SAFETY: the screen point has AppKit's (bottom-left) orientation,
@@ -297,7 +295,6 @@ pub(super) fn send(
     Ok(())
 }
 
-#[cfg(feature = "computer-plans")]
 pub(super) fn draw(
     state: &Snapshot,
     index: usize,
@@ -385,7 +382,6 @@ pub(super) fn draw(
     )
 }
 
-#[cfg(feature = "computer-plans")]
 mod live_pointer {
     use super::super::{observer::Scope, revoke::Dispatch};
     use super::*;
@@ -526,7 +522,6 @@ mod live_pointer {
         idle(input)
     }
 }
-#[cfg(feature = "computer-plans")]
 pub(super) use live_pointer::{pointer_action, pointer_at};
 
 #[cfg(test)]

@@ -4,7 +4,6 @@
 // A Window Server title can identify only the owner, while Accessibility
 // appends live context (for example, a document count). Never equate two
 // different document titles or accept a common application name prefix.
-#[cfg(feature = "computer-plans")]
 pub(crate) fn owner_title(owner: &str, server: &str, ax: &str) -> bool {
     !owner.is_empty()
         && server == owner

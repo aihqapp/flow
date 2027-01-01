@@ -13,7 +13,7 @@ struct Sidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if model.mode == .computer && model.options.usesPlan && model.computerMode == .tasks
+            if model.mode == .computer && model.computerMode == .tasks
                 && (model.canCompose || model.task != nil) && (model.idle || model.phase == .task) {
                 if !listener.active {
                     Button {
@@ -35,7 +35,7 @@ struct Sidebar: View {
                     conversations
                 } else {
                     // Keep the editor and its error feedback mounted during Keychain access.
-                    if model.options.usesPlan && model.phase == .idle { taskOptions }
+                    if model.phase == .idle { taskOptions }
                     row("Task history", icon: "clock.arrow.circlepath", selected: false) {
                         showing = false; model.showTaskHistory = true
                     }.help("Search tasks and configure local storage")
@@ -43,25 +43,12 @@ struct Sidebar: View {
                     HStack(spacing: 16) {
                         Button { showing = false; model.undoLast(redo: false) } label: {
                             Label("Undo last", systemImage: "arrow.uturn.backward")
-                        }.help(model.options.usesPlan
-                               ? "Review the last reversible Mac window action."
-                               : "Review the last reversible native action. Browser undo stays in its session.")
+                        }.help("Review the last reversible Mac window action.")
                         Button { showing = false; model.undoLast(redo: true) } label: {
                             Label("Redo", systemImage: "arrow.uturn.forward")
                         }
                     }.buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.violet)
                         .padding(.vertical, 13).disabled(model.controller == nil)
-                    if !model.options.usesPlan {
-                        Text("HOW TO TRY IT").font(.system(size: 10.5, weight: .semibold)).tracking(0.8)
-                            .foregroundStyle(Color.muted).padding(.horizontal, 10).padding(.bottom, 14)
-                        ForEach(steps.indices, id: \.self) { i in
-                            HStack(alignment: .top, spacing: 9) {
-                                Text("\(i + 1)").font(.system(size: 11, weight: .semibold))
-                                    .frame(width: 18, height: 18).background(Color.wash, in: Circle()).foregroundStyle(Color.violet)
-                                Text(steps[i]).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
-                            }.padding(.horizontal, 8).padding(.bottom, 13)
-                        }
-                    }
                 }
             }.disabled(!model.idle || model.connecting || model.loading)
             Spacer(minLength: 14)
@@ -95,15 +82,19 @@ struct Sidebar: View {
     private var taskOptions: some View {
         VStack(alignment: .leading, spacing: 12) {
             PlanOptions(model: model)
-#if FLOW_COMPUTER_PLANS
             if model.computerMode != .buttons {
                 Divider()
                 PlannedAISettings(model: model)
             }
-#endif
             Divider()
             if model.options.browser {
-                BrowserHelp(usesPlan: true)
+                BrowserHelp()
+                Button("Start browser command session") {
+                    showing = false
+                    model.startBrowserSession()
+                }.disabled(listener.active || model.conversationActive || !model.text.isEmpty)
+                Text("Use tabs, Undo and Redo in a temporary browser. No AI. Review each action, then choose Finish to close the session.")
+                    .font(.caption).foregroundStyle(Color.muted)
             } else {
                 if model.ready && model.computerMode == .tasks {
                     HStack {
@@ -248,13 +239,6 @@ struct Sidebar: View {
                 .accessibilityHint(date == title ? "" : date)
         }.padding(.leading, 10).padding(.trailing, 6)
             .background(selected ? Color.wash : .clear, in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private var steps: [String] {
-        if model.options.browser { return ["Open a temporary browser session.", "Review a command or use the browser examples.", "Use Undo last before Finish. Browser undo ends with the session."] }
-        return model.computerMode == .tasks
-            ? ["Choose one app or open Flow Practice.", "Record a command or pick an example.", "Review the app and planner.", "Approve one step at a time. Pause to change the plan."]
-            : ["Open Flow Practice.", "Say “Click Blue, then click Green.”", "Review each press."]
     }
 
     private func row(_ title: String, icon: String, selected: Bool, compact: Bool = false,

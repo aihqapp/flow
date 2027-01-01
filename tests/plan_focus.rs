@@ -1,6 +1,5 @@
 //! Exercise the desktop helper, review, native adapter and undo record over
 //! private pipes. The disposable controller logs requests and sends no input.
-#![cfg(feature = "computer-plans")]
 
 use serde_json::{Value, json};
 use std::{

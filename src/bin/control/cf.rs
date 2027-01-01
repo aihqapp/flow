@@ -29,16 +29,12 @@ unsafe extern "C" {
     fn CFDictionaryGetValue(dict: Raw, key: Raw) -> Raw;
     fn CFNumberGetTypeID() -> Kind;
     fn CFNumberGetValue(v: Raw, kind: isize, out: *mut c_void) -> bool;
-    #[cfg(feature = "computer-plans")]
     fn CFNumberCreate(allocator: Raw, kind: isize, value: *const c_void) -> Raw;
     fn CFArrayGetTypeID() -> Kind;
     fn CFArrayGetCount(v: Raw) -> isize;
     fn CFArrayGetValueAtIndex(v: Raw, index: isize) -> Raw;
-    #[cfg(feature = "computer-plans")]
     fn CFArrayCreate(allocator: Raw, values: *const Raw, count: isize, callbacks: Raw) -> Raw;
-    #[cfg(feature = "computer-plans")]
     static kCFTypeArrayCallBacks: c_void;
-    #[cfg(feature = "computer-plans")]
     pub static kCFNull: Raw;
 }
 
@@ -65,7 +61,6 @@ impl PartialEq for Object {
     }
 }
 impl Object {
-    #[cfg(feature = "computer-plans")]
     pub fn array(values: &[Self]) -> Self {
         let pointers: Vec<_> = values.iter().map(Self::raw).collect();
         // SAFETY: each object lives through the call. The CF type callbacks
@@ -153,7 +148,6 @@ impl Object {
                 .then_some(n)
         }
     }
-    #[cfg(feature = "computer-plans")]
     pub fn double(&self) -> Option<f64> {
         let mut n = 0f64;
         // SAFETY: CFNumberFloat64Type copies one f64 into the out value.
@@ -164,7 +158,6 @@ impl Object {
             .then_some(n)
         }
     }
-    #[cfg(feature = "computer-plans")]
     pub fn number(n: f64) -> Option<Self> {
         // SAFETY: CFNumberCreate copies a Float64 and returns a +1 object.
         unsafe { Self::own(CFNumberCreate(null(), 6, (&raw const n).cast())) }

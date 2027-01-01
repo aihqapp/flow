@@ -8,13 +8,13 @@
 
 ## Local-first update on 29 December
 
-The installed personal build now starts with the selected CLI available on demand. **Task tools → AI settings** saves a different choice for Computer Use. The [first-task guide](computer-use.md#your-first-task) covers the new draft, review and optional microphone controls.
+The installed personal build now starts with the selected CLI available on demand. **Task tools → AI settings** saves a different choice for Computer Use. The [reviewed task editor guide](computer-use.md#reviewed-task-editor) covers the new draft, review and optional microphone controls.
 
 The signed update preserved the app and five component identities. The relaunched app reported its native controller and macOS permissions ready. Its selected CLI was Codex. On the installed helpers the [Practice test](../desktop/tests/live-tasks.sh) discovered a disposable CLI with the same name. It verified Blue followed by Green after one approval. A less literal request offered the configured planner. Declining left the counter unchanged. The disposable CLI was never invoked.
 
 All 27 acceptance groups passed with 148 tagged Rust tests, 27 browser checks and six benchmark rule checks. These are correctness checks. Earlier speed comparisons below predate this UI update. Manual input stopped some broader tests, which passed on rerun with takeover detection enabled. A scripted microphone peer verified that finishing a recording creates an editable draft. Tests used a fake credential store, simulated HTTPS responses and a loopback server. No live provider, real API key or microphone was used to verify this update. The credential filter cannot identify every unlabelled secret. Check the disclosure before sharing.
 
-Run Rust configurations separately when they share `target/debug/flow`. A concurrent check replaced the helper with the standard build and produced mismatched protocol errors. With separate runs the personal suite passed 344 tests. The standard suite covered 183 passing tests including a rerun of the interrupted group. Each configuration skipped 16 opt-in cases. Both Swift suites passed. Both staged integration suites passed 372 checks with nine skipped in each. The exported source verified with all 165 fixture audio files. The installed Practice test emitted a macOS sandbox extension warning for its temporary bundle link and completed all assertions.
+The two evaluation configurations shared `target/debug/flow` and needed separate runs. A concurrent check replaced the helper with the standard build and produced mismatched protocol errors. With separate runs the personal suite passed 344 tests. The standard suite covered 183 passing tests including a rerun of the interrupted group. Each configuration skipped 16 opt-in cases. Both Swift suites passed. Both staged integration suites passed 372 checks with nine skipped in each. The exported source verified with all 165 fixture audio files. The installed Practice test emitted a macOS sandbox extension warning for its temporary bundle link and completed all assertions.
 
 ### Standards
 
@@ -190,7 +190,7 @@ python3 scripts/plan-compare.py --base d120cfd --runs 100 --pairs 10
 python3 scripts/plan-compare.py --paired-only --runs 500
 python3 scripts/plan-browser-benchmark.py --base d120cfd --runs 100
 python3 scripts/plan-browser-benchmark.py --paired-only --runs 1000
-cargo test --locked --features computer-plans --test plan_recognition -- --nocapture
+cargo test --locked --test plan_recognition -- --nocapture
 ```
 
 [Plan comparison](../scripts/plan-compare.py) builds frozen copies of the baseline and working source. It rotates the original, candidate and candidate with vision enabled. Only disposable sources substitute a constant physical input count and pin browser launch to the [private pipe fixture](../scripts/plan-browser-benchmark.py) or an absent executable. There is no shipping switch to ignore takeover. The [counter fixture](../scripts/plan-benchmark.py) checks the complete ordered trace against independent counters. The browser peer checks every destination. The disposable build skips the crash reporter grace period only after the simulated child exits, outside both timing windows. No wait or check inside a measured interval is removed by the harness. The [provider fixtures](../scripts/plan-provider-fixtures.py) supply deterministic replies through an isolated CLI and loopback HTTP server.

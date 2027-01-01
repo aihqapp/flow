@@ -1,4 +1,3 @@
-#if FLOW_COMPUTER_PLANS
 import AppKit
 import SwiftUI
 
@@ -111,4 +110,3 @@ struct ComputerPanelTests {
         print("Result marks reject stale processes, moved windows, switched apps and occlusion")
     }
 }
-#endif

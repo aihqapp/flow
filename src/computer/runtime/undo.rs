@@ -102,7 +102,6 @@ pub(super) fn record(
 
 /// Plan mode reuses the private undo stack. The standalone Undo workflow
 /// rebinds to the original window and requests a separate decision.
-#[cfg(feature = "computer-plans")]
 pub(crate) fn planned_focus(from: &Window, to: &Window, event: &mut Value) -> Result<()> {
     ensure!(
         from != to && from.launched > 0 && to.launched > 0,

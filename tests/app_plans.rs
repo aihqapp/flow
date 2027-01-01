@@ -1,6 +1,5 @@
 //! Private protocol fixtures. Targets are deliberately invalid applications
 //! in a disposable profile. No system applications or launches are exercised.
-#![cfg(feature = "computer-plans")]
 use serde_json::{Value, json};
 use std::{
     fs,

@@ -1,4 +1,3 @@
-#if FLOW_COMPUTER_PLANS
 import AppKit
 import AVFoundation
 import ScreenCaptureKit
@@ -311,4 +310,3 @@ enum ConversationMedia {
         }
     }
 }
-#endif

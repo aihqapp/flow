@@ -4,56 +4,22 @@ import Foundation
 // Executed as a model harness and a private JSONL peer. The only target
 // is a pipe-backed /bin/cat. No live keyboard, screen, or microphone.
 @main
-enum TaskPlanTests {
-    typealias Object = [String: Any]
+enum TaskPlanTests: PlanFixture {
     static let spokenGoal = "Click Blue, then click Green"
     static let lostPeer = ["forced exit", "broken json", "missing receipts"]
-
-    static func prompt(_ id: Int = 1, _ kind: String = "plan", revision: Int = 1, current: Int = 1) -> Object {
-        let rows: [Object] = ["Blue", "Green"].enumerated().map { index, label in
-            ["ordinal": index + 1, "operation": "activate", "target": label, "values": "",
-             "effect": "Count increases by one", "proof": "Read back the counter",
-             "classification": kind == "sensitive" && index + 1 == current ? "sensitive" : "routine"]
-        }
-        return ["event": kind == "question" ? "question" : "review", "scope": "Sample window",
-                "session": "run", "revision": revision, "prompt": "p\(id)", "token": "t\(id)",
-                "kind": kind, "expires_in_ms": 300000, "reason": "Fixture",
-                "text": "Check the proposed work", "total": kind == "share" ? 0 : 2,
-                "rows": kind == "share" || kind == "question" ? [] : Array(rows.dropFirst(current - 1)), "current": current]
-    }
-
-    static func emit(_ object: Object) throws {
-        var data = try JSONSerialization.data(withJSONObject: object)
-        data.append(10)
-        FileHandle.standardOutput.write(data)
-    }
-
-    static func request(_ expected: String? = nil) throws -> Object {
-        let data = Data((readLine() ?? "").utf8)
-        let object = try JSONSerialization.jsonObject(with: data) as! Object
-        if let expected { precondition(object["op"] as? String == expected) }
-        return object
-    }
-
-    static func interrupted(_ response: InputCleanup = .neverStarted) {
-        var byte: UInt8 = 0
-        precondition(Darwin.read(2, &byte, 1) == 1 && byte == 33)
-        if response != .missing {
-            byte = response.rawValue
-            precondition(Darwin.write(2, &byte, 1) == 1)
-        }
-    }
-
-    static func decision(_ prompt: Int, _ choice: String, revision: Int = 1) throws {
-        let item = try request("decide")
-        precondition(item["decision"] as? String == choice && item["session"] as? String == "run")
-        precondition(item["revision"] as? Int == revision && item["prompt"] as? String == "p\(prompt)")
-        precondition(item["token"] as? String == "t\(prompt)" && item["rows"] == nil)
-    }
 
     static func peer() throws {
         let input = try request()
         let op = input["op"] as! String
+        if op == "browsersession" {
+            precondition(input.keys.sorted() == ["op"])
+            precondition(CommandLine.arguments.count == 2)
+            try emit(["event": "question", "text": "Browser session", "token": "tab"])
+            let reply = try request("answer")
+            precondition(reply["text"] as? String == "Finish")
+            precondition(reply["token"] as? String == "tab")
+            return try emit(["event": "result", "text": "Temporary browser closed"])
+        }
         if op == "controller" {
             if getenv("FLOW_FIXTURE_CONTROLLER_DENIED") != nil {
                 return try emit(["event": "error", "text": "The controller needs macOS Accessibility access."])
@@ -72,7 +38,7 @@ enum TaskPlanTests {
             return try emit(["event": "byok", "keyPresent": action == "save"])
         }
         if op == "record" {
-            // The personal build requests silence detection even if the user
+            // Computer Use requests silence detection even if the user
             // chooses to finish this particular recording manually.
             precondition(input["autoFinish"] as? Bool == true)
             try emit(["event": "recording"])
@@ -719,7 +685,7 @@ enum TaskPlanTests {
         let targets = Targets(practiceExecutable: URL(fileURLWithPath: "/bin/cat"), runningApps: { [] })
         let model = VoiceModel(executable: executable, defaults: defaults, targets: targets)
         await checkAI(model, defaults, executable)
-        precondition(model.reviewMode == .plan && model.options.usesPlan)
+        precondition(model.reviewMode == .plan)
         let listener = ContinuousListener(executable: executable)
         defer { listener.stop(); model.shutdown() }
         try await controllerRecovery(model)
@@ -727,6 +693,8 @@ enum TaskPlanTests {
         try await conversationChecks(model, listener)
         // The default CLI is unavailable. Exact commands still reach the helper.
         precondition(model.options.planner == .cli && model.options.provider.isEmpty)
+        model.startBrowserSession()
+        precondition(model.task == nil)
         let surfaces = [(VoiceModel.Surface.tasks, "start"), (.buttons, "computer"), (.browser, "browser")]
         for (surface, op) in surfaces {
             model.selectSurface(surface)
@@ -762,6 +730,27 @@ enum TaskPlanTests {
             let restarted = VoiceModel(executable: executable, defaults: defaults)
             precondition(restarted.reviewMode == .action)
             restarted.shutdown()
+            if surface == .browser {
+                model.draft = "unsent draft"
+                model.startBrowserSession()
+                precondition(model.task == nil && model.text == "unsent draft")
+                model.draft = ""
+                model.startBrowserSession()
+                let commands = model.task!
+                try await wait { commands.stage == .question }
+                precondition(commands.browserSession && commands.plan == nil)
+                precondition(commands.target == .browser && commands.options.browser)
+                precondition(commands.options.provider == "offline")
+                precondition(!commands.options.allowSwitch && !commands.options.localVision)
+                precondition(!commands.sharedWithPlanner)
+                commands.respond(.answer, text: "New tab", prompt: UUID())
+                precondition(commands.stage == .question)
+                commands.respond(.answer, text: "Finish", prompt: commands.promptID)
+                try await wait { commands.stage == .finished }
+                precondition(commands.status == "Temporary browser closed")
+                model.dismissTask()
+                precondition(model.options.provider == "codex" && model.reviewMode == .action)
+            }
             model.draft = "manual"
             model.submit()
             let manual = model.task!
@@ -789,7 +778,7 @@ enum TaskPlanTests {
                 model.options.allowSwitch = true
                 model.options.windowID = 123
                 model.replayTask(goal, kind: kind)
-                precondition(model.surface == surface && model.options.usesPlan && model.task == nil)
+                precondition(model.surface == surface && model.task == nil)
                 precondition(model.options.planner == .cli && model.options.windowID == nil)
                 precondition(!model.options.localVision && !model.options.vision && !model.options.allowSwitch)
                 model.submit()
@@ -831,7 +820,7 @@ enum TaskPlanTests {
             model.submit()
             let task = model.task!
             precondition(!model.options.vision && !model.options.allowSwitch)
-            precondition(task.options.requestsPlannerImage == !lost && !task.options.capturesWindow && !task.options.localVision)
+            precondition(task.options.requestsPlannerImage == !lost && !task.options.localVision)
             try await wait { task.plan?.review?.kind == .share }
             precondition(task.plan?.review?.plannerImage == !lost)
             if goal == "revoke" {
@@ -984,7 +973,7 @@ enum TaskPlanTests {
         listener.finishTurn()
         try await wait { listener.reply == "approve" && !listener.holding }
         listener.submit(.approve, old, listener.reply)
-        precondition(task.stage == .paused && model.reviewMode == .plan && model.options.usesPlan)
+        precondition(task.stage == .paused && model.reviewMode == .plan)
         listener.reply = ""
         precondition(task.stage == .paused)
         task.respond(.resume)

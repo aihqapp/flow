@@ -13,7 +13,7 @@ mod shortcut;
 #[cfg(target_os = "macos")]
 #[path = "../takeover.rs"]
 mod takeover;
-#[cfg(all(target_os = "macos", feature = "computer-plans"))]
+#[cfg(target_os = "macos")]
 #[path = "../visual.rs"]
 mod visual;
 #[cfg(target_os = "macos")]
@@ -64,7 +64,7 @@ fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
     }
 }
 
-#[cfg(all(target_os = "macos", feature = "computer-plans"))]
+#[cfg(target_os = "macos")]
 fn serve_interruptible(fd: i32) -> io::Result<()> {
     use std::{
         sync::mpsc::{self, RecvTimeoutError},
@@ -106,7 +106,7 @@ fn serve_interruptible(fd: i32) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    #[cfg(all(target_os = "macos", feature = "computer-plans"))]
+    #[cfg(target_os = "macos")]
     if std::env::args().nth(1).as_deref() == Some("--interrupt-fd") {
         return serve_interruptible(
             std::env::args()

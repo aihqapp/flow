@@ -1,12 +1,9 @@
 //! Reviewed Accessibility presses through an external controller.
 pub(super) mod controller;
-#[cfg(feature = "computer-plans")]
 mod interrupt;
 mod plan;
-#[cfg(feature = "computer-plans")]
 mod planned;
 pub use plan::Plan;
-#[cfg(feature = "computer-plans")]
 pub(crate) use planned::Planned;
 #[cfg(test)]
 mod tests;
@@ -122,7 +119,6 @@ fn verify_root<'a>(nodes: &'a [Value], window: &Window) -> Result<&'a str> {
     let matched = window.title.is_empty() || title == window.title;
     // The controller also requires the unique, focused, nonmodal main
     // window for an application-only Window Server title.
-    #[cfg(feature = "computer-plans")]
     let matched = matched || crate::privacy::owner_title(&window.app_name, &window.title, title);
     ensure!(
         root["role"] == "AXWindow"

@@ -12,7 +12,6 @@ pub(crate) const PREPARATION: std::time::Duration = std::time::Duration::from_se
 
 /// Native windows can snap the bottom edge inward by a logical point.
 /// Require the exact top edge, origin and width. Never accept overflow.
-#[cfg(feature = "computer-plans")]
 #[allow(dead_code)] // Standalone recognition tests have no window.
 pub(crate) fn fills_display(actual: [f64; 4], available: [f64; 4]) -> bool {
     actual[..3] == available[..3]

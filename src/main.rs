@@ -13,7 +13,6 @@ mod provider;
 mod providers;
 mod shortcut;
 mod takeover;
-#[cfg(feature = "computer-plans")]
 mod visual;
 
 use anyhow::{Result, ensure};

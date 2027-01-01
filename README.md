@@ -229,7 +229,8 @@ that reading. It does not train the speech model.
 - **Pin** targets one editor on macOS and takes priority over **Return
   to app**. The other window can stay in front.
   Place the caret in an editable field with no selection, hold the dictation
-  shortcut and click Pin beside Lock on the Liquid Glass recording bar.
+  shortcut and hover over the recording bar. Click Pin beside Lock.
+  Pin works with Liquid Glass HUD on or off. No Lab is required.
   Hover over Pin to see the app and window. The menu bar works with a hidden,
   classic or notch indicator. Click again to unpin. Pins expire on quit.
   Start with an empty chat box. For browsers that ignore selected-text
@@ -311,7 +312,7 @@ installation, checkout, Python environment, or model is needed for offline
 commands. Grant macOS Accessibility access when requested. The optional
 window capture feature also needs Screen Recording access.
 
-In the [personal build](docs/computer-use.md#internal-plan-build), choose
+Choose
 **Computer Use → Start on desktop**. Keep the Computer Use pane open.
 Type in the floating bar or turn on its microphone and speak. Pause briefly
 when you finish. Click the floating mark to type again. The square ends the
@@ -327,59 +328,23 @@ cannot verify the target.
 
 **Task tools → AI settings** chooses the default CLI, a local server, an API
 provider or offline operation. **Task tools → Reviewed task editor** keeps
-the manual draft and review controls available. The personal build uses
-the same plan engine throughout and has no Classic fallback.
+the manual draft and review controls available. Both workflows use the same plan engine.
 
-#### Standard build
+#### Try the reviewed task editor
 
-1. Choose **Computer Use → Flow Tasks → Open practice window**.
-2. Record “Click Blue, then click Green” or type it. Review the draft,
-   window and sharing settings. Start the task, then approve each step.
-3. Verify that Practice shows two presses in order. Try **Set Note to hello**.
-   **Show controls** lists named controls and briefly numbers them on screen.
-4. Pause to change the remaining steps. Replan during execution, reply to a
-   clarification by voice or text, or skip a step. Skipping a destination
-   stops its dependent steps. Stop ends a task and
-   cannot reverse an action already sent. **Undo last** and **Redo** review a
-   reversible Mac window action, even across tasks. A plain “Undo” sends
-   the selected app's Undo shortcut.
+Open **Task tools → Reviewed task editor** and choose the Practice window.
+Type “Click Blue, then click Green”, review the task and verify that Practice
+shows two presses in order. You can review the plan or each action.
+Use **Task tools → Back to desktop** to return to the floating conversation.
 
-**Listen continuously** turns speech into editable drafts and follow-ups.
-Say “pause listening” or use **Stop mic**. Saying “approve” never approves
-an action. **Task tools → Task history** lets you opt into local storage, search and
-reuse a goal as a draft. Saving undo values across restarts is a separate
-opt-in. See [limits and retention](docs/computer-use.md).
-
-Select **Browser** to try “Open https://example.org, then read page”.
-Use a supported Chromium browser and public pages. Every session uses a
-temporary profile. Browser undo is available only within that session.
-**Finish** closes the temporary windows. Remote changes can survive.
-
-**Planner** starts in Offline mode. Use Click, Press, Type, Set, Scroll,
-Wait for, Read window and Focus. Separate actions with “then”. Use
-“Click at 40 80” for window-relative coordinates. Background watches check
-for a phrase or a change locally while the app is running. Watches only
-notify. Each selected app needs a single visible standard window.
-
-Choose **Default CLI** for open-ended goals or **Local model** with a
-`port/model` such as `1234/my-model`. The local endpoint must support
-OpenAI-compatible chat completions with JSON schema output at 127.0.0.1.
-Model planning shares the goal, replies, action history and content of the
-chosen window. Screenshots and app switching are separate opt-ins. Among the CLI planners, only Codex accepts screenshots.
-Enabling app switching also shares available app names with a selected
-model. Offline commands can then open an installed app, a standard folder
-or an HTTP(S) URL after approval. Check each proposed action before
-approving, especially when an app displays third-party instructions.
-
-**Buttons** is a shorter workflow for up to 12 named presses in the same
-window. Try “Press Blue twice”, then use **Pause & edit** to replace the
-remaining steps. Press ⇧⌘R to dictate a new draft.
+See [Computer Use](docs/computer-use.md) for supported actions, private
+browser sessions, sharing permissions, task history, undo and limitations.
 
 ## Build the Mac app
 
 Install stable Rust, Git, CMake, Python 3 and recent Xcode or Apple Command
-Line Tools. Run `desktop/build.sh` for the standard app. For the personal
-build, use `FLOW_COMPUTER_PLANS=1 desktop/build.sh` on every rebuild.
+Line Tools. Run `desktop/build.sh`. The app includes the desktop conversation,
+reviewed task editor and matching helpers.
 The first build fetches the locked Rust
 and native dependencies. Full Xcode enables
 Apple Intelligence on supported systems. The Command Line Tools build
@@ -550,19 +515,11 @@ desktop/build.sh
 desktop/tests/rebuild.sh
 ```
 
-For the internal [Computer Use plan build](docs/computer-use-results.md),
-run the following additional checks on macOS. The flag must match across the
-Swift interface, task helper and controller. Omit it for the released path.
+Check [Computer Use](docs/computer-use-results.md) with the same build.
 
 ```sh
-cargo clippy --locked --all-targets --features computer-plans -- -D warnings
-cargo test --locked --features computer-plans
 python3 scripts/plan-acceptance.py
 python3 scripts/plan-browser-benchmark.py --paired-only --runs 1000
-FLOW_COMPUTER_PLANS=1 desktop/test.sh
-FLOW_COMPUTER_PLANS=1 integration/test.sh
-FLOW_COMPUTER_PLANS=1 desktop/build.sh
-desktop/tests/rebuild.sh
 ```
 
 The acceptance runner includes the isolated JavaScript guards. The paired

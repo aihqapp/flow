@@ -18,8 +18,8 @@ succeed.
 
 | Job | Coverage | Remaining boundary |
 | --- | --- | --- |
-| macOS builds | Rust checks, Swift tests, local signing and upgrade identity checks for both default and Computer Use plans builds, plus plan acceptance | Runner identity checks cannot verify user permissions or distribution trust. |
-| macOS integration | Staged engine tests with the Swift bridge via `FLOW_COMPUTER_PLANS=1 integration/test.sh` | Live microphone and provider checks remain opt-in. |
+| macOS builds | Rust checks, Swift tests, plan acceptance, local signing and upgrade identity checks for the unified app | Runner identity checks cannot verify user permissions or distribution trust. |
+| macOS integration | Staged engine tests with the Swift bridge via `integration/test.sh` | Live microphone and provider checks remain opt-in. |
 | Linux runtime | Hex source pin, commit gate self-test, Rust formatting, lint, locked tests and release builds of the helpers | The macOS Swift and AppKit workspace has no Linux desktop bundle. |
 | Windows portable tests | Locked MSVC dependency resolution and [standalone tests](../.github/scripts/test-portable.sh) for privacy and shortcut logic | The Windows job does not compile the full runtime or produce an installer. |
 

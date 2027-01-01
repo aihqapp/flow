@@ -1,4 +1,3 @@
-#[cfg(feature = "computer-plans")]
 mod batch;
 use super::{
     Bounds, Result,
@@ -10,19 +9,15 @@ use std::{ffi::c_void, ptr::null};
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
     fn AXUIElementCreateApplication(pid: i32) -> Raw;
-    #[cfg(feature = "computer-plans")]
     fn AXUIElementCreateSystemWide() -> Raw;
     fn AXUIElementGetPid(element: Raw, pid: *mut i32) -> i32;
     fn AXUIElementGetTypeID() -> Kind;
     fn AXUIElementSetMessagingTimeout(element: Raw, timeout: f32) -> i32;
     fn AXUIElementCopyElementAtPosition(element: Raw, x: f32, y: f32, out: *mut Raw) -> i32;
-    #[cfg(feature = "computer-plans")]
     fn AXUIElementCopyActionNames(element: Raw, out: *mut Raw) -> i32;
     fn AXUIElementCopyAttributeValue(element: Raw, name: Raw, out: *mut Raw) -> i32;
     fn AXUIElementSetAttributeValue(element: Raw, name: Raw, value: Raw) -> i32;
-    #[cfg(feature = "computer-plans")]
     fn AXUIElementIsAttributeSettable(element: Raw, name: Raw, settable: *mut u8) -> i32;
-    #[cfg(feature = "computer-plans")]
     fn AXValueCreate(kind: u32, value: *const c_void) -> Raw;
     fn AXUIElementPerformAction(element: Raw, action: Raw) -> i32;
     fn AXValueGetTypeID() -> Kind;
@@ -57,7 +52,6 @@ fn protected_content(value: Option<Object>) -> Result<bool> {
 
 pub(super) struct Observation<'a> {
     pub(super) element: &'a Element,
-    #[cfg(feature = "computer-plans")]
     fields: Vec<batch::Field>,
 }
 
@@ -65,13 +59,11 @@ impl<'a> Observation<'a> {
     pub(super) fn new(element: &'a Element) -> Self {
         Self {
             element,
-            #[cfg(feature = "computer-plans")]
             fields: Vec::new(),
         }
     }
 
     fn read(&self, key: &str) -> Result<Option<Object>> {
-        #[cfg(feature = "computer-plans")]
         if let Some((_, value)) = self.fields.iter().find(|(name, _)| *name == key) {
             return value.clone();
         }
@@ -140,12 +132,10 @@ impl<'a> Observation<'a> {
             Ok(None) => String::new(),
             // Toolbar buttons can return kAXErrorFailure even when they
             // advertise AXSubrole. Never infer a pressable button from it.
-            #[cfg(feature = "computer-plans")]
             Err("unknown_subrole") if role == "AXButton" => "UnresolvedButton".into(),
             // A structural group may also advertise AXSubrole but fail
             // to return it. Retain parent identity only, with no input
             // capability. Protected-content checks still run below.
-            #[cfg(feature = "computer-plans")]
             Err("unknown_subrole") if role == "AXGroup" => "UnresolvedGroup".into(),
             Err(error) => return Err(error),
         };
@@ -219,7 +209,6 @@ impl Element {
     pub fn element(&self, key: &str) -> Option<Self> {
         Self::checked(self.attr(key)?).ok()
     }
-    #[cfg(feature = "computer-plans")]
     pub(super) fn title_element(&self, pid: i32) -> Result<Option<Self>> {
         let Some(value) = self.read("AXTitleUIElement")? else {
             return Ok(None);
@@ -238,7 +227,6 @@ impl Element {
         }
     }
 
-    #[cfg(feature = "computer-plans")]
     pub fn outline_text(&self, key: &str) -> Result<String> {
         Observation::new(self).outline_text(key)
     }
@@ -296,7 +284,6 @@ impl Element {
     }
 }
 
-#[cfg(feature = "computer-plans")]
 impl Element {
     pub(super) fn raw(&self) -> Raw {
         self.0.raw()
@@ -470,7 +457,6 @@ impl Element {
     }
 }
 
-#[cfg(feature = "computer-plans")]
 impl Element {
     /// Compare the actual system hit to an already scoped AX object. Never
     /// inspect the attributes of an element belonging to another window.
@@ -567,7 +553,6 @@ mod tests {
             protected_content(Some(Object::string("false"))),
             Err("invalid_protected_content")
         );
-        #[cfg(feature = "computer-plans")]
         for number in [0., 1.] {
             assert_eq!(
                 protected_content(Object::number(number)),

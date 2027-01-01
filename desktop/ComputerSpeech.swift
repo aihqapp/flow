@@ -1,4 +1,3 @@
-#if FLOW_COMPUTER_PLANS
 import Foundation
 
 // An onset can only pause work. The echo-cancelled Silero stream decides
@@ -225,4 +224,3 @@ final class ComputerSpeech {
         }
     }
 }
-#endif

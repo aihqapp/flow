@@ -1,4 +1,3 @@
-#if FLOW_COMPUTER_PLANS
 import AppKit
 import AVFoundation
 
@@ -89,4 +88,3 @@ enum ConversationMediaTests {
         print("Verified isolated control crops, stale scope rejection, screenshots and playable motion video")
     }
 }
-#endif

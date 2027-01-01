@@ -3,21 +3,12 @@ import Foundation
 
 // This executable also serves as a disposable JSONL peer. No desktop or account required.
 @main
-enum VoiceModelTests {
+enum VoiceModelTests: PlanFixture {
     static let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
     static let audience = #"{"question":"Who is this for?","recommendation":"Start with staff.","choices":["Staff","Guests"],"why":"Only staff can sign in."}"#
     static let access = #"{"question":"How should they sign in?","recommendation":"Use the existing login.","choices":["Login","Invite"],"why":"A login already exists."}"#
 
     static func fixture() throws {
-        func emit(_ message: [String: Any]) throws {
-            var data = try JSONSerialization.data(withJSONObject: message)
-            data.append(10)
-            FileHandle.standardOutput.write(data)
-        }
-        func request() throws -> [String: Any] {
-            let data = Data((readLine() ?? "").utf8)
-            return try JSONSerialization.jsonObject(with: data) as! [String: Any]
-        }
         let input = try request()
         switch input["op"] as? String {
         case "providers":
@@ -105,11 +96,12 @@ enum VoiceModelTests {
             precondition((input["controller"] as! String).hasSuffix("/Contents/MacOS/flow-control"))
             precondition(input["identity"] as? String == "verified")
             precondition(input["pid"] as! Int > 0)
-            try emit(["event": "preview", "steps": ["Press Blue"], "index": 0,
-                      "text": "Press Blue?", "token": "button"])
-            let approval = try request()
-            precondition(approval["op"] as? String == "approve" && approval["token"] as? String == "button")
-            try emit(["event": "result", "text": "Pressed Blue"])
+            precondition(input["protocol"] as? Int == 2)
+            try emit(prompt())
+            try decision(1, "approve")
+            try emit(["event": "result", "text": "Pressed Blue and Green", "session": "run",
+                      "revision": 1, "total": 2, "outcome": "verified",
+                      "receipts": [["ordinal": 1, "outcome": "verified"], ["ordinal": 2, "outcome": "verified"]]])
         case "controls", "start":
             precondition((input["controller"] as! String).hasSuffix("/Contents/MacOS/flow-control"))
             precondition(input["identity"] as? String == "verified")
@@ -123,44 +115,51 @@ enum VoiceModelTests {
             }
             let goal = input["text"] as! String
             let local = goal == "local test"
+            precondition(input["protocol"] as? Int == 2 && input["review_mode"] as? String == "plan")
             precondition(input["provider"] as? String == (local ? "local:1234/test" : "offline"))
-            precondition(input["allow_switch"] as? Bool == local)
-            precondition(input["vision"] as? Bool == local)
-            if goal == "late result" {
-                try emit(["event": "progress", "text": "Verifying"])
-                let stop = try request()
-                precondition(stop["op"] as? String == "cancel")
-                try emit(["event": "result", "text": "Confirmed"])
-                return
-            }
+            precondition(input["allow_switch"] as? Bool == local && input["vision"] as? Bool == local)
             if goal == "invalid batch" {
                 let action = ["name": "press", "details": "Blue"]
                 try emit(["event": "approval", "token": "bad", "text": "Approve?", "actions": [action, action]])
                 return
             }
-            precondition(local || goal == "Click control c2 Blue")
-            try emit(["event": "progress", "steps": ["inspect"], "text": "Planning"])
-            let pause = try request()
-            precondition(pause["op"] as? String == "pause")
-            try emit(["event": "progress", "steps": ["inspect"], "paused": true])
-            let resume = try request()
-            precondition(resume["op"] as? String == "resume" && resume["text"] as? String == "continue")
-            try emit(["event": "question", "token": "q1", "text": "Which?"])
-            let answer = try request()
-            precondition(answer["op"] as? String == "answer" && answer["token"] as? String == "q1"
-                         && answer["text"] as? String == "first")
-            for token in ["a1", "a2"] {
-                try emit(["event": "approval", "token": token, "text": "Do it?",
-                          "actions": [["name": "press", "details": "Blue"]]])
-                let decision = try request()
-                if decision["op"] as? String == "cancel" {
-                    try emit(["event": "cancelled", "text": "Stopped"])
-                    return
-                }
-                precondition(decision["op"] as? String == (token == "a1" ? "deny" : "approve"))
-                precondition(decision["token"] as? String == token)
+            if goal == "late result" {
+                try emit(prompt())
+                try decision(1, "approve")
+                try emit(["event": "progress", "text": "Verifying", "session": "run", "revision": 1])
+                interrupted()
+                _ = try request("cancel")
+                try emit(["event": "result", "text": "Confirmed", "session": "run", "revision": 1, "total": 2,
+                          "outcome": "verified", "receipts": [["ordinal": 1, "outcome": "verified"],
+                                                               ["ordinal": 2, "outcome": "verified"]]])
+                return
             }
-            try emit(["event": "result", "text": "Confirmed"])
+            precondition(local || goal == "Click Blue")
+            try emit(["event": "progress", "session": "run", "revision": 1, "text": "Planning"])
+            interrupted()
+            _ = try request("pause")
+            try emit(["event": "progress", "session": "run", "revision": 1, "paused": true])
+            let resume = try request("replan")
+            precondition(resume["text"] as? String == "continue")
+            var question = prompt(1, "question", revision: 2)
+            question["choices"] = ["first", "second"]
+            try emit(question)
+            let answer = try request("answer")
+            precondition(answer["token"] as? String == "t1" && answer["text"] as? String == "first")
+            try emit(prompt(2, revision: 2))
+            try decision(2, "deny", revision: 2)
+            try emit(prompt(3, revision: 3))
+            if local {
+                interrupted()
+                _ = try request("cancel")
+                try emit(["event": "cancelled", "text": "Stopped", "session": "run", "revision": 3,
+                          "total": 2, "outcome": "cancelled", "receipts": []])
+            } else {
+                try decision(3, "approve", revision: 3)
+                try emit(["event": "result", "text": "Confirmed", "session": "run", "revision": 3, "total": 2,
+                          "outcome": "verified", "receipts": [["ordinal": 1, "outcome": "verified"],
+                                                               ["ordinal": 2, "outcome": "verified"]]])
+            }
         case "delete":
             precondition(input["repo"] as? String == input["key"] as? String)
             let expected = input["conversation"] as? String == "review" ? "existing" : "local-second"
@@ -762,7 +761,7 @@ enum VoiceModelTests {
         try await wait { !model.loading && !model.checking && !model.providers.busy }
         let choices = model.providers.catalog!.choices
         let codex = choices[0]
-        precondition(model.defaultProvider == codex && model.options.provider == "offline")
+        precondition(model.defaultProvider == codex && model.options.provider == "codex")
         let noSelection = AIProviderStore.Catalog(DesktopEvent(event: .providers, selected: "", providers: choices))
         precondition(noSelection?.selected == nil && noSelection?.choices == choices)
         model.providers.select(choices[2])
@@ -774,7 +773,7 @@ enum VoiceModelTests {
         model.providers.select(choices[1])
         try await wait { !model.providers.busy }
         model.options.vision = true
-        precondition(model.options.provider == "kiro-cli" && !model.options.capturesWindow)
+        precondition(model.options.provider == "kiro-cli" && !model.options.requestsPlannerImage)
         precondition(model.options.validProvider && model.options.reviewLabel == "Kiro CLI")
         model.options.planner = .offline
         model.draft = "keep waiting"
@@ -977,7 +976,7 @@ enum VoiceModelTests {
         try await wait { !model.connecting }
         model.practice()
         precondition(model.ready && model.target?.isPractice == true)
-        model.options = TaskOptions(planner: .cli, cli: codex, vision: true)
+        model.options = TaskOptions(cli: codex, vision: true)
         model.draft = "Untouched"
         for condition in ["   ", String(repeating: "x", count: 513), "changes", "Build complete ", "closed", "expired"] {
             model.watchText = condition
@@ -999,14 +998,17 @@ enum VoiceModelTests {
         precondition(model.turns.last?.question == "Another question" && model.watches[0].state == .watching)
         model.selectMode(.computer)
         try await wait { !model.connecting }
-        model.options = TaskOptions()
+        model.options = TaskOptions(ai: ComputerAI(planner: .offline))
         model.selectComputerMode(.buttons)
-        model.draft = "Click Blue"
+        model.draft = "Click Blue, then click Green"
         model.submit()
-        try await wait { model.phase == .reviewing }
-        model.review(.approve, id: model.reviewID)
-        try await wait { model.idle }
-        precondition(model.result == "Pressed Blue")
+        try await wait { model.task?.stage == .approval }
+        let buttons = model.task!
+        precondition(buttons.options.buttons && buttons.plan?.review?.rows.count == 2)
+        buttons.respond(.approve, prompt: buttons.promptID)
+        try await wait { buttons.stage == .finished }
+        precondition(buttons.receipts.map(\.outcome) == ["verified", "verified"])
+        model.dismissTask()
         model.selectComputerMode(.tasks)
         model.listControls()
         try await wait { model.showControls }
@@ -1016,21 +1018,15 @@ enum VoiceModelTests {
         try await wait { model.showControls }
         precondition(model.controls[0].bounds?.x == -100 && model.controls[1].bounds == nil)
         model.draftControl(model.controls[0])
-        precondition(model.draft == "Click control c2 Blue" && model.task == nil)
-        model.submit()
-        let discarded = model.task!
-        model.cancel()
-        discarded.start()
-        precondition(model.idle && model.task == nil && discarded.stage == .failed)
+        precondition(model.draft == "Click Blue" && model.task == nil)
         for cancel in [false, true] {
             if cancel {
-                model.options = TaskOptions(planner: .local, localModel: "1234/test", vision: true, allowSwitch: true)
+                model.options = TaskOptions(ai: ComputerAI(planner: .local, localModel: "1234/test"), vision: true, allowSwitch: true)
                 model.draft = "local test"
             }
             model.submit()
             let task = model.task!
-            precondition(task.stage == .review)
-            task.start()
+            precondition(task.stage == .working)
             task.start()
             try await wait { task.status == "Planning" }
             if !cancel {
@@ -1040,7 +1036,7 @@ enum VoiceModelTests {
                 precondition(model.watches.isEmpty)
             }
             task.respond(.pause)
-            try await wait { task.stage == .paused }
+            try await wait { task.readyForCorrection }
             task.respond(.resume, text: "continue")
             try await wait { task.stage == .question }
             task.respond(.answer, text: "first", prompt: task.promptID)
@@ -1062,23 +1058,20 @@ enum VoiceModelTests {
             model.dismissTask()
             precondition(model.idle && !model.options.allowSwitch && !model.options.vision)
         }
-        model.options = TaskOptions()
+        model.options = TaskOptions(ai: ComputerAI(planner: .offline))
         model.draft = "late result"
         model.submit()
         let late = model.task!
-        late.start()
+        try await wait { late.stage == .approval }
+        late.respond(.approve, prompt: late.promptID)
         try await wait { late.status == "Verifying" }
         late.stop()
         try await wait { late.stage == .failed }
-        precondition(late.status.contains("may already have run"))
+        precondition(late.status.contains("may have finished before Stop"))
         model.dismissTask()
-        model.options = TaskOptions(planner: .local, localModel: "0/test")
+        precondition(!ComputerAI(planner: .local, localModel: "0/test").valid)
         model.draft = "invalid batch"
         model.submit()
-        precondition(model.idle && model.task == nil && !model.error.isEmpty)
-        model.options = TaskOptions()
-        model.submit()
-        model.task!.start()
         try await wait { model.task?.stage == .failed }
         precondition(model.task!.status.contains("Unexpected"))
         model.dismissTask()
@@ -1086,10 +1079,9 @@ enum VoiceModelTests {
         model.startWatch()
         try await wait { model.watches.first?.status == "Monitoring" }
         model.draft = "Click Blue"
-        model.submit()
         targets.stopPractice()
-        model.task!.start()
-        precondition(model.task?.stage == .failed)
+        model.submit()
+        precondition(model.idle && model.task == nil && !model.error.isEmpty)
         model.shutdown()
         precondition(model.watches.isEmpty)
         print("Voice model tests passed")

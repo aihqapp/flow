@@ -137,7 +137,6 @@ final class ControlBadges: ObservableObject {
     }
 }
 
-#if FLOW_COMPUTER_PLANS
 /// A result mark is output only. Geometry comes from the final verified
 /// observation, never from a proposal or the planner's viewport coordinates.
 @MainActor
@@ -386,4 +385,3 @@ private final class ResultArrow: NSView {
             .strokeWidth: -3, .strokeColor: shadow, .paragraphStyle: paragraph])
     }
 }
-#endif

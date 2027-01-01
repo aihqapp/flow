@@ -1,6 +1,5 @@
 //! One private JSONL session. AX references belong to the latest snapshot
 //! in this process, so never reconnect or retry a command.
-#[cfg(feature = "computer-plans")]
 use super::interrupt::{Cleanup, Interrupt};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::{Value, json};
@@ -20,7 +19,6 @@ pub(crate) struct Controller {
     child: Child,
     socket: UnixStream,
     sequence: u32,
-    #[cfg(feature = "computer-plans")]
     interrupt: Option<Interrupt>,
 }
 
@@ -29,7 +27,6 @@ impl Controller {
         Self::start(path, None)
     }
 
-    #[cfg(feature = "computer-plans")]
     pub fn planned(
         path: &Path,
         interrupt: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -50,7 +47,6 @@ impl Controller {
             .process_group(0)
             .stdin(OwnedFd::from(peer.try_clone()?))
             .stdout(OwnedFd::from(peer));
-        #[cfg(feature = "computer-plans")]
         let (child, interrupt) = if let Some(cancel) = interrupt {
             let (child, channel) = Interrupt::spawn(&mut command, cancel)?;
             (child, Some(channel))
@@ -62,19 +58,11 @@ impl Controller {
                 None,
             )
         };
-        #[cfg(not(feature = "computer-plans"))]
-        let child = {
-            ensure!(interrupt.is_none(), "Controller protocol unavailable.");
-            command
-                .spawn()
-                .context("Cannot start the native controller.")?
-        };
         drop(command);
         let mut controller = Self {
             child,
             socket,
             sequence: 0,
-            #[cfg(feature = "computer-plans")]
             interrupt,
         };
         let health = controller.request(json!({"cmd":"health"}))?;
@@ -82,7 +70,6 @@ impl Controller {
             health["ax_trusted"] == true,
             "The controller needs macOS Accessibility access."
         );
-        #[cfg(feature = "computer-plans")]
         if controller.interrupt.is_some() {
             ensure!(
                 health["protocol"] == 2 && health["interrupt"] == true,
@@ -98,7 +85,6 @@ impl Controller {
 
     pub fn request_until(&mut self, mut request: Value, deadline: Instant) -> Result<Value> {
         let budget = Duration::from_secs(4);
-        #[cfg(feature = "computer-plans")]
         let budget = if request["cmd"] == "prepare_visual" {
             crate::visual::PREPARATION
         } else {
@@ -110,7 +96,6 @@ impl Controller {
             .sequence
             .checked_add(1)
             .context("Too many controller requests.")?;
-        #[cfg(feature = "computer-plans")]
         if let Some(channel) = &self.interrupt {
             ensure!(!channel.revoked(), "Task cancelled.");
             request["protocol"] = json!(2);
@@ -138,7 +123,6 @@ impl Controller {
         let mut buffer = [0; 16384];
         loop {
             ensure!(!crate::interrupted(), "Cancelled");
-            #[cfg(feature = "computer-plans")]
             if let Some(channel) = &mut self.interrupt
                 && (channel.revoked() || Instant::now() >= deadline)
             {
@@ -159,7 +143,6 @@ impl Controller {
                     }
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                    #[cfg(feature = "computer-plans")]
                     if self.interrupt.is_some() {
                         use std::os::fd::AsRawFd;
                         let mut fd = libc::pollfd {
@@ -210,7 +193,6 @@ impl Controller {
         if reply["ok"] != true {
             return Err(anyhow!(controller_blocker(reply["code"].as_str())));
         }
-        #[cfg(feature = "computer-plans")]
         if let Some(channel) = &self.interrupt {
             channel.completed();
             ensure!(
@@ -260,7 +242,6 @@ fn controller_blocker(code: Option<&str>) -> &'static str {
 impl Drop for Controller {
     fn drop(&mut self) {
         // Give the input owner a bounded chance to release held events.
-        #[cfg(feature = "computer-plans")]
         if let Some(mut channel) = self.interrupt.take() {
             channel.close();
         }

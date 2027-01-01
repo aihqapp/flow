@@ -44,10 +44,17 @@ fn read_label(read: unsafe extern "C" fn(*mut u8, usize) -> usize) -> Option<Str
 }
 
 pub(crate) fn capture() -> Option<Destination> {
-    let allow = crate::labs::liquid_glass_hud() && !crate::labs::classic_indicator();
+    let allow = !crate::labs::classic_indicator()
+        && crate::app_settings::indicator_position() != crate::app_settings::IndicatorPosition::Hidden;
     // SAFETY: thread-safe, no borrowed buffers or UI work on this thread.
     unsafe { flow_pin_begin(allow, crate::labs::continuous_dictation()) };
     crate::paste::return_to_app::capture_start().map(Destination::Application)
+}
+
+#[cfg(test)]
+pub(crate) fn begin_fixture() {
+    // SAFETY: allocate an ID only. Both editor lookup and continuous capture are off.
+    unsafe { flow_pin_begin(false, false) };
 }
 
 pub(crate) fn finish(ordinary: Option<Destination>) -> Option<Destination> {

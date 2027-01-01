@@ -1,4 +1,3 @@
-#if FLOW_COMPUTER_PLANS
 import AppKit
 import Combine
 import SwiftUI
@@ -485,4 +484,3 @@ private struct ComputerTurn: View {
         }
     }
 }
-#endif

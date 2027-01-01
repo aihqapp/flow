@@ -1,14 +1,13 @@
 # Flow Voice integration and verification
 
 [Computer Use plan verification](computer-use-results.md) covers the
-optional matched Swift and Rust build. Protocol 2 uses fresh interrupt
+Swift workspace and its bundled Rust helpers. Protocol 2 uses fresh interrupt
 state on resume, scoped focus receipts and separate planner layout consent.
-The internal build uses the same engine pin.
 Release checks and real-target evidence remain separate.
 
-## Personal desktop conversation
+## Desktop conversation
 
-**Start on desktop** opens one nonactivating panel in the personal build.
+**Start on desktop** opens one nonactivating panel in Flow Voice.
 It uses the bundled microphone path, Silero and Flow’s selected local
 recognizer. Switching on the microphone starts continuous listening in that
 session. The end-of-speech guard starts at 500 ms of quiet. It extends
@@ -33,8 +32,8 @@ fixture records zero inputs for a read-only pointer request and two
 ordered effects for a two-step routine request. These checks do not
 establish live microphone accuracy, visual coverage across apps, or the
 time it takes a person to finish the task. Use the [test instructions](computer-use.md#desktop-conversation)
-with a separate signed build. Quit any other copy first because both use
-the same identifier and local profile.
+with one signed copy of Flow Voice. Quit any other copy first because
+all copies use the same identifier and local profile.
 
 ## Shipping boundary
 
@@ -315,9 +314,11 @@ installed app before and after an upgrade.
    Send again, ask a follow-up in a saved Codex chat,
    close and reopen the window. Open **Conversations**, choose the thread and check both turns.
    Choose a second repo and check that the original thread disappears.
-3. Open **Computer Use → Flow Tasks → Open practice window**. Say “Click
-   Blue, then click Green.” Reject once, then run and approve each action.
-   Check the count and order. Pause and replan, show controls, test a watch,
+3. Open **Computer Use → Start on desktop**. Check that the floating
+   control appears and Stop ends the session. Choose **Task tools → Reviewed
+   task editor → Open practice window**. Enter “Click Blue, then click Green.”
+   Reject once, then approve the plan and check the count and order. Repeat
+   with **Approve each action**. Pause and replan, show controls, test a watch
    and stop while a step awaits review. No new press should follow Stop.
 4. Say “Set Note to hello”. After it completes, open **Task tools** and use **Undo last** then
    **Redo**. Edit the field manually and check that a stale inverse is
@@ -334,15 +335,17 @@ installed app before and after an upgrade.
    the transcript and Markdown export. No meeting should trigger a task.
 
 8. Click in a blank, editable field in a scratch document. With **Liquid
-   Glass HUD** enabled and the classic and notch indicators off, hold the
-   shortcut. Hover over the recording bar and click Pin next to Lock.
+   Glass HUD**, **Classic indicator** and **Notch indicator** off, hold the
+   shortcut. Hover over the default recording bar and click Pin next to Lock.
    Release and verify the first phrase. Switch to another app and dictate
-   again. Confirm both phrases reached the same field once. Repeat with
-   the menu bar action and test unpinning. With **Return to app** on,
-   ordinary dictation should bring the starting app forward. Pin should
+   again. Confirm both phrases reached the same field once. Unpin and repeat
+   with Liquid Glass on. With **Return to app** on, ordinary dictation
+   should bring the starting app forward. Pin should
    write to the chosen field with the other app still in front.
    Hover over Pin. Check that the app and original window appear. Close
    that document. Check that the next phrase never goes to the other app.
+   With a hidden, classic or notch indicator, repeat the delivery check
+   using **Pin dictation to this field** in the menu bar.
    If History is enabled, check the retained text. Verify the field before
    using **Paste last** to avoid duplicates. Check browser navigation with
    `desktop/tests/pin-chat.sh` in a disposable Chrome profile. This opt-in
@@ -617,13 +620,14 @@ The opt-in test uses macOS Accessibility and English labels. It checks window
 identity, the two credits, a Jira preview, prompt and Scratchpad files
 and the Google sheet in a disposable profile. To exercise the recording
 bar too, run `FLOW_TEST_PANES=1 FLOW_TEST_BAR=1 desktop/tests/live-engine.sh`.
-That test brings Practice to the front and moves the pointer to the HUD.
-It checks Pin’s hover plate and accessible destination, switches focus
+That test brings Practice to the front and moves the pointer to the default
+HUD with Liquid Glass off. It checks Pin’s hover plate and accessible destination, switches focus
 to a second Practice instance, then verifies only the first received text.
-`desktop/tests/live-tasks.sh` includes the pinned Flow Practice field test
-for the standard build. For the personal build run
-`FLOW_COMPUTER_PLANS=1 desktop/tests/live-tasks.sh` on an unlocked Mac.
-This separate offline check opens only disposable Practice windows. It
+The staged tests in `integration/test.sh` cover hover controls with Liquid
+Glass both off and on.
+
+Run `desktop/tests/live-tasks.sh` on an unlocked Mac. This offline check
+uses only disposable Practice windows. It tests pinned field delivery,
 checks both increment buttons and their linked counters, then submits
 two presses through the Swift task model and signed helpers. It expects
 one plan review, two verified steps and independent confirmation of the
@@ -661,7 +665,6 @@ cargo test --locked --test listen -- --include-ignored --test-threads=1
 cargo test --locked --test native -- --ignored --test-threads=1
 cargo test --locked --test stock -- --ignored --test-threads=1
 cargo test --locked --bin flow live_codex_synthetic_step -- --ignored
-FLOW_TEST_CODEX=1 desktop/tests/live-tasks.sh
 "$FLOW_ENGINE_PATH" quit
 ```
 
