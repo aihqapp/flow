@@ -214,6 +214,10 @@ jobs:
           if ($LASTEXITCODE) { throw "SDK download failed" }
           python .github/scripts/vulkan.py "$env:RUNNER_TEMP/sdk.exe" "$env:RUNNER_TEMP/sdk"
       - run: cargo +stable build --release --locked --bins
+      - name: Check Windows workspace and typed Finish before building the voice host
+        run: |
+          ./scripts/windows-workspace.ps1 -Output target/release/FlowWorkspace.exe
+          pwsh -NoProfile -File scripts/windows-workspace-smoke.ps1 target/release -TypedFinish
       - run: python integration/native.py target/voice
       - name: Compile the staged Windows host
         run: |

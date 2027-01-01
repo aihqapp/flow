@@ -171,24 +171,42 @@ public static class StopFixture {
     $listener.Start()
     try {
         $url = "http://127.0.0.1:$($listener.LocalEndpoint.Port)/fixture"
-        function Start-BrowserReview {
+        function Start-BrowserReview($phase) {
             Set-Field 'Computer instruction' "Open $url then read page"
             Press-Control Send
-            Wait-Until { (Find-Control 'Approve once').Current.IsEnabled } 'browser review'
+            Wait-Until {
+                if (Find-Control 'Task failed') {
+                    $result = Find-Control 'Computer Use results and action review'
+                    $reason = $result.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+                    # Never emit page observations, fixture paths or raw helper output.
+                    $boundary = switch -Regex ($reason) {
+                        'Install Chrome' { 'browser unavailable' }
+                        'temporary browser is hidden' { 'document hidden' }
+                        'did not settle|during startup|one temporary tab|start blank' { 'initial tab' }
+                        'disconnected|lost the browser|pipe|stopped responding' { 'browser transport' }
+                        'denied|permissions|private|owner' { 'access control' }
+                        'deadline|timed out' { 'timeout' }
+                        'invalid|unsupported' { 'validation' }
+                        default { 'helper error' }
+                    }
+                    throw "Browser $phase failed at $boundary"
+                }
+                (Find-Control 'Approve once').Current.IsEnabled
+            } "browser review ($phase)"
             if ($listener.Pending()) { throw 'Browser requested the page before approval' }
         }
-        Start-BrowserReview
+        Start-BrowserReview 'editor cancellation'
         Press-Control Stop
         Wait-Until { Find-Control 'Stopped' } 'browser cancellation'
         Press-Control 'Start on desktop'
         Wait-Until { $p.Refresh(); $p.MainWindowTitle -like '*Reviewed tasks*' } 'floating window'
         $w = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-        Start-BrowserReview
+        Start-BrowserReview 'floating stop'
         # Deliver WM_HOTKEY only to the disposable workspace. No system-wide input.
         if (![StopFixture]::PostMessage($main, 0x312, 0x464c, 0x7a0006)) { throw 'Stop message failed' }
         Wait-Until { Find-Control 'Stopped' } 'floating emergency stop'
         if ($listener.Pending()) { throw 'Cancelled navigation reached the fixture' }
-        Start-BrowserReview
+        Start-BrowserReview 'approved read'
         Press-Control 'Approve once'
         Wait-Until { $listener.Pending() } 'approved navigation'
         $client = $listener.AcceptTcpClient()
