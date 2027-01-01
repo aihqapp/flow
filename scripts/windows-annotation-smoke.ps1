@@ -28,3 +28,17 @@ foreach ($invalid in [byte[]]::new(12),[byte[]]::new(1048577),[byte[]]::new(28))
     } catch [IO.InvalidDataException] {}
 }
 'PASS annotation flattening, private trailer removal and invalid input rejection'
+
+# Exercise the packaged pane without a real microphone or a browser session.
+$env:FLOW_DATA_DIR = [IO.Path]::GetTempPath()
+$type = $asm.GetType('Flow.ComputerPane',$true)
+$pane = [Activator]::CreateInstance($type)
+$flags = [Reflection.BindingFlags]'Instance,NonPublic'
+$consent = $type.GetField('voiceConsent',$flags)
+$prepare = $type.GetMethod('PrepareAnswer',$flags)
+$consent.SetValue($pane,$true)
+$prepare.Invoke($pane,@('finish the next page'))
+if (!$consent.GetValue($pane)) { throw 'An ordinary follow-up ended the session' }
+$prepare.Invoke($pane,@('  FiNiSh  '))
+if ($consent.GetValue($pane)) { throw 'Typed Finish left automatic listening armed' }
+'PASS typed Finish disarms Computer Use voice consent'

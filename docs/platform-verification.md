@@ -72,7 +72,7 @@ synthetic package revision upgrade and a headless render. Both packages
 are for validation only. Use `desktop/build.sh` and
 `desktop/tests/rebuild.sh` on macOS.
 
-## Windows workspace · 0.1.12 development build
+## Windows workspace · 0.1.13 development build
 
 After onboarding, open **Flow Ask** or **Computer Use** in the sidebar
 or tray. Both open the same native workspace. Switching panes stops active
@@ -96,6 +96,8 @@ Computer Use hands-free requires separate
 consent to auto-submit, including when another window is in front.
 Minimizing disarmed the synthetic session and restoring did not rearm it.
 A manual recording blocked enabling automatic submission mid-turn.
+Typed Finish, spoken Finish and the Finish button disarm automatic
+listening before the browser can return a terminal reply.
 Test physical lock and reconnect separately. The packaged browser smoke
 test covers cancellation before approval, floating readback, pause, resume
 and finish with a loopback-only page.
@@ -139,7 +141,7 @@ stop the speech preview without dropping the validated answer. A saturated
 queue retains the latest cumulative activity before finishing. ARM64 CI
 exposed stale activity after a burst on the previous implementation.
 
-The unsigned per-user MSI upgraded 0.1.6 through 0.1.10 to 0.1.12. All six application
+The unsigned per-user MSI upgraded 0.1.6 through 0.1.10 and 0.1.12 to 0.1.13. All six application
 files matched the expanded package. The onboarding marker and three model
 hashes matched, and settings.json remained absent on both sides. A separate
 fixture installation preserved a nondefault release-microphone preference

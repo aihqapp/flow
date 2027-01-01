@@ -314,7 +314,6 @@ namespace Flow
                 string command = text.Trim().TrimEnd('.', '!', '?').ToLowerInvariant();
                 if (command == "stop" || command == "cancel") { Cancel(); return; }
                 if (command == "finish") {
-                    handsFree.IsChecked = false;
                     if (stage == Stage.Question) Answer("Finish"); else Cancel();
                     return;
                 }
@@ -379,9 +378,19 @@ namespace Flow
             helper.Send(command);
         }
 
+        void PrepareAnswer(string text)
+        {
+            // Match the browser's terminal answer before a result can trigger ListenAgain.
+            if (String.Equals(text.Trim(), "finish", StringComparison.OrdinalIgnoreCase)) {
+                voiceConsent = false;
+                handsFree.IsChecked = false;
+            }
+            Silence();
+        }
+
         void Answer(string text)
         {
-            Silence();
+            PrepareAnswer(text);
             Continue(new { op = "answer", token, text });
         }
 
@@ -457,7 +466,7 @@ namespace Flow
                 if (!Native) decisions.Children.Add(Kit.Btn("Pause", delegate { Continue(new { op = "pause" }); }));
             } else if (kind == "question") {
                 Change(Stage.Question, "Ready for a follow-up");
-                decisions.Children.Add(Kit.Btn("Finish", delegate { handsFree.IsChecked = false; Answer("Finish"); }));
+                decisions.Children.Add(Kit.Btn("Finish", delegate { Answer("Finish"); }));
                 decisions.Children.Add(Kit.Btn("Pause", delegate { Silence(); Continue(new { op = "pause" }); }));
                 Reply(text);
             } else if (kind == "preview" || kind == "approval") {

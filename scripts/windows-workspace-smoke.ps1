@@ -1,5 +1,5 @@
 ﻿# Run in a fresh PowerShell process. Target only the bundled workspace launched here.
-param([Parameter(Mandatory)][string]$Layout)
+param([Parameter(Mandatory)][string]$Layout, [switch]$TypedFinish)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $bin = (Resolve-Path -LiteralPath $Layout).Path
@@ -209,7 +209,12 @@ public static class StopFixture {
         Wait-Until { Find-Control Resume } 'pause'
         Press-Control Resume
         Wait-Until { Find-Control Finish } 'resume'
-        Press-Control Finish
+        if ($TypedFinish) {
+            Set-Field 'Computer instruction' '  FiNiSh  '
+            Press-Control Send
+        } else {
+            Press-Control Finish
+        }
         Wait-Until { Find-Control Finished } 'finish'
         if (!$p.CloseMainWindow()) { throw 'Could not close floating task' }
         Wait-Until { $p.Refresh(); $p.MainWindowTitle -eq 'Flow Computer Use' } 'return to editor'
@@ -217,6 +222,13 @@ public static class StopFixture {
     'PASS Windows workspace, trust, Unicode, continuation, cancel and Computer Use'
 } finally {
     if ($p -and !$p.HasExited) {
+        # Closing a floating review returns to the main window. On assertion
+        # failure close both windows of this fixture before removing its data.
+        $p.Refresh()
+        if ($p.MainWindowTitle -like '*Reviewed tasks*') {
+            $null = $p.CloseMainWindow()
+            Wait-Until { $p.Refresh(); $p.MainWindowTitle -eq 'Flow Computer Use' } 'cleanup of floating review'
+        }
         $null = $p.CloseMainWindow()
         if (!$p.WaitForExit(10000)) { throw 'Workspace failed to exit' }
     }
