@@ -36,7 +36,7 @@ namespace Flow
         }
     }
 
-    public sealed class ComputerPane : Grid
+    public sealed partial class ComputerPane : Grid
     {
         enum Stage { Idle, Working, Consent, Review, Question, Paused }
         readonly DockPanel panel = new DockPanel { Margin = new Thickness(14) };
@@ -83,6 +83,7 @@ namespace Flow
         public void VisibilityChanged()
         {
             if (VisibleSession()) return;
+            if (Apps && !movingPanel) { Cancel(); return; }
             voiceConsent = false;
             handsFree.IsChecked = false;
             Silence();
@@ -120,12 +121,14 @@ namespace Flow
             mode.Items.Add("Browser · offline");
             mode.Items.Add("Windows buttons");
             mode.Items.Add("Browser · AI planner");
+            mode.Items.Add("Windows apps · local");
             AutomationProperties.SetName(mode, "Computer Use mode");
             mode.SelectedIndex = 0;
-            mode.SelectionChanged += delegate { Instructions(); };
+            mode.SelectionChanged += delegate { input.Clear(); Instructions(); };
             Add(new WrapPanel { Children = { mode, start, pin, stop } }, Dock.Top);
             shortcut.TextWrapping = TextWrapping.Wrap;
             Add(shortcut, Dock.Top);
+            BuildDesktopBar();
             guide.TextWrapping = TextWrapping.Wrap;
             guide.Margin = new Thickness(0, 8, 0, 8);
             Add(guide, Dock.Top);
@@ -180,10 +183,13 @@ namespace Flow
             handsFree.IsChecked = false;
             guide.Text = Native
                 ? "Use a window containing only standard Win32 buttons. Try “Click Blue then press Green”. Switch to it within three seconds of sending and again after approval."
+                : Apps ? "Add a window, then switch to it. Try “Find Notebook”, “Click Save”, “Set Subject to Hello” or “Copy Subject from 1 to Title in 2”. Local only."
                 : mode.SelectedIndex == 0
                 ? "Use a temporary browser without an AI planner. Try “Open https://example.org then read page”. Follow up with “Show controls”, “Undo last” or “Redo”."
                 : "Plan in a temporary browser with your configured CLI. Review the destination before sharing the request and page observations.";
             response.Clear();
+            ClearDesktop();
+            desktopBar.Visibility = Apps ? Visibility.Visible : Visibility.Collapsed;
             Change(Stage.Idle, "Ready for a reviewed task");
         }
 
@@ -191,14 +197,15 @@ namespace Flow
         public void Float()
         {
             if (floating != null) { floating.Activate(); return; }
+            movingPanel = true;
             Children.Remove(panel);
             start.Visibility = Visibility.Collapsed;
             pin.Visibility = Visibility.Visible;
             Rect work = SystemParameters.WorkArea;
             floating = new Window {
                 Title = "Flow · Computer Use · Reviewed tasks", Content = panel, Background = Brushes.WhiteSmoke,
-                Width = 440, Height = Math.Min(530, work.Height), MinWidth = 390, MinHeight = 395,
-                Left = Math.Max(work.Left, work.Right - 460), Top = Math.Max(work.Top, work.Bottom - 550),
+                Width = 440, Height = Math.Min(Apps ? 740 : 530, work.Height), MinWidth = 390, MinHeight = 395,
+                Left = Math.Max(work.Left, work.Right - 460), Top = Math.Max(work.Top, work.Bottom - (Apps ? 760 : 550)),
                 Topmost = pin.IsChecked == true, ShowActivated = false
             };
             var workspace = Window.GetWindow(this);
@@ -214,6 +221,7 @@ namespace Flow
             };
             floating.Show();
             if (workspace != null) workspace.Hide();
+            movingPanel = false;
         }
 
         public void Stop()
@@ -229,6 +237,7 @@ namespace Flow
             decisions.Children.Clear();
             bool editable = next == Stage.Idle || next == Stage.Question || next == Stage.Paused;
             mode.IsEnabled = next == Stage.Idle && recording == null;
+            desktopBar.IsEnabled = mode.IsEnabled;
             input.IsEnabled = submit.IsEnabled = editable && recording == null;
             speak.IsEnabled = editable;
             speak.Content = recording == null ? "Talk" : "Finish voice";
@@ -248,6 +257,7 @@ namespace Flow
 
         void Cancel()
         {
+            ClearDesktop();
             handsFree.IsChecked = false;
             Silence();
             if (helper != null) helper.Cancel();
@@ -291,6 +301,7 @@ namespace Flow
             handsFree.IsEnabled = true;
             input.IsEnabled = submit.IsEnabled = true;
             mode.IsEnabled = stage == Stage.Idle;
+            desktopBar.IsEnabled = mode.IsEnabled;
             speak.Content = "Talk";
             status.Text = stage == Stage.Idle ? "Ready" : "Enter new instructions";
         }
@@ -304,6 +315,7 @@ namespace Flow
             int current = audio;
             status.Text = "Listening…";
             input.IsEnabled = submit.IsEnabled = mode.IsEnabled = false;
+            desktopBar.IsEnabled = false;
             speak.Content = "Finish voice";
             bool automatic = voiceConsent && handsFree.IsChecked == true;
             handsFree.IsEnabled = automatic;
@@ -334,6 +346,7 @@ namespace Flow
             if (!submit.IsEnabled || text.Length == 0) return;
             Silence();
             input.Clear();
+            if (Apps) { DesktopCommand(text); return; }
             if (stage == Stage.Question) { Answer(text); return; }
             if (stage == Stage.Paused) {
                 if (Native) SwitchToTarget(delegate { Continue(new { op = "replan", token, text }); });

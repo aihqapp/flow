@@ -127,11 +127,15 @@ namespace Flow {
                 }
             }, reason => { if (!received) error(reason ?? "Recording ended."); });
         }
-        public static void Speak(string text, Action done = null) {
+        public static void Speak(string text, Action done = null, Action<int> progress = null) {
             Stop();
             var ui = Dispatcher.CurrentDispatcher;
             try {
                 var active = speaker = new SpeechSynthesizer();
+                if (progress != null) active.SpeakProgress += (s,e) => {
+                    int position = e.CharacterPosition;
+                    ui.BeginInvoke(new Action(delegate { if (active == speaker) progress(position); }));
+                };
                 active.SpeakCompleted += (s,e) => ui.BeginInvoke(new Action(delegate {
                     if (active != speaker) return;
                     Stop();

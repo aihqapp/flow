@@ -237,6 +237,9 @@ jobs:
       - name: Check Windows attachment privacy
         shell: powershell
         run: ./scripts/windows-annotation-smoke.ps1 target/0.1.0.1/expanded
+      - name: Check packaged Ask formatting, streaming and speech selection
+        shell: powershell
+        run: ./scripts/windows-format-smoke.ps1 target/0.1.0.1/expanded
       - name: Exercise packaged Windows Ask with a disposable provider
         run: pwsh -NoProfile -File scripts/windows-workspace-smoke.ps1 target/0.1.0.1/expanded
       - name: Test temporary signing, registration, upgrade and removal

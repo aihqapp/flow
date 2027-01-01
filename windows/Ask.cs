@@ -40,7 +40,10 @@ namespace Flow
         int generation, remaining;
         Session current;
         Window host;
-        Paragraph preview;
+        Section preview;
+        FormattedReply lastReply;
+        readonly System.Text.StringBuilder pending = new System.Text.StringBuilder();
+        readonly DispatcherTimer redraw = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
 
         static ComboBox Picker(double width)
         {
@@ -134,6 +137,8 @@ namespace Flow
             attach.ToolTip = "For named Codex chats. Attach a locally edited PNG up to 1 MiB.";
             bottom.Children.Add(Line(send, record, hands, attach, cancel));
             log.IsReadOnly = true;
+            log.IsUndoEnabled = false;
+            redraw.Tick += delegate { RenderPreview(); };
             log.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
             log.Document.PagePadding = new Thickness(12);
             log.Document.FontFamily = new FontFamily("Segoe UI");
@@ -283,12 +288,14 @@ namespace Flow
                     status.Text = provider + " · " + stage + counts;
                 }
                 if (kind == "speech") {
-                    if (preview == null) {
-                        preview = new Paragraph { Foreground = Brushes.DimGray };
-                        log.Document.Blocks.Add(preview);
+                    string chunk = Bridge.Text(data, "text");
+                    // Bound repeated layout while keeping the final answer authoritative.
+                    if (chunk.Length > 0 && pending.Length < 8192) {
+                        int count = Math.Min(8192 - pending.Length, chunk.Length);
+                        pending.Append(chunk, 0, count);
+                        if (Char.IsHighSurrogate(chunk[count - 1])) pending[pending.Length - 1] = '…';
+                        if (!redraw.IsEnabled) redraw.Start();
                     }
-                    preview.Inlines.Add(new Run(Bridge.Text(data, "text")));
-                    log.ScrollToEnd();
                 }
             }, delegate(string error) {
                 if (token != generation) return;
@@ -308,8 +315,21 @@ namespace Flow
             }, expected == "answer");
         }
 
+        void RenderPreview()
+        {
+            redraw.Stop();
+            if (pending.Length == 0) return;
+            if (preview != null) log.Document.Blocks.Remove(preview);
+            preview = FormattedReply.Render(pending.ToString()).Content;
+            preview.Foreground = Brushes.DimGray;
+            log.Document.Blocks.Add(preview);
+            log.ScrollToEnd();
+        }
+
         void ClearPreview()
         {
+            redraw.Stop();
+            pending.Clear();
             if (preview != null) log.Document.Blocks.Remove(preview);
             preview = null;
         }
@@ -493,6 +513,7 @@ namespace Flow
             draft.IsUndoEnabled = false;
             draft.IsUndoEnabled = true;
             chat = thread = spoken = prompt = null;
+            lastReply = null;
             restored = false;
             name.Clear();
             log.Document.Blocks.Clear();
@@ -665,45 +686,16 @@ namespace Flow
                 answer = Card(answer, out q);
                 if (q != null || action != "clarify") prompt = q ?? answer.Substring(0, Math.Min(answer.Length, 4096));
             }
-            spoken = answer;
+            lastReply = FormattedReply.Render(answer);
+            spoken = lastReply.Speech;
             log.Document.Blocks.Add(new Paragraph(new Bold(new Run("You   " + question))) {
                 Foreground = Brushes.DarkSlateBlue, Margin = new Thickness(0,14,0,6) });
-            FormatAnswer(answer);
-        }
-
-        // Render only inert text. Never resolve images, links or markup from the CLI.
-        void FormatAnswer(string text)
-        {
-            bool code = false;
-            if (text.Length > 65536) { log.Document.Blocks.Add(new Paragraph(new Run(text))); return; }
-            foreach (string line in text.Replace("\r", "").Split('\n')) {
-                string value = line;
-                if (value.StartsWith("```")) { code = !code; continue; }
-                var p = new Paragraph { Margin = new Thickness(0,2,0,2) };
-                if (code) {
-                    p.FontFamily = new FontFamily("Consolas");
-                    p.Background = Brushes.WhiteSmoke;
-                    p.Inlines.Add(new Run(value));
-                } else {
-                    if (value.StartsWith("#") && value.TrimStart('#').StartsWith(" ")) {
-                        p.FontWeight = FontWeights.SemiBold;
-                        p.FontSize = value.StartsWith("# ") ? 20 : 17;
-                        value = value.TrimStart('#', ' ');
-                    }
-                    if (value.StartsWith("- ") || value.StartsWith("* ")) value = "•  " + value.Substring(2);
-                    var pieces = value.Split(new [] { "**" }, StringSplitOptions.None);
-                    for (int i = 0; i < pieces.Length; i++) {
-                        var run = new Run(pieces[i]);
-                        if (i % 2 == 1) run.FontWeight = FontWeights.Bold;
-                        p.Inlines.Add(run);
-                    }
-                }
-                log.Document.Blocks.Add(p);
-            }
+            log.Document.Blocks.Add(lastReply.Content);
         }
 
         void StopPlayback()
         {
+            if (lastReply != null) lastReply.Highlight(-1);
             if (pause.IsEnabled) Voice.Stop();
             paused = pause.IsEnabled = false;
             pause.Content = "Pause";
@@ -718,14 +710,17 @@ namespace Flow
         void Speak(bool loop)
         {
             StopPlayback();
+            if (String.IsNullOrEmpty(spoken)) { Disarm(); return; }
+            var reading = lastReply;
             pause.IsEnabled = true;
             int token = generation;
             Voice.Speak(spoken, delegate {
+                reading.Highlight(-1);
                 if (token != generation) return;
                 pause.IsEnabled = false;
                 if (loop && (automatic || voiceChat.IsChecked == true) && Active()) Record(true);
                 else Disarm();
-            });
+            }, reading.Highlight);
         }
 
         void StartHands()
