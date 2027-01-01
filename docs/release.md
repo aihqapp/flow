@@ -25,7 +25,7 @@ succeed.
 | Linux runtime | Hex source pin, commit gate self-test, Rust formatting, lint, locked tests and release builds of the helpers | The macOS Swift and AppKit workspace has no Linux desktop bundle. |
 | Windows portable tests | Locked MSVC dependency resolution and [standalone tests](../.github/scripts/test-portable.sh) for privacy and shortcut logic | Portable subset only. |
 | Windows runtime (x64 and arm64) | Full MSVC helper tests, lint, release builds and isolated smoke | No interactive desktop. |
-| Windows voice host and MSIX | x64 staged host, helpers, unsigned package and extraction | Requires signing and installed testing. |
+| Windows voice host and MSIX | x64 staged host, helpers, unsigned package, extraction and temporary test signing on a hosted VM | Requires distribution signing and interactive testing. |
 | Linux voice host and package | Ubuntu staged host, Debian package, synthetic revision upgrade, render and purge | X11 and Wayland user sessions still required. |
 
 For a local check, start with [Development](../README.md#development).

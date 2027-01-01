@@ -190,6 +190,8 @@ jobs:
         run: bash scripts/linux-package.sh target/FlowVoice target/release/flow target/release/flow-control
 
       - name: Install, render, upgrade and remove on the disposable runner
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: bash .github/scripts/deb-smoke.sh target/flow-voice_*.deb
 
   windows-package:
@@ -218,4 +220,12 @@ jobs:
           Set-Location target/voice
           cargo +stable build --locked --bin hex
       - name: Validate unsigned MSIX and every extracted payload
-        run: ./scripts/windows-package.ps1 -HostBinary target/voice/target/debug/hex.exe -Destination target/validation
+        run: |
+          foreach ($version in "0.1.0.0","0.1.0.1") {
+            ./scripts/windows-package.ps1 -HostBinary target/voice/target/debug/hex.exe -Destination "target/$version" -Version $version
+          }
+      - name: Test temporary signing, registration, upgrade and removal
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        shell: powershell
+        run: ./.github/scripts/msix-smoke.ps1

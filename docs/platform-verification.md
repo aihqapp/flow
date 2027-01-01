@@ -32,7 +32,7 @@ BLOCKED needs a resource or authorization. NOT TESTED makes no claim.
 | OS credential store and permission prompts | NOT TESTED | NOT TESTED | NOT TESTED |
 | Network interruption during real session | NOT TESTED | NOT TESTED | NOT TESTED |
 | Signed install, upgrade, permission retention and removal | BLOCKED signing | BLOCKED signing | NOT TESTED |
-| Performance and stability qualification | FAIL initial handle growth | NOT TESTED | NOT TESTED |
+| Performance and stability qualification | NOT TESTED long duration | NOT TESTED | NOT TESTED |
 
 Windows and Linux stage the pinned Rune dictation UI with adjacent Flow
 helpers. The integrated Swift/AppKit Ask and Computer Use experience remains
@@ -71,7 +71,15 @@ are for validation only. Use `desktop/build.sh` and
   at 121 ms and one cancellation at 9 ms. A ten-second idle sample used
   0.53 CPU seconds and about 413 MiB resident. Release latency remains open.
 - Repeated cancellations accumulated sleeping HUD workers. The staging
-  patch coalesces deadlines while preserving GPU retention.
+  patch coalesces deadlines while preserving GPU retention. In a new
+  package, 50 warmup cycles followed by 300 more left one HUD worker,
+  884 handles (from 890) and 396 MiB resident. The previous build
+  retained about 240 extra handles following 300 cycles. To reproduce,
+  launch the extracted host with disposable FLOW_ENGINE_DIR, FLOW_DATA_DIR
+  and a synthetic HEX_AUDIO_FIXTURE. With the recording indicator enabled
+  and a local model ready, use the same environment to run
+  `python scripts/windows-hud-test.py <extracted-flow.exe> <host-pid>`.
+  Never point this live check at a personal profile.
 - Run `cargo +stable test --locked --test windows_control -- --include-ignored`
   and focus the synthetic fixture. It accepted one reviewed press and
   rejected changed, duplicate and sensitive controls. Only direct standard

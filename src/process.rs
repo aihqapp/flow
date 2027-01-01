@@ -21,10 +21,20 @@ pub(crate) fn bounded_text(file: File, limit: u64) -> Result<String> {
     Ok(text)
 }
 
+fn git_environment(key: &std::ffi::OsStr) -> bool {
+    let bytes = key.as_encoded_bytes();
+    #[cfg(windows)]
+    return bytes
+        .get(..4)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"GIT_"));
+    #[cfg(unix)]
+    bytes.starts_with(b"GIT_")
+}
+
 pub(crate) fn command(program: &Path, directory: &Path) -> Command {
     let mut cmd = Command::new(program);
     for (key, _) in env::vars_os() {
-        if key.as_encoded_bytes().starts_with(b"GIT_") {
+        if git_environment(&key) {
             cmd.env_remove(key);
         }
     }
@@ -406,6 +416,14 @@ pub(crate) fn test_shell() -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkout_overrides_follow_platform_environment_casing() {
+        assert!(git_environment("GIT_WORK_TREE".as_ref()));
+        assert_eq!(git_environment("Git_Dir".as_ref()), cfg!(windows));
+        assert!(!git_environment("GITHUB_ACTIONS".as_ref()));
+        assert!(!git_environment("GIT".as_ref()));
+    }
 
     // Git Bash forks a new MSYS process for every sleep, which can
     // consume the entire idle window. Use a native fixture on Windows.

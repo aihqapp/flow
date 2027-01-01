@@ -59,6 +59,10 @@ def windows(dest):
         "let method = platform::method();",
         "let method = Method::Source;",
     )
+    service = src / "desktop/opencode_service"
+    replace(service / "wsl.rs", '.join("hex")', '.join("aihqapp/flow/engine")')
+    for path in [service / "wsl.rs", service.with_suffix(".rs")]:
+        replace(path, ".local/share/hex/opencode", ".local/share/aihqapp/flow/engine/opencode")
     app = src / "windows/app.rs"
     replace(app, "anomaly.hex.app", "app.aihq.flow.voice")
     replace(app, 'data.join("hex")', 'data.join("aihqapp/flow/engine")')
@@ -96,7 +100,10 @@ def windows(dest):
 
 def stage(dest):
     subprocess.run([sys.executable, "integration/export.py", dest], check=True)
-    patch = (Path("integration/identity.patch").read_bytes() + Path("integration/hud.patch").read_bytes()).replace(b"\r\n", b"\n")
+    patch = b"".join(
+        Path("integration", name).read_bytes().replace(b"\r\n", b"\n")
+        for name in ("identity.patch", "hud.patch")
+    )
     subprocess.run(
         ["git", "apply", "--no-index", "--whitespace=error", "-"],
         input=patch,
@@ -122,6 +129,9 @@ def stage(dest):
         '#[cfg(any(target_os = "linux", target_os = "windows"))]\npub mod legacy;',
         "",
     )
+    import agents
+
+    agents.stage(dest)
     for area in ["rune_ui", "desktop/i18n"]:
         for path in (dest / "src" / area).rglob("*.rs"):
             lines = path.read_text(encoding="utf-8").splitlines(keepends=True)

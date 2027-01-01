@@ -33,8 +33,9 @@ try {
 <?xml version="1.0" encoding="utf-8"?>
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+ xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
- IgnorableNamespaces="uap rescap">
+ IgnorableNamespaces="uap uap5 rescap">
  <Identity Name="aihqapp.FlowVoice.Development" Publisher="CN=Flow Voice Development" Version="$Version" ProcessorArchitecture="$Architecture"/>
  <Properties><DisplayName>Flow Voice Development</DisplayName><PublisherDisplayName>AIHQ</PublisherDisplayName><Logo>Logo50.png</Logo></Properties>
  <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0"/></Dependencies>
@@ -42,6 +43,11 @@ try {
  <Applications>
   <Application Id="FlowVoice" Executable="FlowVoice.exe" EntryPoint="Windows.FullTrustApplication">
    <uap:VisualElements DisplayName="Flow Voice Development" Description="Local dictation and speech" BackgroundColor="transparent" Square150x150Logo="Logo150.png" Square44x44Logo="Logo44.png"/>
+   <Extensions>
+    <uap5:Extension Category="windows.appExecutionAlias" Executable="FlowVoice.exe" EntryPoint="Windows.FullTrustApplication">
+     <uap5:AppExecutionAlias><uap5:ExecutionAlias Alias="FlowVoice.exe"/></uap5:AppExecutionAlias>
+    </uap5:Extension>
+   </Extensions>
   </Application>
  </Applications>
  <Capabilities><rescap:Capability Name="runFullTrust"/><DeviceCapability Name="microphone"/></Capabilities>
