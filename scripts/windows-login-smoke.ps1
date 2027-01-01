@@ -53,7 +53,23 @@ class FakeCodex {
         if(args[3] != "skills.bundled.enabled=false" || args[5] != "skills.include_instructions=false") return 4;
         string action = args[6];
         if (action == "login" && args.Length == 8) action = args[7];
-        if (action == "login") Directory.CreateDirectory(Path.Combine(home,@"skills\.system"));
+        if (action == "login") {
+            // Hosted runners are elevated. Their default owner can be
+            // Administrators, unlike a standard user's CLI cache. Create
+            // both fixture levels with the user SID and a private ACL.
+            var security = new System.Security.AccessControl.DirectorySecurity();
+            var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+            security.SetOwner(user);
+            security.SetAccessRuleProtection(true,false);
+            security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                user,System.Security.AccessControl.FileSystemRights.FullControl,
+                System.Security.AccessControl.InheritanceFlags.ContainerInherit |
+                System.Security.AccessControl.InheritanceFlags.ObjectInherit,
+                System.Security.AccessControl.PropagationFlags.None,
+                System.Security.AccessControl.AccessControlType.Allow));
+            Directory.CreateDirectory(Path.Combine(home,"skills"),security);
+            Directory.CreateDirectory(Path.Combine(home,@"skills\.system"),security);
+        }
         if (action == "exec") {
             if (Array.IndexOf(args,"--ephemeral") < 0 || Array.IndexOf(args,"--ignore-user-config") < 0 ||
                 Array.IndexOf(args,"synthetic-model") < 0 || Array.IndexOf(args,"read-only") < 0 ||
@@ -72,7 +88,10 @@ class FakeCodex {
     $login=@{op='isolatedlogin';action='login';confirm=$false}
     if ((Request $login).event -ne 'error' -or (Test-Path "$qa\calls")) {throw 'Login without consent'}
     $login.confirm=$true
-    if ((Request $login).action -ne 'login') {throw 'Login failed'}
+    if ((Request $login).action -ne 'login') {
+        $ran=Test-Path -LiteralPath "$qa\calls"
+        throw "Login failed (mock CLI completed at least once: $ran)"
+    }
     $workflow=@{op='workflow';goal='Focus 1';share=$true}
     if ((Request $workflow).event -ne 'workflow') {throw 'Workflow did not use isolated login'}
     $visual=@{op='visual';question='Explain';share=$true;png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2noAAAAASUVORK5CYII='}
