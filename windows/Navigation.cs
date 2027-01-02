@@ -24,7 +24,7 @@ namespace Flow {
         int navigation;
         bool switching,closeAfterSwitch;
         readonly VoiceSurface voiceSurface=new VoiceSurface();
-        static readonly string[] nativePanes={"settings","models","history","meetings","output","labs","whats-new","modes","shortcuts"};
+        static readonly string[] nativePanes={"settings","models","history","meetings","output","labs","whats-new","modes","shortcuts","annotate"};
 
         // The bundled client talks to the existing owner-only host pipe. Never
         // fall back to a global executable or accept a free-form argument.
@@ -205,6 +205,7 @@ namespace Flow {
             AddRoute("scratch","Scratchpad","\uE70B",()=>Open("scratch"));
             AddRoute("history","History","\uE81C",()=>ShowVoicePane("history"));
             AddRoute("meetings","Meetings","\uE716",()=>ShowVoicePane("meetings"));
+            AddRoute("annotate","Annotate","\uE70F",()=>ShowVoicePane("annotate"));
             AddRoute("google","Google sync","\uE895",()=>Open("google"));
             AddRoute("labs","Labs","\uE9D9",()=>ShowVoicePane("labs"));
             AddRoute("whats-new","What's new","\uE8F1",()=>ShowVoicePane("whats-new"));

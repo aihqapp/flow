@@ -19,6 +19,7 @@ namespace Flow
         static readonly Brush stopInk = Kit.Color("#9E3339");
         static readonly VisualBrush workspaceHint = ComposerHint(Kit.Muted);
         static readonly VisualBrush floatingHint = ComposerHint(pale);
+        static readonly VisualBrush inlineHint = ComposerHint(Brushes.White, 11);
 
         readonly Border surface = new Border();
         readonly Grid resultArea = new Grid { Margin = new Thickness(20, 12, 20, 4) };
@@ -40,7 +41,10 @@ namespace Flow
         StackPanel intro;
         Border activeWorkspace;
         TextBlock introTitle;
-        Button editorToggle, clearDraft, compactVoice;
+        Button editorToggle, clearDraft, compactVoice, inlineMic;
+        DockPanel headerRow;
+        StackPanel heading, composerColumn;
+        bool inlineComposer;
         readonly Border stopSquare = new Border {
             Width = 26, Height = 26, CornerRadius = new CornerRadius(13), Background = Brushes.White,
             Child = new Border {
@@ -58,7 +62,7 @@ namespace Flow
             surface.Background = Kit.Paper;
             Children.Add(surface);
 
-            var heading = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            heading = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             title.Margin = new Thickness(0, 0, 8, 1);
             title.Foreground = Kit.Ink;
             heading.Children.Add(toolsOpen);
@@ -102,8 +106,18 @@ namespace Flow
             });
             compactVoice.SetBinding(ContentControl.ContentProperty, compactVoiceContent);
             compactVoice.SetBinding(IsEnabledProperty, new System.Windows.Data.Binding("IsEnabled") { Source = speak });
-            var controls = Kit.Row(editorToggle, startFromWorkspace, compactVoice, stop, returnToWorkspace);
-            var headerRow = new DockPanel { Children = { headerMark, controls, heading } };
+            inlineMic = Kit.Btn("Talk", () => Talk(false));
+            inlineMic.Content = "\uE720";
+            inlineMic.FontFamily = new FontFamily("Segoe MDL2 Assets");
+            inlineMic.FontSize = 17;
+            inlineMic.Foreground = Brushes.White;
+            inlineMic.Background = hud;
+            inlineMic.BorderThickness = new Thickness(0);
+            inlineMic.Padding = new Thickness(5);
+            inlineMic.ToolTip = "Talk";
+            AutomationProperties.SetName(inlineMic, "Talk");
+            var controls = Kit.Row(editorToggle, startFromWorkspace, compactVoice, inlineMic, stop, returnToWorkspace);
+            headerRow = new DockPanel { Children = { headerMark, controls, heading } };
             DockPanel.SetDock(controls, Dock.Right);
             header.Child = headerRow;
             Add(header, Dock.Top);
@@ -171,7 +185,7 @@ namespace Flow
             input.Padding = new Thickness(9, 6, 9, 6);
             input.BorderThickness = new Thickness(0);
             AutomationProperties.SetName(input, "Computer instruction");
-            input.TextChanged += delegate { UpdateInputHint(); };
+            input.TextChanged += delegate { UpdatePresentation(); };
             input.IsKeyboardFocusedChanged += delegate { UpdateInputHint(); };
             submit.MinWidth = 66;
             submit.Margin = new Thickness(8, 0, 0, 0);
@@ -183,7 +197,8 @@ namespace Flow
             voiceOptions.Margin = new Thickness(0, 5, 0, 0);
             interruptionStatus.Foreground = Kit.Highlight;
             interruptionStatus.Margin = new Thickness(6, 2, 6, 0);
-            composer.Child = new StackPanel { Children = { input, entry, interruptionStatus } };
+            composerColumn = new StackPanel { Children = { input, entry, interruptionStatus } };
+            composer.Child = composerColumn;
             composer.Background = Kit.Rail;
             composer.BorderBrush = Kit.Edge;
             composer.BorderThickness = new Thickness(1);
@@ -271,13 +286,15 @@ namespace Flow
             resultArea.Children.Add(results);
             resultArea.Children.Add(intro);
             panel.Children.Add(resultArea);
+            System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock))
+                .AddValueChanged(status, delegate { UpdatePresentation(); });
         }
 
-        static VisualBrush ComposerHint(Brush color)
+        static VisualBrush ComposerHint(Brush color, double top = 6)
         {
             return new VisualBrush(new TextBlock {
                 Text = "Talk or type…", Foreground = color, FontSize = 15,
-                FontFamily = new FontFamily("Segoe UI"), Margin = new Thickness(9, 6, 0, 0)
+                FontFamily = new FontFamily("Segoe UI"), Margin = new Thickness(9, top, 0, 0)
             }) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top };
         }
 
@@ -285,7 +302,7 @@ namespace Flow
         {
             bool showHint = input.Text.Length == 0 && !input.IsKeyboardFocused;
             input.Background = IsFloating
-                ? (showHint ? (Brush)floatingHint : darkField)
+                ? (showHint ? (inlineComposer ? inlineHint : floatingHint) : (inlineComposer ? hud : darkField))
                 : (showHint ? (Brush)workspaceHint : Kit.Paper);
         }
 
@@ -327,6 +344,15 @@ namespace Flow
         void ToggleComposer()
         {
             if (!IsFloating) { input.Focus(); return; }
+            if (inlineComposer) {
+                toolsOpen.IsChecked = true;
+                input.Focus();
+                return;
+            }
+            if (toolsOpen.IsChecked == true && stage == Stage.Idle && input.Text.Length == 0) {
+                toolsOpen.IsChecked = false;
+                return;
+            }
             compact = !compact;
             UpdatePresentation();
             if (!compact) input.Focus();
@@ -337,6 +363,29 @@ namespace Flow
             if (!IsFloating) return;
             if (e.ClickCount == 2) ToggleComposer();
             else floating.DragMove();
+        }
+
+        void PlaceComposerInput(bool inline)
+        {
+            if (inlineComposer == inline) return;
+            bool restoreFocus = input.IsKeyboardFocused;
+            inlineComposer = inline;
+            if (inline) {
+                composerColumn.Children.Remove(input);
+                input.MinHeight = 30;
+                input.MaxHeight = 30;
+                input.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
+                input.VerticalAlignment = VerticalAlignment.Center;
+                headerRow.Children.Add(input);
+            } else {
+                headerRow.Children.Remove(input);
+                input.MaxHeight = 86;
+                input.MinHeight = 48;
+                input.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+                input.VerticalAlignment = VerticalAlignment.Stretch;
+                composerColumn.Children.Insert(0, input);
+            }
+            if (restoreFocus) input.Focus();
         }
 
         void UpdatePresentation()
@@ -350,26 +399,33 @@ namespace Flow
                 stage == Stage.Idle && !hasReply && !hasRequest;
             bool small = floatingNow && (listeningCompact ||
                 (compact && stage == Stage.Idle && !hasReply && !hasRequest));
+            bool inline = floatingNow && !small && !showTools && stage == Stage.Idle && !hasReply && !hasRequest &&
+                recording == null && input.Text.Length == 0 && interruptionStatus.Text.Length == 0 &&
+                (status.Text == "Ready for a reviewed task" || status.Text == "Ready");
+            PlaceComposerInput(inline);
             bool launcher = !floatingNow && !editor && !hasReply && !hasRequest && stage == Stage.Idle;
             bool showIntro = !floatingNow && !hasReply && !hasRequest && stage == Stage.Idle;
 
-            resultArea.Visibility = small ? Visibility.Collapsed : Visibility.Visible;
+            resultArea.Visibility = small || inline ? Visibility.Collapsed : Visibility.Visible;
+            decisions.Visibility = inline ? Visibility.Collapsed : Visibility.Visible;
+            heading.Visibility = inline ? Visibility.Collapsed : Visibility.Visible;
             surface.Width = floatingNow ? (small ? 326 : 380) : Double.NaN;
-            surface.Background = floatingNow ? (small ? hud : darkSurface) : Kit.Paper;
-            surface.CornerRadius = floatingNow ? new CornerRadius(18) : new CornerRadius(0);
+            surface.Background = floatingNow ? (small || inline ? hud : darkSurface) : Kit.Paper;
+            surface.CornerRadius = floatingNow ? new CornerRadius(inline ? 26 : 18) : new CornerRadius(0);
             header.Background = floatingNow ? hud : Kit.Paper;
-            header.CornerRadius = floatingNow ? (small ? new CornerRadius(24) : new CornerRadius(18, 18, 0, 0)) : new CornerRadius(0);
+            header.CornerRadius = floatingNow ? (small || inline ? new CornerRadius(26) : new CornerRadius(18, 18, 0, 0)) : new CornerRadius(0);
             header.Padding = floatingNow ? new Thickness(7, 5, 7, 5) : new Thickness(17, 9, 17, 9);
             header.BorderBrush = Kit.Edge;
             header.BorderThickness = floatingNow ? new Thickness(0) : new Thickness(0, 0, 0, 1);
             headerMark.Margin = new Thickness(0, 0, 8, 0);
             headerMark.BorderThickness = new Thickness(0);
             headerMark.Background = floatingNow ? hud : Kit.Paper;
-            headerMark.ToolTip = floatingNow ? (compact ? "Show composer" : "Collapse composer") : "Focus instruction";
+            headerMark.ToolTip = floatingNow ? (inline ? "Show composer and task tools" : compact ? "Show composer" : "Toggle composer") : "Focus instruction";
             AutomationProperties.SetHelpText(headerMark, (string)headerMark.ToolTip);
             title.Visibility = floatingNow ? Visibility.Collapsed : Visibility.Visible;
             title.Foreground = Kit.Muted;
             headerMark.Visibility = floatingNow ? Visibility.Visible : Visibility.Collapsed;
+            inlineMic.Visibility = inline ? Visibility.Visible : Visibility.Collapsed;
             compactVoice.Visibility = floatingNow && (compact || listeningCompact) ? Visibility.Visible : Visibility.Collapsed;
             toolsOpen.Visibility = small ? Visibility.Collapsed : Visibility.Visible;
             toolsOpen.Foreground = floatingNow ? Brushes.White : Kit.Muted;
@@ -380,7 +436,7 @@ namespace Flow
             editorToggle.Content = editor ? "Desktop launcher" : "Task editor";
             status.Foreground = floatingNow ? Brushes.White : Kit.Muted;
             status.FontSize = 13;
-            returnToWorkspace.Visibility = floatingNow ? Visibility.Visible : Visibility.Collapsed;
+            returnToWorkspace.Visibility = floatingNow && !inline ? Visibility.Visible : Visibility.Collapsed;
             startFromWorkspace.Visibility = !floatingNow && !launcher ? Visibility.Visible : Visibility.Collapsed;
             stop.Visibility = launcher ? Visibility.Collapsed : Visibility.Visible;
             stop.Content = floatingNow ? (object)stopSquare : "Stop";
@@ -400,7 +456,7 @@ namespace Flow
             shortcut.Visibility = (!floatingNow && !launcher) || (showTools && !small) ? Visibility.Visible : Visibility.Collapsed;
             shortcut.Foreground = guide.Foreground = floatingNow ? pale : Kit.Muted;
             interruptionStatus.Foreground = floatingNow ? paleAccent : Kit.Highlight;
-            composer.Visibility = launcher || (floatingNow && (compact || listeningCompact)) ? Visibility.Collapsed : Visibility.Visible;
+            composer.Visibility = launcher || inline || (floatingNow && (compact || listeningCompact)) ? Visibility.Collapsed : Visibility.Visible;
             clearDraft.Visibility = floatingNow ? Visibility.Collapsed : Visibility.Visible;
             composer.Margin = floatingNow ? new Thickness(12, 0, 12, 12) : new Thickness(27, 0, 27, 0);
             composer.Background = floatingNow ? hud : Kit.Paper;

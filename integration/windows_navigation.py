@@ -11,6 +11,7 @@ def stage(dest: Path) -> None:
             ("pub enum Pane {\n    Settings,", """pub enum Pane {
     Output,
     Shortcuts,
+    Annotate,
     Labs,
     WhatsNew,
     Settings,"""),
@@ -52,16 +53,19 @@ pub(crate) fn show_checked(ui: &mut Ui, destination: Destination, tx: &mut Tx) -
             ("pub(crate) enum Destination {", """pub(crate) enum Destination {
     Output,
     Shortcuts,
+    Annotate,
     Labs,
     WhatsNew,"""),
             ("Some(Named::Models) => Destination::Models,", """Some(Named::Models) => Destination::Models,
         Some(Named::Output) => Destination::Output,
         Some(Named::Shortcuts) => Destination::Shortcuts,
+        Some(Named::Annotate) => Destination::Annotate,
         Some(Named::Labs) => Destination::Labs,
         Some(Named::WhatsNew) => Destination::WhatsNew,"""),
             ("let pane = match &destination {", """let pane = match &destination {
         Destination::Output => Pane::Output,
         Destination::Shortcuts => Pane::Shortcuts,
+        Destination::Annotate => Pane::Annotate,
         Destination::WhatsNew => Pane::WhatsNew,
         Destination::Labs => {
             ui.close_dialogs();

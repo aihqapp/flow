@@ -1,10 +1,10 @@
 # Windows and Mac comparison
 
-Reviewed all 72 Mac references from PR #18. **0 Matched · 63 Partial · 7 Missing · 2 Platform-specific.** 65 Windows counterparts captured. Visual and behavioral parity remains open.
+Reviewed all 72 Mac references from PR #18. **0 Matched · 65 Partial · 5 Missing · 2 Platform-specific.** 65 Windows counterparts captured. Visual and behavioral parity remains open.
 
 [Screen-by-screen differences and verification](parity-report.md) · [Mac reference](../mac-ui/README.md)
 
-The Windows host embeds the native voice panes in the WPF shell. Live windows show that integration. Rune scenes use a standalone Windows renderer with synthetic feature states and sample bindings. Its rail and enabled capabilities can differ from the installed shell. Annotate uses a preview provider only. WPF fixtures render actual controls on a private desktop or offscreen. The listening and meeting states use synthetic data, and the account examples use fictional identities. These images do not establish microphone, provider, Google, or permission behavior.
+The Windows host embeds the native voice panes in the WPF shell. Live windows show that integration. Rune scenes use a standalone Windows renderer with synthetic feature states and sample bindings. Its rail and enabled capabilities can differ from the installed shell. The [live Annotate window](screens/windows-annotate.jpg) uses the native Windows host. Populated annotation examples below are renderer fixtures. WPF fixtures render actual controls on a private desktop or offscreen. The listening and meeting states use synthetic data, and the account examples use fictional identities. These images do not establish microphone, provider, Google, or permission behavior.
 
 ## Before and after
 
@@ -19,6 +19,10 @@ The Windows host embeds the native voice panes in the WPF shell. Live windows sh
 | transforms | ![Before](before/transforms.png) | ![After](screens/windows-transforms.png) |
 | google-sync | ![Before](before/google-sync.png) | ![After](screens/windows-google-sync.png) |
 | settings-search-mic | ![Before](before/settings-search-mic.png) | ![After](screens/windows-settings-search-mic.png) |
+
+## Live Annotate
+
+![Windows Annotate in the integrated shell](screens/windows-annotate.jpg)
 
 ## Reference gallery
 
@@ -36,8 +40,8 @@ The Windows host embeds the native voice panes in the WPF shell. Live windows sh
 | 10 flow-transforms<br>Partial<br>WPF fixture | ![Mac flow-transforms](../mac-ui/screens/flow-transforms.png) | ![Windows flow-transforms](screens/flow-transforms.png) |
 | 11 flow-whatsnew<br>Partial<br>Live window | ![Mac flow-whatsnew](../mac-ui/screens/flow-whatsnew.png) | ![Windows flow-whatsnew](screens/flow-whatsnew.jpg) |
 | 12 general-light<br>Partial<br>Live window | ![Mac general-light](../mac-ui/screens/general-light.png) | ![Windows general-light](screens/general-light.jpg) |
-| 13 mac-annotate<br>Missing<br>Rune scene | ![Mac mac-annotate](../mac-ui/screens/mac-annotate.png) | ![Windows mac-annotate](screens/mac-annotate.png) |
-| 14 mac-capture-annotate<br>Missing<br>Rune scene | ![Mac mac-capture-annotate](../mac-ui/screens/mac-capture-annotate.png) | ![Windows mac-capture-annotate](screens/mac-capture-annotate.png) |
+| 13 mac-annotate<br>Partial<br>Rune scene | ![Mac mac-annotate](../mac-ui/screens/mac-annotate.png) | ![Windows mac-annotate](screens/mac-annotate.png) |
+| 14 mac-capture-annotate<br>Partial<br>Rune scene | ![Mac mac-capture-annotate](../mac-ui/screens/mac-capture-annotate.png) | ![Windows mac-capture-annotate](screens/mac-capture-annotate.png) |
 | 15 mac-history-empty<br>Partial<br>Rune scene | ![Mac mac-history-empty](../mac-ui/screens/mac-history-empty.png) | ![Windows mac-history-empty](screens/mac-history-empty.png) |
 | 16 mac-history-search<br>Partial<br>Rune scene | ![Mac mac-history-search](../mac-ui/screens/mac-history-search.png) | ![Windows mac-history-search](screens/mac-history-search.png) |
 | 17 mac-history-types<br>Missing<br>No Windows capture | ![Mac mac-history-types](../mac-ui/screens/mac-history-types.png) | No equivalent capture |

@@ -106,7 +106,7 @@ try {
     }
     'PASS Home, local preview handoff and four saved writing styles'
     $frame=$ws.MainWindowHandle
-    foreach($label in 'General','Output','History','Meetings','Labs',"What's new"){
+    foreach($label in 'Annotate','General','Output','History','Meetings','Labs','Annotate',"What's new"){
         Invoke-Action $label
         Await-State {
             $ws.Refresh()
