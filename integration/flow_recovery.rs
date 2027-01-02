@@ -58,13 +58,16 @@ impl DictationClip {
             ) else {
                 return false;
             };
-            if matches!(mode, Mode::Quiet(_)) {
-                // This take must go through the verified two-word decode.
-                self.stream = None;
-                self.pause_chunks = None;
-            }
             mode
         };
+        // Keep live words through admission. For short Unified English takes,
+        // finalizing the preview often costs a second decode when opening
+        // coverage or punctuation fails. Use the full clip directly instead.
+        // Quiet takes must also pass the two-word check in Recovery::decode.
+        if self.stream.is_some() || matches!(mode, Mode::Quiet(_)) {
+            self.stream = None;
+            self.pause_chunks = None;
+        }
         self.recovery = Some(Recovery { range, mode });
         true
     }
@@ -206,6 +209,39 @@ fn retry_blank(
 mod tests {
     use super::*;
     use crate::transcription::speech_detector::{override_bounds_for_test, override_for_test};
+
+    #[test]
+    fn live_words_admit_the_take_before_recovery_releases_the_preview() {
+        use crate::transcription::engine::{Command, Partial};
+        let (engine, commands) = TranscriptionEngine::for_test();
+        let engine = engine.with_live_text();
+        let mut clip = DictationClip::for_test([0.1, -0.1].repeat(8000));
+        clip.stream = Some(Box::new(engine.begin().unwrap()));
+        let Command::Begin {
+            partials: Some(slot),
+            ..
+        } = commands.try_recv().unwrap()
+        else {
+            panic!("missing live preview");
+        };
+        let _detector = override_for_test(Some(false));
+        assert!(clip.is_near_silent());
+        slot.publish(Partial {
+            stable: "hello".into(),
+            tentative: String::new(),
+        });
+        let accepted = !clip.is_near_silent();
+        assert!(accepted);
+        assert!(clip.prepare_recovery(accepted));
+        assert!(clip.take_stream().is_none());
+        assert!(matches!(commands.try_recv(), Ok(Command::Cancel { .. })));
+        assert_eq!(clip.recovery.unwrap().mode, Mode::RetryBlank);
+
+        let mut long = DictationClip::for_test(vec![0.1; MAX_SAMPLES + 1]);
+        long.stream = Some(Box::new(engine.begin().unwrap()));
+        assert!(long.prepare_recovery(true));
+        assert!(long.take_stream().is_some());
+    }
 
     #[test]
     fn live_and_gain_paths_require_speech() {
