@@ -14,7 +14,7 @@ namespace Flow
     {
 
         readonly TextBlock checkout = Kit.Label("No project selected", 12);
-        readonly TextBlock conversationCount = Kit.Label("Conversations", 13, true);
+        Button conversationButton;
         readonly TextBlock turnCount = Kit.Label("", 12);
         readonly TextBlock introTitle = Kit.Label("Ask about your project", 26, true);
         readonly TextBlock introCaption = Kit.Label("", 14);
@@ -24,7 +24,8 @@ namespace Flow
         StackPanel intro, composerContent;
         DockPanel projectEntry, turnToolbar, actionRow;
         WrapPanel examples, playbackRow;
-        Button chooseProject, changeProject, newChat, voiceOptions, clearDraft, refreshChats, stopAudio;
+        Button grillExample;
+        Button chooseProject, changeProject, newChat, voiceOptions, clearDraft, stopAudio;
         Popup voiceMenu;
         Paragraph pendingQuestion;
         int turns;
@@ -47,21 +48,21 @@ namespace Flow
             newChat = Kit.Btn("New chat", NewChat);
             newChat.ToolTip = "Start a new conversation (Ctrl + N)";
             changeProject = Kit.Btn("Change project", Choose);
-            refreshChats = Kit.Btn("Refresh conversations", Open);
-            refreshChats.ToolTip = "Reload saved conversations from this checkout";
             tools.Children.Add(newChat);
+            providerButton = Kit.Btn("AI provider", ProviderPicker);
+            AutomationProperties.SetName(providerButton, "Choose AI provider");
+            tools.Children.Add(providerButton);
+            providers.Visibility = Visibility.Collapsed;
             tools.Children.Add(providers);
-            tools.Children.Add(configure);
             tools.Children.Add(changeProject);
-            conversationCount.Foreground = Kit.Highlight;
-            conversationCount.Margin = new Thickness(3,0,3,2);
-            conversationCount.TextWrapping = TextWrapping.NoWrap;
             checkout.Foreground = Kit.Muted;
             checkout.TextWrapping = TextWrapping.NoWrap;
             checkout.TextTrimming = TextTrimming.CharacterEllipsis;
             checkout.Margin = new Thickness(3,2,3,0);
             var conversationPicker = new StackPanel { Width = 190, Margin = new Thickness(0,0,6,0) };
-            conversationPicker.Children.Add(conversationCount);
+            conversationButton = ConversationButton();
+            conversationButton.HorizontalAlignment = HorizontalAlignment.Left;
+            conversationPicker.Children.Add(conversationButton);
             chats.Width = Double.NaN;
             chats.HorizontalAlignment = HorizontalAlignment.Stretch;
             chats.Margin = new Thickness(3,0,4,0);
@@ -71,10 +72,7 @@ namespace Flow
             headerRow.Children.Add(conversationPicker);
             headerRow.Children.Add(tools);
             options.Children.Add(headerRow);
-            var savedActions = Line(refreshChats, remove, effective);
-            options.Children.Add(savedActions);
-            effective.Foreground = Kit.Muted;
-            effective.TextTrimming = TextTrimming.CharacterEllipsis;
+            tools.Children.Add(remove);
 
             projectEntry = new DockPanel { Margin = new Thickness(0,6,0,0) };
             var open = Kit.Btn("Open", Open);
@@ -100,6 +98,9 @@ namespace Flow
             composerContent = new StackPanel();
             composer.Child = composerContent;
             composerRegion.Children.Add(composer);
+            if (!Kit.Dark && !SystemParameters.HighContrast) composer.Effect = new System.Windows.Media.Effects.DropShadowEffect {
+                ShadowDepth = 1, BlurRadius = 18, Opacity = .13, Color = Color.FromRgb(55, 46, 80)
+            };
             status.Margin = new Thickness(4,2,4,3);
             status.Foreground = Kit.Muted;
             var statusStyle = new Style(typeof(TextBlock));
@@ -156,6 +157,7 @@ namespace Flow
             speechChoices.Children.Add(hands);
             speechChoices.Children.Add(aloud);
             speechChoices.Children.Add(playback);
+            speechChoices.Children.Add(Kit.Btn("Reply voice", delegate { voiceMenu.IsOpen = false; ReplyVoicePicker(); }));
             voiceMenu = new Popup {
                 StaysOpen = false, PlacementTarget = voiceOptions, Placement = PlacementMode.Top,
                 AllowsTransparency = true, Child = new Border {
@@ -175,6 +177,7 @@ namespace Flow
             actionRow = new DockPanel();
             DockPanel.SetDock(send, Dock.Right);
             send.HorizontalAlignment = HorizontalAlignment.Right;
+            AutomationProperties.SetName(send, "Send");
             send.Background = Kit.Accent;
             send.BorderBrush = Kit.Accent;
             actionRow.Children.Add(send);
@@ -206,6 +209,7 @@ namespace Flow
             introTitle.TextAlignment = TextAlignment.Center;
             introCaption.Foreground = Kit.Muted;
             introCaption.TextAlignment = TextAlignment.Center;
+            intro.Children.Add(AskWaveform());
             intro.Children.Add(introTitle);
             intro.Children.Add(introCaption);
             chooseProject = Kit.Btn("Choose project", Choose, true);
@@ -219,6 +223,11 @@ namespace Flow
             examples.Margin = new Thickness(0,10,0,0);
             examples.HorizontalAlignment = HorizontalAlignment.Center;
             intro.Children.Add(examples);
+            grillExample = Kit.Btn("Try a project setup example", delegate {
+                UseExample("I want to improve this project’s setup for new contributors.");
+            });
+            grillExample.HorizontalAlignment = HorizontalAlignment.Center;
+            intro.Children.Add(grillExample);
             body.Children.Add(intro);
             layout.Children.Add(body);
             PreviewKeyDown += OnAskKeyDown;
@@ -264,21 +273,28 @@ namespace Flow
 
         void UpdateLayout(bool ready, bool valid, bool linked)
         {
-            checkout.Text = repo.Length == 0 ? "No project selected" : repo;
-            checkout.ToolTip = checkout.Text;
-            conversationCount.Text = owners.Count == 0 ? "Conversations" : "Conversations  ·  " + owners.Count;
+            checkout.Text = repo.Length == 0 ? "No project selected" : System.IO.Path.GetFileName(repo.TrimEnd('\\', '/'));
+            if (checkout.Text.Length == 0) checkout.Text = repo;
+            checkout.ToolTip = repo.Length == 0 ? checkout.Text : repo;
+            conversationButton.Content = "▢  Conversations  " + owners.Count + "  ⌄";
+            conversationButton.IsEnabled = valid && ready;
+            if (!conversationButton.IsEnabled) conversationsPopup.IsOpen = false;
+            providerButton.Content = selectedProvider == null ? "AI provider" : "☷  " + ProviderLabel();
+            send.Content = selectedProvider == null ? "↑  Send" : "↑  Send to " + ProviderLabel();
+            send.Background = send.IsEnabled ? Kit.Accent : Kit.Paper;
+            send.BorderBrush = send.IsEnabled ? Kit.Accent : Kit.Edge;
+            send.Foreground = send.IsEnabled ? Brushes.White : Kit.Muted;
             projectEntry.Visibility = valid ? Visibility.Collapsed : Visibility.Visible;
             changeProject.Visibility = valid ? Visibility.Visible : Visibility.Collapsed;
-            newChat.Visibility = refreshChats.Visibility = valid ? Visibility.Visible : Visibility.Collapsed;
+            newChat.Visibility = valid ? Visibility.Visible : Visibility.Collapsed;
             newChat.IsEnabled = linked || draft.Text.Length == 0;
             remove.Visibility = linked ? Visibility.Visible : Visibility.Collapsed;
-            effective.Visibility = effective.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             name.Visibility = valid && !linked ? Visibility.Visible : Visibility.Collapsed;
             trust.Visibility = grill.Visibility = valid ? Visibility.Visible : Visibility.Collapsed;
             cancel.Visibility = cancel.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
             clearDraft.Visibility = draft.Text.Length != 0 && ready ? Visibility.Visible : Visibility.Collapsed;
             attach.Visibility = attach.IsEnabled || annotation != null ? Visibility.Visible : Visibility.Collapsed;
-            draftHint.Text = grill.IsChecked == true ? "Type or dictate your idea…" :
+            draftHint.Text = grill.IsChecked == true ? "Describe your idea…" :
                 provider == "" ? "Type or dictate a question…" : "Ask " + ProviderLabel() + " a question or request a change…";
             draftHint.Visibility = draft.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             if (!valid) voiceMenu.IsOpen = false;
@@ -288,7 +304,8 @@ namespace Flow
             chooseProject.IsEnabled = ready;
             chooseProject.Visibility = valid ? Visibility.Collapsed : Visibility.Visible;
             examples.Visibility = valid && restored && grill.IsChecked != true ? Visibility.Visible : Visibility.Collapsed;
-            examples.IsEnabled = ready && draft.Text.Length == 0;
+            examples.IsEnabled = grillExample.IsEnabled = ready && draft.Text.Length == 0;
+            grillExample.Visibility = valid && restored && grill.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
             introTitle.Text = !valid ? "Ask about your project" :
                 !restored ? (busy ? "Opening conversation…" : "Conversation unavailable") :
                 grill.IsChecked == true ? "What idea should we explore?" : "What would you like to do?";

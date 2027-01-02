@@ -26,6 +26,15 @@ function Wait-Until($Condition,$Label) {
         Start-Sleep -Milliseconds 100
     }
 }
+function Find-FloatingComputer {
+    $name = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::NameProperty,'Flow · Computer Use · Reviewed tasks')
+    $process = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ProcessIdProperty,$p.Id)
+    $condition = [Windows.Automation.AndCondition]::new($name,$process)
+    [Windows.Automation.AutomationElement]::RootElement.FindFirst(
+        [Windows.Automation.TreeScope]::Children,$condition)
+}
 function Find-Control($Name) {
     $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Name)
     $w.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
@@ -48,16 +57,17 @@ public static class DesktopFixture {
 $children=@()
 function Focus-Fixture($child) {
     $child.Refresh()
-    if ($child.HasExited -or $child.MainWindowHandle -eq 0) {throw 'Lost fixture'}
-    $null=[DesktopFixture]::SetForegroundWindow($child.MainWindowHandle)
+    $handle = if ($child -eq $p -and $w) { [IntPtr]$w.Current.NativeWindowHandle } else { $child.MainWindowHandle }
+    if ($child.HasExited -or $handle -eq 0) {throw 'Lost fixture'}
+    $null=[DesktopFixture]::SetForegroundWindow($handle)
     # Activation can precede the fixture's foreground grant. Retry only
     # between our own windows, under the same deadline and foreground check.
     Wait-Until {
         $front=[DesktopFixture]::GetForegroundWindow()
-        if ($front -eq $child.MainWindowHandle) { return $true }
+        if ($front -eq $handle) { return $true }
         if (!$child.HasExited -and $front -ne [IntPtr]::Zero -and
             ($children | Where-Object { !$_.HasExited -and $_.MainWindowHandle -eq $front })) {
-            $null=[DesktopFixture]::SetForegroundWindow($child.MainWindowHandle)
+            $null=[DesktopFixture]::SetForegroundWindow($handle)
         }
         return $false
     } "foreground $($child.ProcessName)"
@@ -166,6 +176,9 @@ class Demo {
     foreach($child in $children){ Wait-Until { $child.Refresh(); $child.MainWindowHandle -ne 0 } $child.ProcessName }
     Wait-Until { $p.Refresh(); $p.MainWindowTitle -eq 'Flow Computer Use' } 'Flow workspace'
     $w=[Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+    Press-Control 'Task editor'
+    $tools = (Find-Control 'Task tools').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    $tools.Toggle()
     Wait-Until { Find-Control 'Computer Use mode' } 'mode'
     'PASS workspace mode'
     $m=Find-Control 'Computer Use mode'
@@ -325,13 +338,15 @@ class Demo {
     Select-Fixture $children[1] 2
     Focus-Fixture $p
     Press-Control 'Start on desktop'
-    Wait-Until { $p.Refresh(); $p.MainWindowTitle -like '*Reviewed tasks*' } 'floating workspace'
-    $w = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+    Wait-Until { Find-Control 'Show on desktop' } 'active workspace'
+    Wait-Until { Find-FloatingComputer } 'floating workspace'
+    $w = Find-FloatingComputer
+    $floatingHandle = [IntPtr]$w.Current.NativeWindowHandle
     Focus-Fixture $p
     Set-Field 'Computer instruction' 'Focus one then list controls in it then focus two then list controls in it then focus one then focus two then focus one then focus two then focus one'
     $send=Find-Control Send
     $send.SetFocus()
-    if(!$send.Current.HasKeyboardFocus -or [DesktopFixture]::GetForegroundWindow() -ne $p.MainWindowHandle) { throw 'Expected floating Send focus' }
+    if(!$send.Current.HasKeyboardFocus -or [DesktopFixture]::GetForegroundWindow() -ne $floatingHandle) { throw 'Expected floating Send focus' }
     Set-Content "$qa/running" 'yes'
     [System.Windows.Forms.SendKeys]::SendWait(' ')
     Wait-Until { Find-Control 'Workflow complete' } 'direct floating workflow'
@@ -343,7 +358,7 @@ class Demo {
     Set-Field 'Computer instruction' 'Focus window 2?'
     Press-Control Send
     Wait-Until { Find-Control 'Run workflow' } 'review a direct question'
-    if ([DesktopFixture]::GetForegroundWindow() -ne $p.MainWindowHandle) { throw 'Question changed focus' }
+    if ([DesktopFixture]::GetForegroundWindow() -ne $floatingHandle) { throw 'Question changed focus' }
     'PASS floating question requires review before switching windows'
     Press-Control Stop
     Wait-Until { Find-Control Stopped } 'floating stop'
@@ -353,7 +368,7 @@ class Demo {
     Set-Field 'Computer instruction' 'Switch to app FixtureDraft'
     $send=Find-Control Send
     $send.SetFocus()
-    if(!$send.Current.HasKeyboardFocus -or [DesktopFixture]::GetForegroundWindow() -ne $p.MainWindowHandle) {throw 'Expected floating command focus'}
+    if(!$send.Current.HasKeyboardFocus -or [DesktopFixture]::GetForegroundWindow() -ne $floatingHandle) {throw 'Expected floating command focus'}
     [System.Windows.Forms.SendKeys]::SendWait(' ')
     Wait-Until { Find-Control 'Workflow complete' } 'direct named app selection'
     if([DesktopFixture]::GetForegroundWindow() -ne $children[0].MainWindowHandle -or !(Read-Result).Contains('FixtureDraft')){throw 'Wrong named app'}
@@ -364,7 +379,7 @@ class Demo {
     Set-Field 'Computer instruction' 'Switch to app FixtureDraft then list controls in it then switch to app FixtureMessage then list controls in it then go back'
     $send=Find-Control Send
     $send.SetFocus()
-    if(!$send.Current.HasKeyboardFocus -or [DesktopFixture]::GetForegroundWindow() -ne $p.MainWindowHandle) {throw 'Expected multi-app command focus'}
+    if(!$send.Current.HasKeyboardFocus -or [DesktopFixture]::GetForegroundWindow() -ne $floatingHandle) {throw 'Expected multi-app command focus'}
     Set-Content "$qa/running" 'yes'
     [System.Windows.Forms.SendKeys]::SendWait(' ')
     Wait-Until { Find-Control 'Workflow complete' } 'named multi-app sequence'
@@ -376,7 +391,7 @@ class Demo {
     Set-Field 'Computer instruction' 'Actually, return to app FixtureMessage then list controls in it'
     $send=Find-Control Send
     $send.SetFocus()
-    if(!$send.Current.HasKeyboardFocus -or [DesktopFixture]::GetForegroundWindow() -ne $p.MainWindowHandle) { throw 'Lost floating Send focus' }
+    if(!$send.Current.HasKeyboardFocus -or [DesktopFixture]::GetForegroundWindow() -ne $floatingHandle) { throw 'Lost floating Send focus' }
     Set-Content "$qa/running" 'yes'
     [System.Windows.Forms.SendKeys]::SendWait(' ')
     Wait-Until { (Find-Control 'Workflow complete') -and [DesktopFixture]::GetForegroundWindow() -eq $children[1].MainWindowHandle } 'corrected target'
@@ -390,7 +405,7 @@ class Demo {
     Set-Field 'Computer instruction' 'Inspect the controls in FixtureDraft, switch to FixtureMessage and inspect its controls, then return to FixtureDraft.'
     $send=Find-Control Send
     $send.SetFocus()
-    if(!$send.Current.HasKeyboardFocus -or [DesktopFixture]::GetForegroundWindow() -ne $p.MainWindowHandle){throw 'Lost inspection focus'}
+    if(!$send.Current.HasKeyboardFocus -or [DesktopFixture]::GetForegroundWindow() -ne $floatingHandle){throw 'Lost inspection focus'}
     Set-Content "$qa/running" 'yes'
     [System.Windows.Forms.SendKeys]::SendWait(' ')
     Wait-Until { Find-Control 'Workflow complete' } 'unpinned named inspections'
@@ -405,9 +420,10 @@ class Demo {
 } finally {
     if ($p -and !$p.HasExited) {
         $p.Refresh()
-        if ($p.MainWindowTitle -like '*Reviewed tasks*') {
-            $null=$p.CloseMainWindow()
-            Wait-Until { $p.Refresh(); $p.MainWindowTitle -eq 'Flow Computer Use' } 'return to editor'
+        $overlay = Find-FloatingComputer
+        if ($overlay) {
+            $overlay.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+            Wait-Until { !(Find-FloatingComputer) } 'return to editor'
         }
     }
     foreach($child in $children){

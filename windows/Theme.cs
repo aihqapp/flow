@@ -23,12 +23,15 @@ namespace Flow {
         }
         internal static readonly Brush Paper=Pair("#FFFFFF","#171717");
         internal static readonly Brush Ink=Pair("#22212C","#F4F4F6");
-        internal static readonly Brush Accent=Pair("#6050BF","#6552CA");
-        internal static readonly Brush Muted=Pair("#615F6E","#BDBBC7");
-        internal static readonly Brush Rail=Pair("#F6F6F9","#0C0C0D");
-        internal static readonly Brush Edge=Pair("#E7E5EF","#38383C");
+        internal static readonly Brush Accent=Pair("#5542D7","#6351DC");
+        internal static readonly Brush Muted=Pair("#616168","#B3B3B8");
+        internal static readonly Brush Rail=Pair("#FAFAFA","#090909");
+        internal static readonly Brush Edge=Pair("#E7E7EA","#2B2B2C");
         internal static readonly Brush Selected=Pair("#E9E6FA","#302E40");
         internal static readonly Brush Highlight=Pair("#5444AC","#C4B8FF");
+        internal static readonly Brush RowSelection=Pair("#E6E6E7","#222222");
+        internal static readonly Brush SecondaryButton=Pair("#F4F4F5","#252525");
+        internal static readonly Brush Subtle=Pair("#F8F8F9","#1C1C1D");
         static Brush ThemeBrush(string hex) {
             switch(hex) {
                 case "#FFFFFF": return Paper;
@@ -36,7 +39,7 @@ namespace Flow {
                 case "#575367": case "#5C596A": case "#616A6B": case "#656375": return Muted;
                 case "#CFD6D6": case "#D5DADB": case "#E4E2EC": case "#E6E4EC": case "#E7E5EF": return Edge;
                 case "#E9E5FF": case "#EAE6FA": case "#F0EBFD": case "#F0EDFD": return Selected;
-                case "#F6F5FA": case "#F6F6F9": case "#FAFAFA": case "#F0F3F6": return Pair(hex,"#242426");
+                case "#F6F5FA": case "#F6F6F9": case "#FAFAFA": case "#F0F3F6": return Pair(hex,"#202020");
                 case "#6654C8": case "#4F3DA6": return Highlight;
                 case "#9E3339": return Pair(hex,"#FFB6B9");
                 default: return Pair(hex,hex);

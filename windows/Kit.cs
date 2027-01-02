@@ -27,9 +27,9 @@ namespace Flow {
         public static void ShowError(string message) { MessageBox.Show(message,"Flow",MessageBoxButton.OK,MessageBoxImage.Warning); }
         public static Brush Color(string hex) { return ThemeBrush(hex); }
         public static Button Btn(string label, Action click, bool primary=false) {
-            var b = new Button { Content=label, Padding=new Thickness(13,6,13,6), Margin=new Thickness(3),
-                Background=primary ? Accent : Paper, Foreground=primary ? Brushes.White : Color("#202728"),
-                BorderBrush=primary ? Accent : Color("#D5DADB"), MinHeight=32 };
+            var b = new Button { Content=label, Padding=new Thickness(10,5,10,5), Margin=new Thickness(3),
+                Background=primary ? Accent : SecondaryButton, Foreground=primary ? Brushes.White : Color("#202728"),
+                BorderBrush=primary ? Accent : Color("#D5DADB"), MinHeight=30 };
             b.Click += delegate { click(); };
             return b;
         }

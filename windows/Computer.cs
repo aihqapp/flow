@@ -170,6 +170,10 @@ namespace Flow
             input.TextChanged += delegate {
                 // A typed correction takes ownership of the draft. Invalidate
                 // the audio callback before it can append or submit anything.
+                if (draftControl != null && input.Text != "Click " + draftControl.Label) {
+                    draftControl = null;
+                    draftWindow = null;
+                }
                 if (input.Text.Length != 0 && (speaking || replyPlayback != null || watchingSpeech || waitingForQuiet || afterSpeechWatch != null ||
                     (voiceConsent && recording != null)))
                     Silence();
@@ -200,9 +204,31 @@ namespace Flow
             response.Clear();
             ClearDesktop();
             ClearRequest();
-            toolsOpen.IsChecked = Apps && !IsFloating;
             UpdatePresentation();
             Change(Stage.Idle, "Ready for a reviewed task");
+        }
+
+        void OpenPractice()
+        {
+            if (!VisibleSession() || stage != Stage.Idle || recording != null) return;
+            try {
+                var launch = new System.Diagnostics.ProcessStartInfo(
+                    System.Reflection.Assembly.GetExecutingAssembly().Location, "practice") { UseShellExecute = false };
+                using (var child = System.Diagnostics.Process.Start(launch)) {
+                    if (child == null) throw new InvalidOperationException();
+                }
+            } catch (System.ComponentModel.Win32Exception) {
+                status.Text = "Could not open Flow Practice.";
+                return;
+            } catch (InvalidOperationException) {
+                status.Text = "Could not open Flow Practice.";
+                return;
+            }
+            mode.SelectedIndex = 1;
+            editor = true;
+            compact = false;
+            status.Text = "Try “Click Blue then press Green” in Flow Practice.";
+            UpdatePresentation();
         }
 
         public bool IsFloating { get { return floating != null; } }
@@ -212,13 +238,14 @@ namespace Flow
             movingPanel = true;
             var workspace = Window.GetWindow(this);
             Children.Remove(surface);
+            Children.Add(activeWorkspace);
             Rect work = SystemParameters.WorkArea;
             floating = new Window {
                 Title = "Flow · Computer Use · Reviewed tasks", Content = surface,
                 Background = Brushes.Transparent, WindowStyle = WindowStyle.None,
                 AllowsTransparency = true, ResizeMode = ResizeMode.NoResize,
                 SizeToContent = SizeToContent.WidthAndHeight, MaxHeight = Math.Max(1, work.Height - 42),
-                Left = Math.Max(work.Left, work.Left + (work.Width - 426) / 2), Top = work.Top + 42,
+                Left = Math.Max(work.Left, work.Left + (work.Width - 380) / 2), Top = work.Top + 42,
                 Topmost = pin.IsChecked == true, ShowActivated = false,
                 FontFamily = new FontFamily("Segoe UI"), FontSize = 14
             };
@@ -231,13 +258,13 @@ namespace Flow
                 floating = null;
                 compact = false;
                 toolsOpen.IsChecked = Apps;
+                Children.Remove(activeWorkspace);
                 Children.Add(surface);
                 UpdatePresentation();
                 if (workspace != null && workspace.IsLoaded) workspace.Show();
                 Cancel();
             };
             floating.Show();
-            if (workspace != null) workspace.Hide();
             movingPanel = false;
         }
 
@@ -414,6 +441,9 @@ namespace Flow
 
         void Cancel()
         {
+            if (controlPicker != null) controlPicker.Close();
+            draftControl = null;
+            draftWindow = null;
             ClearDesktop();
             ClearRequest();
             Silence();
@@ -495,6 +525,7 @@ namespace Flow
             desktopBar.IsEnabled = mode.IsEnabled;
             speak.Content = "Talk";
             status.Text = stage == Stage.Idle ? "Ready" : "Enter new instructions";
+            UpdatePresentation();
         }
 
         bool VoiceCommand(string text, bool automatic)
@@ -548,6 +579,7 @@ namespace Flow
                 handsFree.IsChecked = false;
                 status.Text = message;
             }, automatic && afterPlayback);
+            UpdatePresentation();
         }
 
         void SendInput()
@@ -558,6 +590,7 @@ namespace Flow
                 EndPlayback(SendInput, input.Text);
                 return;
             }
+            var sendControl = TakeControlDraft(text);
             Silence();
             input.Clear();
             if (Apps && IsFloating && String.Equals(text.TrimEnd('.', '!', '?'), "finish", StringComparison.OrdinalIgnoreCase)) {
@@ -565,6 +598,7 @@ namespace Flow
                 return;
             }
             ShowRequest(text);
+            if (sendControl != null) { sendControl(); return; }
             if (Apps) { DesktopCommand(text); return; }
             if (stage == Stage.Question) { Answer(text); return; }
             if (stage == Stage.Paused) {

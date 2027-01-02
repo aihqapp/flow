@@ -29,6 +29,13 @@ function Text-Value($label) {
 }
 try {
     $null=New-Item -ItemType Directory -Path $qa
+    # HKCU redirection is process-local. Keep it out of the test runner and the user's workspace.
+    $framework="$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319"
+    $refs=@("PresentationCore","PresentationFramework","WindowsBase") | ForEach-Object { "/r:$framework/WPF/$_.dll" }
+    & "$framework/csc.exe" /nologo @refs /r:System.Xaml.dll /r:System.Security.dll "/out:$qa\Scratch.exe" "$PSScriptRoot\..\tests\fixtures\WindowsScratchpad.cs"
+    if($LASTEXITCODE){throw 'Scratchpad fixture build failed'}
+    & "$qa\Scratch.exe" $exe
+    if($LASTEXITCODE){throw 'Scratchpad restoration failed'}
     $env:FLOW_DATA_DIR="$qa\data"
     $env:FLOW_ENGINE_DIR="$qa\engine"
     $env:CODEX_HOME="$qa\codex"

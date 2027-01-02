@@ -28,17 +28,23 @@ namespace Flow
         bool customPrompt;
 
         internal Action ViewHistory { get; set; }
+        internal Action OpenProvider { get; set; }
 
         internal TransformsPane()
         {
             Background = Kit.Paper;
-            var heading = Kit.Label("Transforms", 28, true);
-            heading.Margin = new Thickness(0, 0, 0, 14);
+            var heading = Kit.Label("Transforms", 22, true);
+            heading.Margin = new Thickness(0, 0, 0, 16);
             heading.Foreground = Kit.Ink;
             var caption = Caption("Type or paste text for a one-time edit.");
-            caption.Margin = new Thickness(0, 0, 0, 10);
-            source.Height = 94;
-            source.Margin = new Thickness(0, 0, 0, 12);
+            var provider = Kit.Btn("AI provider…", delegate { if (OpenProvider != null) OpenProvider(); });
+            provider.Margin = new Thickness(8, 0, 0, 0);
+            DockPanel.SetDock(provider, Dock.Right);
+            var introduction = new DockPanel {
+                Margin = new Thickness(0, 0, 0, 10), Children = { provider, caption }
+            };
+            source.Height = 87;
+            source.Margin = new Thickness(0, 0, 0, 1);
             source.Padding = new Thickness(10, 8, 10, 8);
             source.FontSize = 15;
             source.BorderBrush = Kit.Edge;
@@ -88,26 +94,28 @@ namespace Flow
             feedback.Margin = new Thickness(10, 0, 0, 0);
             var actions = new WrapPanel { Children = { copy, clear, feedback } };
             var previewCard = new Border {
-                Background = Kit.Paper, BorderBrush = Kit.Edge, BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12), Padding = new Thickness(14),
+                Background = Kit.Pair("#FAFAFB", "#1C1C1C"), BorderBrush = Kit.Edge, BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8), Padding = new Thickness(13),
                 Margin = new Thickness(0, 12, 0, 0),
                 Child = new StackPanel { Children = { previewHeading, preview, actions } }
             };
 
             var history = Kit.Btn("View recent dictations", delegate { if (ViewHistory != null) ViewHistory(); });
             history.Margin = new Thickness(0, 8, 0, 0);
-            history.HorizontalAlignment = HorizontalAlignment.Left;
             var historyActions = new StackPanel {
                 Margin = new Thickness(0, 16, 0, 0),
                 Children = { Caption("Choose the transform icon beside a recent preview on Home."), history }
             };
             Loaded += delegate {
                 historyActions.Visibility = ViewHistory == null ? Visibility.Collapsed : Visibility.Visible;
+                provider.Visibility = OpenProvider == null ? Visibility.Collapsed : Visibility.Visible;
             };
+            formats.Margin = rewrites.Margin = new Thickness(0, 0, -8, 0);
+            var divider = new Border { Height = 1, Background = Kit.Edge, Margin = new Thickness(0, 0, 0, 9) };
             var options = new StackPanel {
-                Children = { heading, caption, source, Section("Quick formats"), formats,
+                Children = { heading, divider, introduction, source, Section("Quick formats"), formats,
                     Section("Rewrite with AI"), rewrites, detail, custom, openAi, previewCard, historyActions },
-                Margin = new Thickness(28, 22, 28, 24)
+                Margin = new Thickness(16, 10, 16, 24)
             };
             options.SizeChanged += delegate {
                 formats.Columns = options.ActualWidth < 320 ? 1 : options.ActualWidth < 565 ? 2 : 4;
@@ -157,16 +165,16 @@ namespace Flow
 
         static RadioButton Card(string title, string subtitle, Action select)
         {
-            var name = Kit.Label(title, 15, true);
+            var name = Kit.Label(title, 14, true);
             name.Margin = new Thickness(0, 0, 0, 4);
             name.Foreground = Kit.Ink;
             var hint = Caption(subtitle);
             var frame = new FrameworkElementFactory(typeof(Border), "CardFrame");
-            frame.SetValue(Border.BackgroundProperty, Kit.Paper);
+            frame.SetValue(Border.BackgroundProperty, Kit.Pair("#FAFAFB", "#1C1C1C"));
             frame.SetValue(Border.BorderBrushProperty, Kit.Edge);
             frame.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-            frame.SetValue(Border.CornerRadiusProperty, new CornerRadius(10));
-            frame.SetValue(Border.PaddingProperty, new Thickness(12, 9, 12, 9));
+            frame.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+            frame.SetValue(Border.PaddingProperty, new Thickness(9, 8, 9, 8));
             var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
             frame.AppendChild(presenter);
             var template = new ControlTemplate(typeof(RadioButton)) { VisualTree = frame };
@@ -174,14 +182,16 @@ namespace Flow
             hover.Setters.Add(new Setter(Border.BorderBrushProperty, Kit.Highlight, "CardFrame"));
             template.Triggers.Add(hover);
             var selected = new Trigger { Property = ToggleButton.IsCheckedProperty, Value = true };
-            selected.Setters.Add(new Setter(Border.BorderBrushProperty, Kit.Accent, "CardFrame"));
+            selected.Setters.Add(new Setter(Border.BorderBrushProperty, Kit.Highlight, "CardFrame"));
+            selected.Setters.Add(new Setter(Border.BackgroundProperty, Kit.Selected, "CardFrame"));
             template.Triggers.Add(selected);
             var focused = new Trigger { Property = IsKeyboardFocusedProperty, Value = true };
             focused.Setters.Add(new Setter(Border.BorderBrushProperty, Kit.Highlight, "CardFrame"));
             focused.Setters.Add(new Setter(Border.BorderThicknessProperty, new Thickness(2), "CardFrame"));
             template.Triggers.Add(focused);
             var card = new RadioButton {
-                Template = template, GroupName = "Transform choice", Margin = new Thickness(0, 0, 8, 7)
+                Template = template, GroupName = "Transform choice", Margin = new Thickness(0, 0, 8, 6),
+                MinHeight = 54
             };
             var checkedIcon = Kit.Label("✓", 13, true);
             checkedIcon.Foreground = Kit.Highlight;

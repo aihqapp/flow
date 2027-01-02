@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Markup;
 using Map = System.Collections.Generic.Dictionary<string,object>;
 
 namespace Flow {
@@ -13,16 +14,22 @@ namespace Flow {
         const string ChoiceKey="labs.dictation_style_choice";
         const string DefaultMode="dictation_processing.default_mode";
         const string RulesKey="dictation_processing.modes";
+        const string RulesEditorKey="labs.modes_editor";
         const string Example="Um, review the draft. Then send it.";
         static readonly string[] Styles={"Polished","Casual","Notes","Verbatim"};
         static readonly string[] Samples={
             "Review the draft. Then send it.", "review the draft. then send it",
-            "• Review the draft\n• Send it", Example
+            "- Review the draft\n- Send it", Example
         };
 
         readonly StackPanel rules=new StackPanel(), details=new StackPanel(), settings=new StackPanel();
         readonly TextBlock status=HomePane.HomeText("",13);
-        readonly CheckBox enabled=new CheckBox {VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(8,0,0,0)};
+        readonly CheckBox enabled=ModeSwitch(), rulesEnabled=ModeSwitch();
+        readonly DockPanel ruleSetting=new DockPanel();
+        readonly Button add;
+        readonly Button output=Kit.Btn("Preview output",()=>Workspace.ShowVoicePane("output"));
+        readonly Border columnDivider=new Border {Width=1,Background=Kit.Edge,HorizontalAlignment=HorizontalAlignment.Right};
+        readonly TextBlock sample=HomePane.HomeText("English example   “"+Example+"”",13);
         readonly Grid columns=new Grid();
         readonly UniformGrid presets=new UniformGrid {Columns=2, Margin=new Thickness(-4,0,-4,0)};
         readonly RadioButton[] choices=new RadioButton[Styles.Length];
@@ -31,20 +38,73 @@ namespace Flow {
         Map report, selected;
         bool busy,rendering;
         string problem="";
+        const string SwitchTemplate=@"
+<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='CheckBox'>
+ <Border Name='track' Width='25' Height='17' CornerRadius='5'
+         Background='{TemplateBinding Background}' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='1'>
+  <Border Name='thumb' Width='11' Height='11' CornerRadius='2'
+          Margin='2,0' HorizontalAlignment='Left' VerticalAlignment='Center' Background='White'/>
+ </Border>
+ <ControlTemplate.Triggers>
+  <Trigger Property='IsChecked' Value='True'>
+   <Setter TargetName='track' Property='Background' Value='{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}'/>
+   <Setter TargetName='thumb' Property='HorizontalAlignment' Value='Right'/>
+  </Trigger>
+  <Trigger Property='IsMouseOver' Value='True'>
+   <Setter TargetName='track' Property='BorderBrush' Value='{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}'/>
+  </Trigger>
+  <Trigger Property='IsKeyboardFocused' Value='True'>
+   <Setter TargetName='track' Property='BorderBrush' Value='White'/>
+   <Setter TargetName='track' Property='BorderThickness' Value='2'/>
+  </Trigger>
+  <Trigger Property='IsEnabled' Value='False'>
+   <Setter TargetName='track' Property='Opacity' Value='.45'/>
+  </Trigger>
+ </ControlTemplate.Triggers>
+</ControlTemplate>";
+
+        static CheckBox ModeSwitch() {
+            var toggle=new CheckBox {VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(8,0,0,0)};
+            if(!SystemParameters.HighContrast) {
+                toggle.Template=(ControlTemplate)XamlReader.Parse(SwitchTemplate);
+                toggle.Background=Kit.Pair("#777580","#69686D");
+                toggle.BorderBrush=Kit.Pair("#6D6A76","#9C9BA1");
+                toggle.Foreground=Kit.Accent;
+                toggle.Cursor=System.Windows.Input.Cursors.Hand;
+            }
+            return toggle;
+        }
+
+        const string PresetTemplate=@"
+<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='RadioButton'>
+ <Border Name='hitArea' Background='Transparent' BorderBrush='Transparent' BorderThickness='1'
+         CornerRadius='7' Padding='{TemplateBinding Padding}'>
+  <ContentPresenter VerticalAlignment='Top'/>
+ </Border>
+ <ControlTemplate.Triggers>
+  <Trigger Property='IsMouseOver' Value='True'>
+   <Setter TargetName='hitArea' Property='BorderBrush' Value='{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}'/>
+  </Trigger>
+  <Trigger Property='IsKeyboardFocused' Value='True'>
+   <Setter TargetName='hitArea' Property='BorderBrush' Value='{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}'/>
+  </Trigger>
+ </ControlTemplate.Triggers>
+</ControlTemplate>";
 
         internal WritingPane() {
-            var page=new StackPanel {Margin=new Thickness(28,21,28,25)};
+            var page=new StackPanel {Margin=new Thickness(16,10,16,25)};
             Content=new ScrollViewer {
                 Content=page, VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled
             };
             var header=new DockPanel();
-            var add=Kit.Btn("App and website rules",OpenRules);
+            add=Kit.Btn("Add app or website rule",OpenRules);
+            add.Margin=new Thickness(8,0,0,0);
             DockPanel.SetDock(add,Dock.Right);
             header.Children.Add(add);
             header.Children.Add(HomePane.Heading("Writing styles",22));
             page.Children.Add(header);
-            page.Children.Add(new Border {Height=1,Background=Kit.Color("#E4E2EC"),Margin=new Thickness(0,12,0,15)});
+            page.Children.Add(new Border {Height=1,Background=Kit.Edge,Margin=new Thickness(0,12,0,10)});
 
             columns.ColumnDefinitions.Add(new ColumnDefinition());
             columns.ColumnDefinitions.Add(new ColumnDefinition());
@@ -52,6 +112,7 @@ namespace Flow {
             columns.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});
             columns.Children.Add(rules);
             columns.Children.Add(details);
+            columns.Children.Add(columnDivider);
             columns.SizeChanged+=delegate { ArrangeColumns(); };
             ArrangeColumns();
             page.Children.Add(columns);
@@ -63,23 +124,36 @@ namespace Flow {
             DockPanel.SetDock(enabled,Dock.Right);
             control.Children.Add(enabled);
             var text=new StackPanel();
-            text.Children.Add(HomePane.Heading("Default style",16));
+            text.Children.Add(HomePane.Heading("Default style",15));
             text.Children.Add(HomePane.HomeText("Format dictations on this PC when no app or website style applies.",13));
             control.Children.Add(text);
-            settings.Children.Add(HomePane.Card(control,new Thickness(14,12,14,12)));
+            settings.Children.Add(HomePane.Card(control,new Thickness(16,12,16,12)));
 
-            var sample=HomePane.HomeText("English example   “"+Example+"”",13);
-            sample.Margin=new Thickness(0,12,0,8);
+            sample.Margin=new Thickness(0,10,0,7);
             settings.Children.Add(sample);
             for(int index=0;index<Styles.Length;index++) AddPreset(index);
             settings.Children.Add(presets);
+            ruleSetting.Margin=new Thickness(16,30,16,33);
+            AutomationProperties.SetName(rulesEnabled,"App and website rules");
+            rulesEnabled.Checked+=delegate { if(!rendering) Change(RulesEditorKey,true); };
+            rulesEnabled.Unchecked+=delegate { if(!rendering) Change(RulesEditorKey,false); };
+            DockPanel.SetDock(rulesEnabled,Dock.Right);
+            ruleSetting.Children.Add(rulesEnabled);
+            ruleSetting.Children.Add(new StackPanel {Children={
+                HomePane.Heading("App and website rules",15),
+                HomePane.HomeText("Choose different styles, corrections and rewrites for individual apps or websites.",13)
+            }});
+            settings.Children.Add(ruleSetting);
+            output.Margin=new Thickness(0);
+            output.FontWeight=FontWeights.SemiBold;
+            settings.Children.Add(output);
             status.Margin=new Thickness(0,8,0,8);
             Loaded+=delegate { Change(null,null); };
             Render();
         }
 
         void OpenRules() {
-            if(Object.Equals(Bridge.Get(Setting("labs.modes_editor"),"value"),true)) {
+            if(Object.Equals(Bridge.Get(Setting(RulesEditorKey),"value"),true)) {
                 Workspace.ShowVoicePane("modes");
             } else if(MessageBox.Show(Window.GetWindow(this),
                 "Turn on Modes editor in Labs to edit app and website rules. Open Labs?",
@@ -88,10 +162,12 @@ namespace Flow {
         }
 
         void ArrangeColumns() {
-            bool split=columns.ActualWidth>=520;
-            columns.ColumnDefinitions[0].Width=split ? new GridLength(215) : new GridLength(1,GridUnitType.Star);
+            bool split=rules.Visibility==Visibility.Visible && columns.ActualWidth>=520;
+            columns.ColumnDefinitions[0].Width=split ? new GridLength(224) : new GridLength(1,GridUnitType.Star);
             columns.ColumnDefinitions[1].Width=split ? new GridLength(1,GridUnitType.Star) : new GridLength(0);
-            rules.Margin=split ? new Thickness(0,0,17,0) : new Thickness(0,0,0,12);
+            rules.Margin=split ? new Thickness(0,0,16,0) : new Thickness(0,0,0,12);
+            details.Margin=split ? new Thickness(16,0,0,0) : new Thickness(0);
+            columnDivider.Visibility=split ? Visibility.Visible : Visibility.Collapsed;
             Grid.SetColumn(details,split ? 1 : 0);
             Grid.SetRow(details,split ? 0 : 1);
         }
@@ -113,13 +189,15 @@ namespace Flow {
                 GroupName="FlowDefaultWritingStyle", Content=text,
                 HorizontalContentAlignment=HorizontalAlignment.Stretch,
                 VerticalContentAlignment=VerticalAlignment.Top,
-                Padding=new Thickness(1,0,0,0)
+                Padding=new Thickness(12,11,12,11),
+                Foreground=Kit.Highlight,
+                Template=(ControlTemplate)XamlReader.Parse(PresetTemplate)
             };
             AutomationProperties.SetName(radio,name);
             AutomationProperties.SetHelpText(radio,Samples[index]);
             radio.Checked+=delegate { if(!rendering) Change(ChoiceKey,name.ToLowerInvariant()); };
             choices[index]=radio;
-            tiles[index]=HomePane.Card(radio,new Thickness(11,10,11,10));
+            tiles[index]=HomePane.Card(radio,new Thickness(0));
             tiles[index].Margin=new Thickness(4);
             tiles[index].MinHeight=73;
             presets.Children.Add(tiles[index]);
@@ -176,6 +254,16 @@ namespace Flow {
             if(selected!=null)
                 selected=ruleList.OfType<Map>().FirstOrDefault(rule=>Bridge.Text(rule,"name")==Bridge.Text(selected,"name"));
             bool on=Object.Equals(Bridge.Get(styleFlag,"value"),true);
+            var rulesFlag=Setting(RulesEditorKey);
+            bool editorOn=Object.Equals(Bridge.Get(rulesFlag,"value"),true);
+            bool compactSettings=report!=null && !on && !editorOn && ruleList.Length==0;
+            rules.Visibility=compactSettings ? Visibility.Collapsed : Visibility.Visible;
+            add.Visibility=compactSettings ? Visibility.Collapsed : Visibility.Visible;
+            sample.Visibility=presets.Visibility=compactSettings ? Visibility.Collapsed : Visibility.Visible;
+            ruleSetting.Visibility=output.Visibility=compactSettings ? Visibility.Visible : Visibility.Collapsed;
+            rulesEnabled.IsChecked=editorOn;
+            rulesEnabled.IsEnabled=!busy && CanWrite(rulesFlag);
+            ArrangeColumns();
             string fallback=StyleName(Bridge.Text(styleChoice,"value"));
             string overrideStyle=StyleName(Bridge.Text(global,"flow_style"));
             string effective=overrideStyle.Length==0 ? fallback : overrideStyle;
@@ -187,7 +275,7 @@ namespace Flow {
                 choices[i].IsChecked=active;
                 choices[i].IsEnabled=on && !busy && overrideStyle.Length==0 && CanWrite(styleChoice);
                 tiles[i].BorderBrush=active ? Kit.Highlight : Kit.Color("#E4E2EC");
-                tiles[i].Background=active ? Kit.Selected : Kit.Paper;
+                tiles[i].Background=active ? Kit.Selected : Kit.Pair("#FAFAFB","#1C1C1C");
                 checks[i].Visibility=active ? Visibility.Visible : Visibility.Collapsed;
             }
 
@@ -217,7 +305,7 @@ namespace Flow {
             }
             if(status.Text.Length>0) details.Children.Add(status);
             var mode=selected ?? global;
-            if(mode!=null) ShowMode(mode);
+            if(!compactSettings && (mode!=null || on)) ShowMode(mode);
             if(selected!=null || overrideStyle.Length>0)
                 details.Children.Add(Kit.Btn("Open rules editor",OpenRules));
         }
@@ -258,7 +346,7 @@ namespace Flow {
 
         void Section(string title,string[] lines,string empty) {
             var heading=HomePane.Heading(title,15);
-            heading.Margin=new Thickness(0,15,0,7);
+            heading.Margin=new Thickness(16,20,0,8);
             details.Children.Add(heading);
             var body=new StackPanel();
             foreach(string line in lines.Length==0 ? new[]{empty} : lines) {

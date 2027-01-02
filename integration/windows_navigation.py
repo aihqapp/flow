@@ -10,6 +10,7 @@ def stage(dest: Path) -> None:
         "control.rs": [
             ("pub enum Pane {\n    Settings,", """pub enum Pane {
     Output,
+    Shortcuts,
     Labs,
     WhatsNew,
     Settings,"""),
@@ -50,14 +51,17 @@ pub(crate) fn show_checked(ui: &mut Ui, destination: Destination, tx: &mut Tx) -
 }"""),
             ("pub(crate) enum Destination {", """pub(crate) enum Destination {
     Output,
+    Shortcuts,
     Labs,
     WhatsNew,"""),
             ("Some(Named::Models) => Destination::Models,", """Some(Named::Models) => Destination::Models,
         Some(Named::Output) => Destination::Output,
+        Some(Named::Shortcuts) => Destination::Shortcuts,
         Some(Named::Labs) => Destination::Labs,
         Some(Named::WhatsNew) => Destination::WhatsNew,"""),
             ("let pane = match &destination {", """let pane = match &destination {
         Destination::Output => Pane::Output,
+        Destination::Shortcuts => Pane::Shortcuts,
         Destination::WhatsNew => Pane::WhatsNew,
         Destination::Labs => {
             ui.close_dialogs();
@@ -127,6 +131,26 @@ pub(crate) fn settings_window_embedded() -> bool {
         }"""),
         ],
     }
+    # The same two launchers appear in the standard and alternate General views.
+    for page in ("general/page.rs", "general/page_v2.rs"):
+        edits["rune_ui/" + page] = [
+            ('let mut content = controls::page(p, "content")', """let mut content = controls::page(p, "content")
+        .child(crate::rune_ui::general::flow_preferences(p))""")
+        ]
+    edits["rune_ui/general.rs"] = [
+        ("mod page;", """mod page;
+
+pub(super) fn flow_preferences(p: Paint) -> El {
+    use crate::windows::rune::Workspace;
+    card(p, "flow-assistant", vec![
+        icon_row(p, "flow-provider", &SPARKLES, "AI provider", None,
+            quiet_button(p, "select-provider", "Choose…", "Choose AI provider", |_| Workspace::Provider.open())),
+        icon_row(p, "flow-reply-voice", &SPEAKER, "Reply voice",
+            Some("Choose a Windows voice for spoken replies."),
+            quiet_button(p, "select-voice", "Choose…", "Choose reply voice", |_| Workspace::ReplyVoice.open())),
+    ])
+}""")
+    ]
     for relative, replacements in edits.items():
         path = src / relative
         source = path.read_text(encoding="utf-8")

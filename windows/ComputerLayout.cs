@@ -10,9 +10,9 @@ namespace Flow
 {
     public sealed partial class ComputerPane
     {
-        static readonly Brush hud = Kit.Color("#272431");
-        static readonly Brush darkSurface = Kit.Color("#23212C");
-        static readonly Brush darkField = Kit.Color("#332F3F");
+        static readonly Brush hud = Kit.Color("#202020");
+        static readonly Brush darkSurface = Kit.Color("#262626");
+        static readonly Brush darkField = Kit.Color("#303030");
         static readonly Brush darkLine = Kit.Color("#524B61");
         static readonly Brush pale = Kit.Color("#D8D2E5");
         static readonly Brush paleAccent = Kit.Color("#D7C9FF");
@@ -21,6 +21,7 @@ namespace Flow
         static readonly VisualBrush floatingHint = ComposerHint(pale);
 
         readonly Border surface = new Border();
+        readonly Grid resultArea = new Grid { Margin = new Thickness(20, 12, 20, 4) };
         readonly Border header = new Border();
         readonly Border composer = new Border();
         readonly ToggleButton toolsOpen = new ToggleButton();
@@ -32,11 +33,22 @@ namespace Flow
         readonly TextBlock replyLabel = Kit.Label("Flow", 13, true);
         readonly Border requestCard = new Border();
         readonly ScrollViewer requestHistory = new ScrollViewer {
-            MaxHeight = 72, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            MaxHeight = 98, Focusable = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
         readonly Border replyCard = new Border();
         StackPanel intro;
+        Border activeWorkspace;
+        TextBlock introTitle;
+        Button editorToggle, clearDraft, compactVoice;
+        readonly Border stopSquare = new Border {
+            Width = 26, Height = 26, CornerRadius = new CornerRadius(13), Background = Brushes.White,
+            Child = new Border {
+                Width = 10, Height = 10, CornerRadius = new CornerRadius(2), Background = Brushes.Black
+            }
+        };
+        bool editor;
+        Point markPress;
         Button headerMark, returnToWorkspace, startFromWorkspace;
         bool compact;
 
@@ -49,14 +61,29 @@ namespace Flow
             var heading = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             title.Margin = new Thickness(0, 0, 8, 1);
             title.Foreground = Kit.Ink;
+            heading.Children.Add(toolsOpen);
             heading.Children.Add(title);
             status.Margin = new Thickness(0);
             status.MouseLeftButtonDown += MoveFloating;
+            var compactVoiceContent = new System.Windows.Data.Binding("Content") { Source = speak };
+            compactVoiceContent.Mode = System.Windows.Data.BindingMode.OneWay;
             heading.Children.Add(status);
 
             headerMark = Kit.Btn("Talk or type", ToggleComposer);
             headerMark.Content = WaveformMark(32);
             headerMark.Padding = new Thickness(3);
+            headerMark.PreviewMouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e) {
+                markPress = e.GetPosition(header);
+            };
+            headerMark.PreviewMouseMove += delegate(object sender, MouseEventArgs e) {
+                if (!IsFloating || e.LeftButton != MouseButtonState.Pressed || !headerMark.IsMouseCaptured) return;
+                Vector delta = e.GetPosition(header) - markPress;
+                if (Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                    Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+                headerMark.ReleaseMouseCapture();
+                e.Handled = true;
+                floating.DragMove();
+            };
             AutomationProperties.SetName(headerMark, "Talk or type");
             returnToWorkspace = Kit.Btn("×", delegate { if (floating != null) floating.Close(); });
             returnToWorkspace.FontSize = 19;
@@ -64,7 +91,18 @@ namespace Flow
             returnToWorkspace.ToolTip = "Return to workspace";
             AutomationProperties.SetName(returnToWorkspace, "Return to workspace");
             startFromWorkspace = Kit.Btn("Start on desktop", Float, true);
-            var controls = Kit.Row(startFromWorkspace, stop, returnToWorkspace);
+            editorToggle = Kit.Btn("Task editor", delegate {
+                editor = !editor;
+                UpdatePresentation();
+                if (editor) input.Focus();
+            });
+            compactVoice = Kit.Btn("Talk", delegate {
+                if (CanInterrupt()) InterruptWorkflow();
+                else Talk(false);
+            });
+            compactVoice.SetBinding(ContentControl.ContentProperty, compactVoiceContent);
+            compactVoice.SetBinding(IsEnabledProperty, new System.Windows.Data.Binding("IsEnabled") { Source = speak });
+            var controls = Kit.Row(editorToggle, startFromWorkspace, compactVoice, stop, returnToWorkspace);
             var headerRow = new DockPanel { Children = { headerMark, controls, heading } };
             DockPanel.SetDock(controls, Dock.Right);
             header.Child = headerRow;
@@ -74,7 +112,8 @@ namespace Flow
             toolsOpen.ToolTip = "Show instructions and available controls for this mode";
             toolsOpen.Padding = new Thickness(11, 5, 11, 5);
             toolsOpen.MinHeight = 30;
-            toolsOpen.Margin = new Thickness(0, 0, 8, 0);
+            toolsOpen.Margin = new Thickness(0, 0, 8, 2);
+            toolsOpen.HorizontalAlignment = HorizontalAlignment.Left;
             toolsOpen.Background = Kit.Rail;
             toolsOpen.Foreground = Kit.Ink;
             toolsOpen.BorderBrush = Kit.Edge;
@@ -83,18 +122,41 @@ namespace Flow
             mode.Margin = new Thickness(0, 0, 8, 0);
             mode.MinHeight = 30;
             mode.BorderBrush = Kit.Edge;
-            toolsRow.Children.Add(new WrapPanel { Children = { toolsOpen, mode, pin } });
+            var history=Kit.Btn("Task history",()=>new TaskHistory(Window.GetWindow(this)).ShowDialog());
+            history.SetBinding(IsEnabledProperty, new System.Windows.Data.Binding("IsEnabled") { Source = mode });
+            toolsRow.Children.Add(new WrapPanel { Children = { mode, pin, history } });
             toolsRow.Margin = new Thickness(20, 10, 20, 0);
-            Add(toolsRow, Dock.Top);
 
             guide.Foreground = Kit.Muted;
             guide.LineHeight = 20;
             guide.Margin = new Thickness(0);
             toolsDetails.Margin = new Thickness(20, 10, 20, 0);
             toolsDetails.Children.Add(guide);
-            Add(toolsDetails, Dock.Top);
             BuildDesktopBar();
-            desktopBar.Margin = new Thickness(18, 5, 18, 0);
+            panel.Children.Remove(desktopBar);
+            desktopBar.Margin = new Thickness(0, 5, 0, 0);
+            toolsRow.Margin = new Thickness(0, 0, 0, 7);
+            toolsDetails.Children.Insert(0, toolsRow);
+            toolsDetails.Children.Add(desktopBar);
+            var controlsPicker = Kit.Btn("Choose control", InspectForPicker);
+            controlsPicker.HorizontalAlignment = HorizontalAlignment.Left;
+            controlsPicker.Margin = new Thickness(0, 7, 0, 0);
+            controlsPicker.SetBinding(IsEnabledProperty, new System.Windows.Data.Binding("IsEnabled") { Source = desktopBar });
+            controlsPicker.SetBinding(VisibilityProperty, new System.Windows.Data.Binding("Visibility") { Source = desktopBar });
+            toolsDetails.Children.Add(controlsPicker);
+            var practice = Kit.Btn("Flow Practice", OpenPractice);
+            practice.HorizontalAlignment = HorizontalAlignment.Left;
+            practice.Margin = new Thickness(0, 7, 0, 0);
+            practice.SetBinding(IsEnabledProperty, new System.Windows.Data.Binding("IsEnabled") { Source = mode });
+            toolsDetails.Children.Add(practice);
+            var toolsScroll = new ScrollViewer {
+                Content = toolsDetails, MaxHeight = 180,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            var visibility = new System.Windows.Data.Binding("Visibility") { Source = toolsDetails };
+            toolsScroll.SetBinding(VisibilityProperty, visibility);
+            Add(toolsScroll, Dock.Top);
 
             shortcut.Foreground = Kit.Muted;
             shortcut.FontSize = 12;
@@ -115,12 +177,13 @@ namespace Flow
             submit.Margin = new Thickness(8, 0, 0, 0);
             submit.VerticalAlignment = VerticalAlignment.Center;
             DockPanel.SetDock(submit, Dock.Right);
-            var entry = new DockPanel { Children = { submit, input } };
-            var voiceOptions = new WrapPanel { Children = { speak, handsFree, read } };
+            clearDraft = Kit.Btn("Clear", delegate { input.Clear(); input.Focus(); });
+            var voiceOptions = new WrapPanel { Children = { speak, clearDraft, handsFree, read } };
+            var entry = new DockPanel { Children = { submit, voiceOptions } };
             voiceOptions.Margin = new Thickness(0, 5, 0, 0);
             interruptionStatus.Foreground = Kit.Highlight;
             interruptionStatus.Margin = new Thickness(6, 2, 6, 0);
-            composer.Child = new StackPanel { Children = { entry, voiceOptions, interruptionStatus } };
+            composer.Child = new StackPanel { Children = { input, entry, interruptionStatus } };
             composer.Background = Kit.Rail;
             composer.BorderBrush = Kit.Edge;
             composer.BorderThickness = new Thickness(1);
@@ -141,7 +204,15 @@ namespace Flow
             requestCard.Margin = new Thickness(34, 0, 0, 10);
             requestCard.HorizontalAlignment = HorizontalAlignment.Right;
             requestCard.MaxWidth = 560;
+            requestCard.ClipToBounds = true;
             requestHistory.Content = request;
+            requestHistory.PreviewMouseWheel += delegate(object sender, MouseWheelEventArgs e) {
+                if (requestHistory.ScrollableHeight <= 0) return;
+                if (e.Delta > 0) requestHistory.LineUp();
+                else requestHistory.LineDown();
+                e.Handled = true;
+            };
+            AutomationProperties.SetName(requestHistory, "Submitted instruction");
             requestCard.Child = requestHistory;
             DockPanel.SetDock(requestCard, Dock.Top);
 
@@ -156,22 +227,50 @@ namespace Flow
             replyCard.BorderBrush = Kit.Edge;
             response.TextChanged += delegate { UpdatePresentation(); };
 
-            var introTitle = Kit.Label("Talk or type to Flow", 28, true);
+            introTitle = Kit.Label("Talk or type to Flow", 28, true);
+            introTitle.Margin = new Thickness(0, 18, 0, 12);
             introTitle.TextAlignment = TextAlignment.Center;
             introTitle.Foreground = Kit.Ink;
             introCaption.LineHeight = 22;
             introCaption.TextAlignment = TextAlignment.Center;
             introCaption.Foreground = Kit.Muted;
             introCaption.MaxWidth = 425;
-            introCaption.Margin = new Thickness(0, 1, 0, 12);
+            introCaption.Margin = new Thickness(0, 0, 0, 16);
             start.HorizontalAlignment = HorizontalAlignment.Center;
+            start.MinHeight = 36;
+            start.Padding = new Thickness(15, 7, 15, 7);
             intro = new StackPanel {
                 VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(8),
                 Children = { WaveformMark(54), introTitle, introCaption, start }
             };
+            var activeTitle = Kit.Label("Flow is on your desktop", 28, true);
+            activeTitle.TextAlignment = TextAlignment.Center;
+            activeTitle.Margin = new Thickness(0, 18, 0, 12);
+            var activeCaption = Kit.Label("Keep this pane open while you work. Click the floating mark to type, or the stop square to stop the task.", 14);
+            activeCaption.Foreground = Kit.Muted;
+            activeCaption.TextAlignment = TextAlignment.Center;
+            activeCaption.MaxWidth = 425;
+            activeCaption.Margin = new Thickness(0, 0, 0, 16);
+            var activeActions = Kit.Row(Kit.Btn("Stop", Stop), Kit.Btn("Show on desktop", Float, true));
+            activeActions.HorizontalAlignment = HorizontalAlignment.Center;
+            var activeHeading = Kit.Label("Computer Use", 13);
+            activeHeading.Foreground = Kit.Muted;
+            activeHeading.Margin = new Thickness(20, 19, 20, 19);
+            var activeHeader = new Border {
+                BorderBrush = Kit.Edge, BorderThickness = new Thickness(0, 0, 0, 1), Child = activeHeading
+            };
+            DockPanel.SetDock(activeHeader, Dock.Top);
+            activeWorkspace = new Border { Background = Kit.Paper, Child = new DockPanel {
+                Children = { activeHeader, new StackPanel {
+                    VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(20),
+                    Children = { WaveformMark(54), activeTitle, activeCaption, activeActions }
+                } }
+            } };
             var results = new DockPanel { Children = { requestCard, replyCard } };
-            panel.Children.Add(new Grid { Margin = new Thickness(20, 12, 20, 4), Children = { results, intro } });
+            resultArea.Children.Add(results);
+            resultArea.Children.Add(intro);
+            panel.Children.Add(resultArea);
         }
 
         static VisualBrush ComposerHint(Brush color)
@@ -244,17 +343,22 @@ namespace Flow
         {
             if (intro == null) return;
             bool floatingNow = IsFloating;
-            bool showTools = toolsOpen.IsChecked == true && !compact;
+            bool showTools = toolsOpen.IsChecked == true && (!floatingNow || !compact);
             bool hasReply = response.Text.Length != 0;
             bool hasRequest = request.Text.Length != 0;
-            bool small = floatingNow && compact && stage == Stage.Idle && !hasReply && !hasRequest;
+            bool listeningCompact = recording != null && handsFree.IsChecked != true &&
+                stage == Stage.Idle && !hasReply && !hasRequest;
+            bool small = floatingNow && (listeningCompact ||
+                (compact && stage == Stage.Idle && !hasReply && !hasRequest));
+            bool launcher = !floatingNow && !editor && !hasReply && !hasRequest && stage == Stage.Idle;
             bool showIntro = !floatingNow && !hasReply && !hasRequest && stage == Stage.Idle;
 
-            surface.Width = floatingNow ? (small ? 290 : 426) : Double.NaN;
-            surface.Background = floatingNow ? darkSurface : Kit.Paper;
+            resultArea.Visibility = small ? Visibility.Collapsed : Visibility.Visible;
+            surface.Width = floatingNow ? (small ? 326 : 380) : Double.NaN;
+            surface.Background = floatingNow ? (small ? hud : darkSurface) : Kit.Paper;
             surface.CornerRadius = floatingNow ? new CornerRadius(18) : new CornerRadius(0);
             header.Background = floatingNow ? hud : Kit.Paper;
-            header.CornerRadius = floatingNow ? new CornerRadius(18, 18, 0, 0) : new CornerRadius(0);
+            header.CornerRadius = floatingNow ? (small ? new CornerRadius(24) : new CornerRadius(18, 18, 0, 0)) : new CornerRadius(0);
             header.Padding = floatingNow ? new Thickness(7, 5, 7, 5) : new Thickness(17, 9, 17, 9);
             header.BorderBrush = Kit.Edge;
             header.BorderThickness = floatingNow ? new Thickness(0) : new Thickness(0, 0, 0, 1);
@@ -264,25 +368,42 @@ namespace Flow
             headerMark.ToolTip = floatingNow ? (compact ? "Show composer" : "Collapse composer") : "Focus instruction";
             AutomationProperties.SetHelpText(headerMark, (string)headerMark.ToolTip);
             title.Visibility = floatingNow ? Visibility.Collapsed : Visibility.Visible;
+            title.Foreground = Kit.Muted;
+            headerMark.Visibility = floatingNow ? Visibility.Visible : Visibility.Collapsed;
+            compactVoice.Visibility = floatingNow && (compact || listeningCompact) ? Visibility.Visible : Visibility.Collapsed;
+            toolsOpen.Visibility = small ? Visibility.Collapsed : Visibility.Visible;
+            toolsOpen.Foreground = floatingNow ? Brushes.White : Kit.Muted;
+            toolsOpen.Background = floatingNow ? hud : Kit.Paper;
+            toolsOpen.BorderBrush = floatingNow ? darkLine : Kit.Edge;
+            status.Visibility = launcher ? Visibility.Collapsed : Visibility.Visible;
+            editorToggle.Visibility = floatingNow ? Visibility.Collapsed : Visibility.Visible;
+            editorToggle.Content = editor ? "Desktop launcher" : "Task editor";
             status.Foreground = floatingNow ? Brushes.White : Kit.Muted;
             status.FontSize = 13;
             returnToWorkspace.Visibility = floatingNow ? Visibility.Visible : Visibility.Collapsed;
-            startFromWorkspace.Visibility = !floatingNow && !showIntro ? Visibility.Visible : Visibility.Collapsed;
+            startFromWorkspace.Visibility = !floatingNow && !launcher ? Visibility.Visible : Visibility.Collapsed;
+            stop.Visibility = launcher ? Visibility.Collapsed : Visibility.Visible;
+            stop.Content = floatingNow ? (object)stopSquare : "Stop";
+            stop.Background = floatingNow ? hud : Kit.Paper;
+            stop.BorderThickness = floatingNow ? new Thickness(0) : new Thickness(1);
+            stop.Padding = floatingNow ? new Thickness(3) : new Thickness(13, 6, 13, 6);
+            AutomationProperties.SetName(stop, "Stop");
             stop.Foreground = stopInk;
             stop.ToolTip = "Stop Computer Use";
 
-            toolsRow.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-            toolsDetails.Visibility = showTools ? Visibility.Visible : Visibility.Collapsed;
+            toolsRow.Visibility = showTools ? Visibility.Visible : Visibility.Collapsed;
+            toolsDetails.Visibility = showTools && !small ? Visibility.Visible : Visibility.Collapsed;
             pin.Visibility = floatingNow ? Visibility.Visible : Visibility.Collapsed;
             pin.Foreground = floatingNow ? Brushes.White : Kit.Ink;
             handsFree.Foreground = read.Foreground = floatingNow ? Brushes.White : Kit.Ink;
             desktopBar.Visibility = Apps && showTools ? Visibility.Visible : Visibility.Collapsed;
-            shortcut.Visibility = !floatingNow || showTools ? Visibility.Visible : Visibility.Collapsed;
+            shortcut.Visibility = (!floatingNow && !launcher) || (showTools && !small) ? Visibility.Visible : Visibility.Collapsed;
             shortcut.Foreground = guide.Foreground = floatingNow ? pale : Kit.Muted;
             interruptionStatus.Foreground = floatingNow ? paleAccent : Kit.Highlight;
-            composer.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-            composer.Margin = new Thickness(floatingNow ? 12 : 20, 0, floatingNow ? 12 : 20, floatingNow ? 12 : 0);
-            composer.Background = floatingNow ? hud : Kit.Rail;
+            composer.Visibility = launcher || (floatingNow && (compact || listeningCompact)) ? Visibility.Collapsed : Visibility.Visible;
+            clearDraft.Visibility = floatingNow ? Visibility.Collapsed : Visibility.Visible;
+            composer.Margin = floatingNow ? new Thickness(12, 0, 12, 12) : new Thickness(27, 0, 27, 0);
+            composer.Background = floatingNow ? hud : Kit.Paper;
             composer.BorderBrush = floatingNow ? darkLine : Kit.Edge;
             input.Foreground = floatingNow ? Brushes.White : Kit.Ink;
             input.CaretBrush = input.Foreground;
@@ -301,7 +422,9 @@ namespace Flow
             response.IsTabStop = hasReply;
             response.MaxHeight = floatingNow ? 207 : Double.PositiveInfinity;
             intro.Visibility = showIntro ? Visibility.Visible : Visibility.Collapsed;
-            introCaption.Text = Apps
+            introTitle.Text = launcher ? "Talk or type to Flow" : "Check your draft";
+            start.Visibility = launcher ? Visibility.Visible : Visibility.Collapsed;
+            introCaption.Text = !launcher ? "Enter instructions below, then choose Send or press Enter." : Apps
                 ? "Use your mic or type to work across Windows apps."
                 : Native ? "Use your mic or type to run reviewed button commands."
                 : "Use your mic or type to work in a temporary browser. Review each action before it runs.";
