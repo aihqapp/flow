@@ -455,6 +455,55 @@ pub(crate) fn test_shell() -> Command {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn progress_extends_capture_beyond_the_idle_window() -> Result<()> {
+        use std::io::Write;
+        use std::sync::mpsc;
+
+        // Start the timed sequence only after capture sees the first byte.
+        // Spawning a separate sleep process for each write can itself exceed
+        // the idle window on a contended macOS runner.
+        let idle = Duration::from_secs(2);
+        let (input, mut writer) = UnixStream::pair()?;
+        let mut active = Command::new("/bin/cat");
+        active.stdin(OwnedFd::from(input));
+        let (started, ready) = mpsc::channel();
+        let expected = b"abcdefghijklmnopqrstuvwxy";
+        let producer = thread::spawn(move || -> Result<()> {
+            writer.write_all(&expected[..1])?;
+            ready.recv_timeout(Duration::from_secs(10))?;
+            for byte in &expected[1..] {
+                thread::sleep(Duration::from_millis(100));
+                writer.write_all(&[*byte])?;
+            }
+            Ok(())
+        });
+        let mut observed = Vec::new();
+        let start = Instant::now();
+        let output = capture_active(
+            active,
+            idle,
+            Duration::from_secs(15),
+            "test",
+            expected.len() as u64,
+            |bytes| {
+                if observed.is_empty() {
+                    let _ = started.send(());
+                }
+                observed.extend_from_slice(bytes);
+                true
+            },
+        );
+        let written = producer.join().unwrap();
+        let output = output?;
+        written?;
+        assert!(start.elapsed() > idle);
+        assert_eq!(output.as_bytes(), expected);
+        assert_eq!(observed, expected);
+        Ok(())
+    }
+
     #[test]
     fn checkout_overrides_follow_platform_environment_casing() {
         assert!(git_environment("GIT_WORK_TREE".as_ref()));
@@ -491,31 +540,6 @@ mod tests {
         let mut cmd = Command::new(bin);
         cmd.arg(mode);
         (dir, cmd)
-    }
-
-    #[test]
-    fn progress_extends_capture_beyond_the_idle_window() -> Result<()> {
-        #[cfg(windows)]
-        let _timing = exclusive_fixture_slot();
-        let (_dir, active) = native_fixture("letters");
-        let mut observed = Vec::new();
-        let started = Instant::now();
-        let idle = Duration::from_millis(250);
-        let output = capture_active(active, idle, Duration::from_secs(3), "test", 5, |bytes| {
-            observed.extend_from_slice(bytes);
-            true
-        })
-        .with_context(|| {
-            format!(
-                "received {} bytes in {:?}",
-                observed.len(),
-                started.elapsed()
-            )
-        })?;
-        assert!(started.elapsed() > idle);
-        assert_eq!(output, "abcde");
-        assert_eq!(observed, b"abcde");
-        Ok(())
     }
 
     #[test]
@@ -575,6 +599,31 @@ mod tests {
         inherited.args(["-c", "sleep 15 & exit 0"]);
         let err = capture(inherited, Duration::from_millis(150), "test", 4).unwrap_err();
         assert!(err.to_string().contains("timed out"));
+        Ok(())
+    }
+
+    #[test]
+    fn native_progress_extends_capture_beyond_the_idle_window() -> Result<()> {
+        #[cfg(windows)]
+        let _timing = exclusive_fixture_slot();
+        let (_dir, active) = native_fixture("letters");
+        let mut observed = Vec::new();
+        let started = Instant::now();
+        let idle = Duration::from_millis(250);
+        let output = capture_active(active, idle, Duration::from_secs(3), "test", 5, |bytes| {
+            observed.extend_from_slice(bytes);
+            true
+        })
+        .with_context(|| {
+            format!(
+                "received {} bytes in {:?}",
+                observed.len(),
+                started.elapsed()
+            )
+        })?;
+        assert!(started.elapsed() > idle);
+        assert_eq!(output, "abcde");
+        assert_eq!(observed, b"abcde");
         Ok(())
     }
 }
