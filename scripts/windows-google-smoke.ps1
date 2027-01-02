@@ -9,6 +9,17 @@ $sync = $asm.GetType('Flow.GoogleSync',$true)
 $static = [Reflection.BindingFlags]'NonPublic,Static'
 $private = [Reflection.BindingFlags]'NonPublic,Instance'
 $read = $drive.GetMethod('Read',$static)
+$grant = $asm.GetType('Flow.GooglePane',$true).GetMethod('CurrentGrant',$static)
+$active = $read.Invoke($null,@('{"owner":"account-a","generation":"first","account":"account-a"}'))
+$replaced = $read.Invoke($null,@('{"owner":"account-a","generation":"next"}'))
+$revoked = $read.Invoke($null,@('{}'))
+if (!$grant.Invoke($null,@($active,'account-a','first')) -or
+    !$grant.Invoke($null,@($replaced,'account-a','next')) -or
+    $grant.Invoke($null,@($active,'account-b','first')) -or
+    $grant.Invoke($null,@($replaced,'account-a','first')) -or
+    $grant.Invoke($null,@($revoked,'account-a','first')) -or
+    $grant.Invoke($null,@($null,'account-a','first'))) { throw 'Stale consent or wrong account' }
+'PASS shared sync grant, replacement, pause, sign-out and account isolation'
 $callback = $drive.GetMethod('Callback',$static)
 $address = '127.0.0.1:45120'
 $header = "GET /?state=s&code=one%2Btwo HTTP/1.1`r`nHost: $address`r`n`r`n"

@@ -80,12 +80,13 @@ namespace Flow {
                 Reply(lastWorkflow ?? "No completed steps in this session.");
                 return true;
             }
+            bool question = command.Contains("?");
             command = command.TrimEnd('.', '?', '!');
             if (command.StartsWith("set ",StringComparison.OrdinalIgnoreCase)) return false;
             if (IsFloating && Instruction(command,@"\A(?:read(?: window| screen)?|what do you see|(?:show|list) controls)\z").Success) {
                 var selected=windows.SelectedItem as DesktopWindow;
                 StartWorkflow(new [] { new Step { Window=selected,
-                    Verb=command.EndsWith("controls",StringComparison.OrdinalIgnoreCase)?"list controls in":"read" } }, false);
+                    Verb=command.EndsWith("controls",StringComparison.OrdinalIgnoreCase)?"list controls in":"read" } }, question);
                 return true;
             }
             var seek = Instruction(command, @"\Afind control (.{1,128}?) across (?:selected )?windows\z");
@@ -94,7 +95,7 @@ namespace Flow {
                 if (NativeControls.Sensitive(label)) { DesktopEnd("Choose a non-sensitive control."); return true; }
                 var targets=windows.Items.Cast<DesktopWindow>().ToArray();
                 Action run=()=>SearchWindows(targets,label,0,DesktopWindow.LastInput(),null,null);
-                if (IsFloating) run();
+                if (IsFloating && !question) run();
                 else ReviewDesktop("Inspect local controls and focus the unique match for “"+label+"”?\n\n"+
                     String.Join("\n",targets.Select(t=>t.Description)), "Run workflow", run);
                 return true;
@@ -115,7 +116,7 @@ namespace Flow {
                 }
                 if (one == null || (one.To != null && !IsFloating)) return false;
             }
-            StartWorkflow(steps.ToArray(), false);
+            StartWorkflow(steps.ToArray(), question);
             return true;
         }
         // Search only the selected windows, then revisit the sole match.

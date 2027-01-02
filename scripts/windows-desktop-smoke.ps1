@@ -325,6 +325,12 @@ class Demo {
     $completed=Read-Result
     if (($completed -split 'In front').Count -ne 8 -or !$completed.Contains('Edit · Draft') -or !$completed.Contains('Edit · Message') -or
         [DesktopFixture]::GetForegroundWindow() -ne $children[0].MainWindowHandle) { throw 'Incomplete long workflow' }
+    Focus-Fixture $p
+    Set-Field 'Computer instruction' 'Focus window 2?'
+    Press-Control Send
+    Wait-Until { Find-Control 'Run workflow' } 'review a direct question'
+    if ([DesktopFixture]::GetForegroundWindow() -ne $p.MainWindowHandle) { throw 'Question changed focus' }
+    'PASS floating question requires review before switching windows'
     Press-Control Stop
     Wait-Until { Find-Control Stopped } 'floating stop'
     if(Read-Result){throw 'Retained floating result'}

@@ -19,6 +19,11 @@ namespace Flow {
         DateTime nextCheck;
         bool syncing;
         const string ResumeKey="workspace-sync-v1";
+        string generation;
+        static bool CurrentGrant(Map opt,string key,string token) {
+            return opt!=null && !String.IsNullOrEmpty(key) && !String.IsNullOrEmpty(token)
+                && Bridge.Text(opt,"owner")==key && Bridge.Text(opt,"generation")==token;
+        }
         readonly CheckBox remember=new CheckBox { Content="Resume sync when I reopen the workspace",Margin=new Thickness(4,8,4,8) };
         bool resumeRequested, closing;
         readonly TextBlock status=Kit.Label("Signed out"), account=Kit.Label("",16,true);
@@ -73,13 +78,25 @@ namespace Flow {
         internal void Resume() {
             RefreshLink();
             if(isolated || !linked || work!=null || syncing) return;
+            verified=generation=null;
             try {
                 Exclusive(()=>{
                     var opt=Load(ResumeKey);
                     var session=GoogleVault.Load();
                     if(opt==null || session==null || !session.ContainsKey("account")) return;
                     var key=Identity(session);
-                    if(Bridge.Text(opt,"account")==key && Load(key)!=null) verified=key;
+                    if(Bridge.Text(opt,"account")!=key || Load(key)==null) return;
+                    // Upgrade an existing explicit resume choice under the same
+                    // mutex that guards exchanges, pause and sign-out.
+                    if(!opt.ContainsKey("generation") && !opt.ContainsKey("owner")) {
+                        opt["owner"]=key;
+                        opt["generation"]=Guid.NewGuid().ToString();
+                        Save(ResumeKey,opt);
+                    }
+                    var token=Bridge.Text(opt,"generation");
+                    if(!CurrentGrant(opt,key,token)) return;
+                    generation=token;
+                    verified=key;
                 });
                 if(verified==null) return;
                 remember.IsChecked=resumeRequested=syncing=true;
@@ -88,7 +105,9 @@ namespace Flow {
         }
         void ForgetResume() {
             resumeRequested=false;
-            try { Exclusive(()=>Save(ResumeKey,new Map())); }
+            try { Exclusive(()=>{
+                if(CurrentGrant(Load(ResumeKey),verified,generation)) Save(ResumeKey,new Map());
+            }); }
             catch(Exception) { status.Text="Could not clear automatic sync. Check the connection before reopening Flow."; }
         }
         void RefreshLink() {
@@ -135,6 +154,7 @@ namespace Flow {
             if(MessageBox.Show("Allow changes to local preferences and this device’s Google Drive app data? Existing cloud settings take priority on first connection. Flow saves a local snapshot before applying changes. Sync includes your custom prompts and aggregate word, dictation and audio duration counts from retained History. Local changes are checked every three seconds and remote changes every minute while this workspace is open.",
                 "Enable two-way sync?",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
             resumeRequested=remember.IsChecked==true;
+            generation=null;
             syncing=true;
             previous=null;
             Start(null,true);
@@ -197,6 +217,14 @@ namespace Flow {
             var key=Identity(session);
             if(key!=verified) throw new SyncError("Google account changed. Check the connection again.");
             stop.ThrowIfCancellationRequested();
+            // Only explicit Enable starts without a grant. A timer from another
+            // session must stop after pause, sign-out or replacement consent.
+            if(generation==null) {
+                generation=Guid.NewGuid().ToString();
+                Save(ResumeKey,new Map {{"owner",key},{"generation",generation}});
+            } else if(!CurrentGrant(Load(ResumeKey),key,generation)) {
+                throw new SyncError("Sync authorization changed in another workspace. Check the connection again.");
+            }
             var plan=new GoogleSync(GoogleSync.Settings());
             var state=Load(key)??new Map {{"device",Guid.NewGuid().ToString().ToUpperInvariant()},{"baseline",new Map()}};
             plan.MigrateStyles=!state.ContainsKey("nativeStylesMigrated");
@@ -208,7 +236,8 @@ namespace Flow {
             plan.Exchange(Connect(session,stop),state,stop,local=>Save(key+"-backup",local));
             state["nativeStylesMigrated"]=true;
             Save(key,state);
-            if(previous==null) Save(ResumeKey,resumeRequested ? new Map {{"account",key}} : new Map());
+            if(previous==null && resumeRequested)
+                Save(ResumeKey,new Map {{"owner",key},{"generation",generation},{"account",key}});
             previous=plan.Target;
             nextCheck=DateTime.UtcNow.AddMinutes(1);
             return "Synced "+plan.Local.Count+" preferences · "+plan.Patch.Count+" restored";

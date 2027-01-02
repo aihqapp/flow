@@ -28,6 +28,10 @@ local changes every three seconds and refreshes remote settings every
 minute. Closing the workspace stops the timer. Choose **Resume sync when I
 reopen the workspace** before enabling sync to restart it with the same
 linked account. Pause, sign out or a conflict clears automatic resume.
+Current Windows workspaces check the same account-specific authorization
+before every sync. Pausing or replacing it stops older sessions on their
+next check. Close older application versions before enabling sync.
+Changes to usage alone can take a minute to appear.
 Resolve conflicting settings on the Mac before retrying. If the account
 has only a legacy v1 file, migrate it by syncing on a Mac first.
 
