@@ -45,6 +45,10 @@ function Named-App([string]$Line,[string]$Operation) {
     }
     $app
 }
+$prefaced=$split.Invoke($null,@('Now, please focus app FixtureDraft.'))
+if ($prefaced.Length -ne 1 -or (Named-App $prefaced[0] 'focus') -cne 'FixtureDraft') {
+    throw 'Introductory comma split a single clause'
+}
 $goal='Switch to app FixtureDraft, then list controls in it then switch to app FixtureMessage then list controls in it and then go back.'
 $parts=$split.Invoke($null,@($goal))
 if ($parts.Length -ne 5 -or $parts[4] -ne 'go back' -or
@@ -80,7 +84,7 @@ $provisional=[Runtime.Serialization.FormatterServices]::GetUninitializedObject($
 $targets=[Array]::CreateInstance($windowType,1)
 $targets[0]=$provisional
 $local=$type.GetMethod('LocalStep',$instanceFlags)
-$parsed=$local.Invoke($pane,@('read 1',$null,$null,$targets,$null))
+$parsed=$local.Invoke($pane,@('read 1',$null,$null,$targets,$null,$null))
 if (!$parsed -or ![Object]::ReferenceEquals(
     $parsed.GetType().GetField('Window',$instanceFlags).GetValue($parsed),$provisional)) {
     throw 'The numeric follow-up could not resolve the provisional window'
@@ -125,19 +129,29 @@ $appName=$windowType.GetField('AppName',$instanceFlags)
 $appName.SetValue($provisional,'FixtureDraft')
 $appName.SetValue($previous,'FixtureMessage')
 foreach ($line in 'Show controls in app FixtureMessage','Return to FixtureMessage','Go back to app FixtureMessage') {
-    $parsed=$local.Invoke($pane,@($line,$null,$null,$namedTargets,$null))
+    $parsed=$local.Invoke($pane,@($line,$null,$null,$namedTargets,$null,$null))
     if (!$parsed -or ![Object]::ReferenceEquals(
         $parsed.GetType().GetField('Window',$instanceFlags).GetValue($parsed),$previous)) {
         throw "Named follow-up did not resolve the unique selected window: $line"
     }
 }
+$followUp=$split.Invoke($null,@('Switch to FixtureMessage and maximize this window'))
+$first=$local.Invoke($pane,@($followUp[0],$null,$null,$namedTargets,$null,$null))
+$current=$first.GetType().GetField('Window',$instanceFlags).GetValue($first)
+foreach ($line in $followUp[1],'Inspect controls in this app') {
+    $parsed=$local.Invoke($pane,@($line,$first,$provisional,$namedTargets,$current,$current))
+    if (!$parsed -or ![Object]::ReferenceEquals(
+        $parsed.GetType().GetField('Window',$instanceFlags).GetValue($parsed),$previous)) {
+        throw "In-plan reference did not follow the preceding switch: $line"
+    }
+}
 if (Named-App 'Return to app Missing') { throw 'Returning to an app expanded workflow scope' }
 $appName.SetValue($provisional,'FixtureMessage')
-if ($local.Invoke($pane,@('Show controls in app FixtureMessage',$null,$null,$namedTargets,$null))) {
+if ($local.Invoke($pane,@('Show controls in app FixtureMessage',$null,$null,$namedTargets,$null,$null))) {
     throw 'Two matching apps resolved a named follow-up'
 }
 foreach ($line in 'Read it','Switch to the other one','Return to the previous window') {
-    if ($local.Invoke($pane,@($line,$null,$null,$namedTargets,$null))) {
+    if ($local.Invoke($pane,@($line,$null,$null,$namedTargets,$null,$null))) {
         throw "Follow-up inferred a missing referent: $line"
     }
 }

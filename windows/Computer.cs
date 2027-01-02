@@ -277,7 +277,7 @@ namespace Flow
             submit.Content = next == Stage.Paused ? "Replan" : "Send";
         }
 
-        void EndPlayback(Action resume = null)
+        void EndPlayback(Action resume = null, string pendingDraft = null)
         {
             int stamp = ++audio;
             var current = replyPlayback;
@@ -287,8 +287,10 @@ namespace Flow
             current.Cancel(delegate {
                 if (current != replyPlayback) return;
                 replyPlayback = null;
-                if (stamp == audio && resume != null && VisibleSession() && voiceConsent &&
-                    handsFree.IsChecked == true && input.Text.Length == 0) resume();
+                if (stamp != audio || resume == null || !VisibleSession()) return;
+                if (pendingDraft != null) {
+                    if (input.Text == pendingDraft) resume();
+                } else if (voiceConsent && handsFree.IsChecked == true && input.Text.Length == 0) resume();
             });
         }
 
@@ -561,6 +563,10 @@ namespace Flow
         {
             string text = input.Text.Trim();
             if (!submit.IsEnabled || text.Length == 0) return;
+            if (replyPlayback != null) {
+                EndPlayback(SendInput, input.Text);
+                return;
+            }
             Silence();
             input.Clear();
             if (Apps && IsFloating && String.Equals(text.TrimEnd('.', '!', '?'), "finish", StringComparison.OrdinalIgnoreCase)) {

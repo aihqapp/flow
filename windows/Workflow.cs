@@ -55,12 +55,12 @@ namespace Flow {
         }
         // Resolve references against the selected windows and earlier targets
         // in this plan. Titles and remembered operations stay local.
-        DesktopWindow Referent(string name, DesktopWindow previous, DesktopWindow[] selected) {
+        DesktopWindow Referent(string name, DesktopWindow previous, DesktopWindow[] selected, DesktopWindow plannedCurrent) {
             name = name.Trim();
             string key = name.ToLowerInvariant();
             if (key == "it" || key == "that window" || key == "that app" || key == "there")
                 return previous!=null && selected.Contains(previous) && previous.Valid() ? previous : null;
-            if (key == "this window" || key == "this app") return windows.SelectedItem as DesktopWindow;
+            if (key == "this window" || key == "this app") return plannedCurrent ?? windows.SelectedItem as DesktopWindow;
             if (key == "the other window" || key == "the other app" || key == "the other one")
                 return selected.Length == 2 && previous != null && selected.Contains(previous) && previous.Valid() ?
                     selected.Single(w => w != previous) : null;
@@ -78,7 +78,7 @@ namespace Flow {
         }
         static string[] Clauses(string command) {
             return System.Text.RegularExpressions.Regex.Split(command.Trim().TrimEnd('.', '?', '!'),
-                @",?\s+(?:and )?then\s+|,\s+(?=" + ClauseStart + @")|\s+and\s+(?=" + ClauseStart + @")|\r?\n",
+                @",?\s+(?:and )?then\s+|(?<!\bnow),\s+(?=" + ClauseStart + @")|\s+and\s+(?=" + ClauseStart + @")|\r?\n",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase |
                 System.Text.RegularExpressions.RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100));
         }
@@ -117,7 +117,7 @@ namespace Flow {
             return match.Success ? match.Groups[1].Value : null;
         }
         Step LocalStep(string line, Step previous,DesktopWindow back,DesktopWindow[] selected,
-            DesktopWindow navigation = null) {
+            DesktopWindow navigation = null, DesktopWindow plannedCurrent = null) {
             if (line.Length > 512 || NativeControls.Sensitive(line)) return null;
             var exact = ParseStep(line,selected);
             if (exact != null) return exact;
@@ -128,7 +128,7 @@ namespace Flow {
             var match = WindowClause(line);
             if (!match.Success) return null;
             var target = Referent(match.Groups[3].Success ? "it" : match.Groups[2].Value,
-                previous == null ? navigation : previous.Window,selected);
+                previous == null ? navigation : previous.Window,selected,plannedCurrent);
             if (target == null) return null;
             string verb = match.Groups[3].Success ? "list controls in" : WindowOperation(match.Groups[1].Value);
             if (verb.StartsWith("do the same",StringComparison.Ordinal)) {
@@ -182,7 +182,8 @@ namespace Flow {
                 foreach (string line in lines) {
                     // Resolve every clause before changing focus. Ground new targets
                     // in a uniquely named, visible process window.
-                    Step next = LocalStep(line,previous,back,selected.ToArray(),navigation);
+                    Step next = LocalStep(line,previous,back,selected.ToArray(),navigation,
+                        steps.Count == 0 ? null : previous.Window);
                     string verb = null;
                     string app = IsFloating && !question ? NamedTarget(line, out verb) : null;
                     bool explicitDiscovery = Instruction(line.Trim(),

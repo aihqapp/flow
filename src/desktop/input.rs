@@ -22,6 +22,7 @@ const QUIET_SAMPLE_GAP: Duration = Duration::from_millis(150);
 struct Onset {
     floor: f32,
     recent: u8,
+    sustained_since: Option<Instant>,
 }
 
 impl Default for Onset {
@@ -29,11 +30,24 @@ impl Default for Onset {
         Self {
             floor: -54.0,
             recent: 0,
+            sustained_since: None,
         }
     }
 }
 
 impl Onset {
+    // A rejected pulse must not mask a longer interruption at the same volume.
+    fn sustained(&mut self, now: Instant, previous: Instant, db: f32) -> bool {
+        if !db.is_finite() || db < self.floor + 12.0 {
+            self.sustained_since = None;
+            return false;
+        }
+        if now.duration_since(previous) >= LOUD_SAMPLE_GAP {
+            self.sustained_since = None;
+        }
+        now.duration_since(*self.sustained_since.get_or_insert(now)) >= Duration::from_millis(320)
+    }
+
     fn observe(&mut self, db: f32, warming_up: bool, echo_threshold: f32) -> bool {
         if warming_up {
             // Sample the room before arming. Ignore digital silence and
@@ -202,7 +216,12 @@ pub(super) fn watch(playback: bool, echo_floor_db: Option<i32>) -> Result<Value>
             if playback && now.duration_since(previous) >= LOUD_SAMPLE_GAP {
                 onset.recent = 0;
             }
-            if onset.observe(db, warming_up, echo_threshold) {
+            if onset.observe(db, warming_up, echo_threshold)
+                || (playback
+                    && !warming_up
+                    && echo_floor_db.is_some()
+                    && onset.sustained(now, previous, db))
+            {
                 if interrupted() || !matches!(stop.try_recv(), Err(TryRecvError::Empty)) {
                     break 'watch cancelled.clone();
                 }
@@ -284,6 +303,21 @@ mod tests {
             previous = now;
         }
         assert!(!tail.confirmed);
+    }
+
+    #[test]
+    fn sustained_speech_gets_a_second_probe_after_a_rejected_pulse() {
+        let mut onset = Onset::default();
+        let start = Instant::now();
+        let mut previous = start;
+        for ms in (0..=200).step_by(40).chain((400..=720).step_by(40)) {
+            let now = start + Duration::from_millis(ms);
+            assert!(!onset.observe(-25., false, -21.));
+            assert_eq!(onset.sustained(now, previous, -25.), ms == 720);
+            previous = now;
+        }
+        assert!(!onset.sustained(previous, previous, -60.));
+        assert!(!onset.sustained(previous, previous, -25.));
     }
 
     #[test]
