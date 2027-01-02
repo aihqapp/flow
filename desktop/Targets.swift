@@ -220,9 +220,10 @@ final class Targets: ObservableObject {
         return .unspecified
     }
 
-    struct Window: Identifiable {
+    struct Window: Identifiable, Equatable {
         let id: UInt32
         let label: String
+        let bounds: CGRect
     }
 
     // List geometry for the selected app only. Window titles can contain
@@ -238,7 +239,7 @@ final class Targets: ObservableObject {
                   let box = row[kCGWindowBounds as String] as? [String: Any],
                   let bounds = CGRect(dictionaryRepresentation: box as CFDictionary),
                   bounds.width > 0, bounds.height > 0 else { return nil }
-            return Window(id: id, label: "#\(id)   \(Int(bounds.width))×\(Int(bounds.height)) at \(Int(bounds.minX)), \(Int(bounds.minY))")
+            return Window(id: id, label: "#\(id)   \(Int(bounds.width))×\(Int(bounds.height)) at \(Int(bounds.minX)), \(Int(bounds.minY))", bounds: bounds)
         }
     }
 

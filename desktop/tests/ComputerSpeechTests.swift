@@ -36,7 +36,7 @@ enum ComputerSpeechTests {
         precondition(pcm.count >= 2 * 16000 * 6 / 10)
         let peak = pcm.withUnsafeBytes { $0.bindMemory(to: Int16.self).max() ?? 0 }
         precondition(peak > 0)
-        let text = peak < 100 ? " ... " : "  Check my selection.  "
+        let text = peak < 100 ? " ... " : peak > 5000 ? "Inspect my selection." : "  Check my selection.  "
         var message = try JSONSerialization.data(withJSONObject: ["event": "transcript", "text": text])
         message.append(10)
         FileHandle.standardOutput.write(message)
@@ -116,8 +116,28 @@ enum ComputerSpeechTests {
         try await wait { model.task?.stage == .finished }
         listener.speakComputerResult(model.task!)
         precondition(speaker.phrases.last?.speechString == "The value is cleared.")
+        // A sustained, unrelated utterance after the speaker is cut
+        // goes through the ordinary task path exactly once.
+        let cleared = model.task!
+        device.feed(18, 0.2, voiced: true)
+        precondition(speaker.stops == 3)
+        device.feed(16, 0, voiced: false)
+        try await wait { model.task !== cleared && model.task?.stage == .finished }
+        precondition(model.task?.receipts.count == 1)
+        let playback: Set<String> = ["the", "window", "is", "maximized"]
+        precondition(!ContinuousListener.distinctInterruption("The window is maximized.", playback: playback))
+        precondition(!ContinuousListener.distinctInterruption("MAXIMIZED. Open Calendar", playback: playback))
+        precondition(!ContinuousListener.distinctInterruption("Yes", playback: playback))
+        precondition(ContinuousListener.distinctInterruption("Actually, open Calendar.", playback: playback))
+        precondition(ContinuousListener.distinctInterruption("Open the calendar", playback: playback))
+        listener.speakComputerResult(model.task!)
+        listener.receiveConversation(.activity, model: model)
+        listener.receiveConversation(.transcript("Cancel that"), model: model)
+        precondition(model.task == nil)
+        model.submitComputerTurn("Resume")
+        precondition(model.task == nil && model.conversationReply != nil)
         model.endComputerConversation()
-        precondition(speaker.stops == 3 && device.closed == 1 && !listener.active)
+        precondition(speaker.stops == 4 && device.closed == 1 && !listener.active)
         precondition(speaker.phrases.allSatisfy { !$0.speechString.contains("private") })
         precondition(ComputerReply.failure("Accessibility private").contains("Accessibility"))
         precondition(ComputerReply.failure("The controller needs macOS Accessibility access.").contains("Privacy and Security"))

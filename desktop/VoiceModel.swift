@@ -1409,10 +1409,16 @@ final class VoiceModel: ObservableObject {
         if task?.stage != .question { task?.interruptConversationTurn() }
     }
 
-    enum SessionCommand { case stop, pause, resume, cancel, confirm, reference, showAgain, summary, request }
+    enum SessionCommand { case stop, pause, resume, cancel, confirm, reference, showAgain, insertResult, summary, request }
+
+    private static func turnBody(_ words: String) -> String {
+        words.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"(?i)^(?:(?:no|wait)[,.\s]+)?(?:actually|instead)[,.\s]+"#,
+                                  with: "", options: .regularExpression)
+    }
 
     static func sessionCommand(_ text: String) -> SessionCommand {
-        let command = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
+        let command = turnBody(text).trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
             .replacingOccurrences(of: #"^(?:(?:can|could|would)\s+you\s+)?(?:please[,\s]+)?"#,
                                   with: "", options: .regularExpression)
         switch command {
@@ -1421,26 +1427,47 @@ final class VoiceModel: ObservableObject {
         case "resume", "resume task", "continue", "continue task": return .resume
         case "never mind", "nevermind", "cancel", "cancel that", "stop task": return .cancel
         case "approve", "confirm", "yes", "go ahead": return .confirm
-        case "click it", "press it", "click that", "press that", "click on it", "click on that",
-             "tap it", "tap that", "activate it", "activate that": return .reference
-        case "point to it", "show me again", "point to it again", "show it again": return .showAgain
-        case "what was done", "what did you do", "what have you done", "what did we do",
-             "what have you done so far", "what did you do so far", "summarize progress": return .summary
-        default: return .request
+        default: break
         }
+
+        // Parse a single imperative and its object. Consume the whole utterance
+        // so a negation, a named target or a second action cannot be dropped.
+        let words = command.replacingOccurrences(of: #"[,\s]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"^(?:(?:yes|yeah|okay|ok|now|please) )*(?:(?:can|could|would) you )?(?:please )?(?:go ahead and )?"#,
+                                  with: "", options: .regularExpression)
+            .replacingOccurrences(of: #" please$"#, with: "", options: .regularExpression)
+        let progress = #"^(?:what (?:was done|did (?:you|we) do|have (?:you|we) done)|(?:summarize|recap) (?:our )?progress)(?: so far)?$"#
+        if words.range(of: progress, options: .regularExpression) != nil { return .summary }
+        guard let split = words.firstIndex(of: " ") else { return .request }
+        let verb = words[..<split]
+        let object = String(words[words.index(after: split)...])
+        switch verb {
+        case "click", "press", "tap", "activate":
+            if object.range(of: #"^(?:on )?(?:it|(?:this|that)(?: one| control)?)$"#, options: .regularExpression) != nil {
+                return .reference
+            }
+        case "point", "show", "highlight":
+            if object.range(of: #"^(?:to |at |me )?(?:it|(?:this|that)(?: one)?)(?: again)?$"#, options: .regularExpression) != nil ||
+                (verb == "show" && object == "me again") { return .showAgain }
+        case "write", "type", "insert":
+            let noun = verb == "write" && object.hasPrefix("down ") ? String(object.dropFirst(5)) : object
+            if noun.range(of: #"^(?:the|that|our) (?:(?:earlier|previous|calculated) )?(?:answer|result)(?: from earlier| here)?$"#, options: .regularExpression) != nil {
+                return .insertResult
+            }
+        default: break
+        }
+        return .request
     }
 
     func submitComputerTurn(_ words: String, speechFocus: Targets.SpeechFocus? = nil) {
-        let next = words.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: #"(?i)^(?:(?:no|wait)[,.\s]+)?(?:actually|instead)[,.\s]+"#,
-                                  with: "", options: .regularExpression)
+        let next = Self.turnBody(words)
         guard conversationActive, let session = desktopConversation, mode == .computer,
               computerMode == .tasks, FlowTask.accepts(next) else { return }
         let id = session.id
         error = ""
         conversationReply = nil
         task?.afterLaunch = nil
-        let command = Self.sessionCommand(next)
+        let command = Self.sessionCommand(words)
         session.invalidate(keepPending: command == .pause || command == .resume)
         switch command {
         case .stop: endComputerConversation(); return
@@ -1487,6 +1514,24 @@ final class VoiceModel: ObservableObject {
             return
         case .confirm:
             error = "Use the confirmation button for a critical action."
+            return
+        case .insertResult:
+            if let task {
+                guard [.finished, .failed].contains(task.stage), task.cleanupWarning == nil,
+                      task.outcome != "uncertain" else {
+                    error = "Finish or cancel the current task first."
+                    return
+                }
+                dismissTask()
+            }
+            guard !options.browser, let value = session.uniqueResult else {
+                error = "Give one number to enter in a blank local document."
+                return
+            }
+            // Only the local editor compiler can attest and verify the write.
+            session.forgetTarget()
+            draft = "Type \(value)"
+            submitRequest(session: id, speechFocus: speechFocus, localOnly: true)
             return
         case .showAgain, .reference:
             // A reference can narrow the request, never authorize an action.
@@ -1666,7 +1711,7 @@ final class VoiceModel: ObservableObject {
         }
         session.correction = Task { [weak self, weak launch] in
             let deadline = ContinuousClock.now + .seconds(2)
-            var last: Targets.SpeechFocus?
+            var last: Targets.Window?
             repeat {
                 guard !Task.isCancelled, let self, let launch, self.task === launch,
                       self.desktopConversation?.generation == generation else { return }
@@ -1676,12 +1721,20 @@ final class VoiceModel: ObservableObject {
                     return
                 }
                 guard self.targets.isCurrent(app) else { break }
-                if case let .window(current, _) = focus, current == app, focus == last {
-                    self.dismissTask()
-                    self.submitComputerTurn(next, speechFocus: focus)
-                    return
+                // The window ID can remain constant while launch animation
+                // changes its frame. Wait for stable geometry before binding.
+                if case let .window(current, id) = focus, current == app,
+                   let window = self.targets.windows(for: app).first, window.id == id {
+                    if last == window {
+                        self.dismissTask()
+                        self.submitComputerTurn(next, speechFocus: focus)
+                        self.task?.turnStarted = launch.turnStarted
+                        return
+                    }
+                    last = window
+                } else {
+                    last = nil
                 }
-                last = focus
                 do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
             } while .now < deadline
             self?.error = "Bring the opened window forward, then say resume."
@@ -1689,7 +1742,8 @@ final class VoiceModel: ObservableObject {
     }
 
     private func submitRequest(session: UUID?, speechFocus: Targets.SpeechFocus? = nil,
-                               reference: DesktopConversation.Referent? = nil, demonstration: String? = nil) {
+                               reference: DesktopConversation.Referent? = nil, demonstration: String? = nil,
+                               localOnly: Bool = false) {
         let stamp = session == nil ? nil : Self.takeoverStamp()
         guard idle, !autoSendPending, canCompose, !text.isEmpty else { return }
         error = ""
@@ -1812,7 +1866,7 @@ final class VoiceModel: ObservableObject {
                 submission.resetPermissions()
             }
             submission.reviewMode = session == nil ? reviewMode : .action
-            if reference != nil || (demonstration != nil && request != demonstration) { submission.planner = .offline }
+            if localOnly || reference != nil || (demonstration != nil && request != demonstration) { submission.planner = .offline }
             task = FlowTask(goal: request, target: chosen, options: submission, targets: targets,
                             controller: helper?.url ?? flowExecutable, identity: helper?.identity ?? "",
                             runtime: operation, stack: undoStack)
@@ -1825,6 +1879,7 @@ final class VoiceModel: ObservableObject {
                 }
                 task?.reference = reference
                 if let continuation, let coordinator = desktopConversation, let stamp {
+                    task?.continuesAfterLaunch = true
                     coordinator.queue(continuation, expected: expectedApp)
                     let generation = coordinator.generation
                     task?.afterLaunch = { [weak self] launch in

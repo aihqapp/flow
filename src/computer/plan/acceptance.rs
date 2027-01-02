@@ -2180,7 +2180,7 @@ fn conversation_native_press_requires_a_complete_safe_keypad() {
         let mut ambiguous = frame.clone();
         ambiguous.controls.push(extra);
         assert!(policy::risk(&ambiguous, &step, Some(&key), false).is_err());
-        assert!(compiler::window_action("Clear values", &ambiguous).is_err());
+        assert!(compiler::window_action("Clear values", &ambiguous, false).is_err());
     }
     key.within = "Delete all".into();
     assert!(policy::risk(&frame, &step, Some(&key), false).is_err());
@@ -2196,8 +2196,8 @@ fn conversation_clear_requires_an_unambiguous_key_and_value() {
         name: "Clear entry".into(),
         ..key.clone()
     });
-    assert!(compiler::window_action("Clear values", &ambiguous).is_err());
-    let plan = compiler::window_action("Clear values", &frame)
+    assert!(compiler::window_action("Clear values", &ambiguous, false).is_err());
+    let plan = compiler::window_action("Clear values", &frame, false)
         .unwrap()
         .unwrap();
     let step = &plan.steps[0];
@@ -2211,6 +2211,59 @@ fn conversation_clear_requires_an_unambiguous_key_and_value() {
 }
 
 #[test]
+fn conversation_clear_binds_pronouns_only_to_a_live_numeric_keypad() {
+    let frame = numeric_surface();
+    for request in [
+        "Clear that.",
+        "Could you reset it please?",
+        "Please clear this result",
+        "Reset the current number",
+    ] {
+        let plan = compiler::window_action(request, &frame, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(
+            plan.steps[0].target.name,
+            display::key(&frame).unwrap().name
+        );
+        assert_eq!(plan.steps[0].expect.kind, "cleared");
+    }
+    for request in [
+        "Don't clear that",
+        "Clear that and open Files",
+        "Reset this device",
+        "Clear that history",
+        "Clear all",
+    ] {
+        assert!(
+            compiler::window_action(request, &frame, true)
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(
+        compiler::window_action("Clear that", &frame, false)
+            .unwrap()
+            .is_none()
+    );
+    let mut ambiguous = frame.clone();
+    ambiguous.controls.push(Control {
+        id: "second".into(),
+        ..frame.controls[10].clone()
+    });
+    assert!(compiler::window_action("Clear it", &ambiguous, true).is_err());
+    let mut standalone = frame.clone();
+    standalone.controls.drain(..10);
+    standalone.controls[1].name = "Clear display".into();
+    assert!(display::key(&standalone).is_some());
+    assert!(compiler::window_action("Clear it", &standalone, true).is_err());
+    let mut stale = frame;
+    stale.continuous = false;
+    assert!(compiler::window_action("Reset this", &stale, true).is_err());
+}
+
+#[test]
 fn conversation_maximize_requires_proof_for_the_same_usable_screen() {
     let window = Control {
         selected: Some(false),
@@ -2218,7 +2271,7 @@ fn conversation_maximize_requires_proof_for_the_same_usable_screen() {
         ..item("current window", "window", Effect::Maximize)
     };
     let frame = App::new(vec![window.clone()]).f;
-    let plan = compiler::window_action("Maximize window", &frame)
+    let plan = compiler::window_action("Maximize window", &frame, false)
         .unwrap()
         .unwrap();
     let step = &plan.steps[0];
@@ -2484,7 +2537,7 @@ fn ordinary_navigation_and_formatting_do_not_inherit_unrelated_danger_words() {
     }
     let mut f = numeric_surface();
     f.controls[11].name = "All Clear".into();
-    let clear = compiler::window_action("Reset the display", &f)
+    let clear = compiler::window_action("Reset the display", &f, false)
         .unwrap()
         .unwrap();
     assert!(policy::routine_eligible(

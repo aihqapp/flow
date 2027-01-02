@@ -93,7 +93,7 @@ enum TaskPlanTests: PlanFixture {
             return try emit(["event": "result", "text": "Checked", "outcome": "verified", "total": 1,
                              "switch_state": "off", "session": "run", "revision": 1, "receipts": [receipt]])
         }
-        if ["routine turn", "risk turn", "interrupt turn", "pause race", "replace scope"].contains(text) {
+        if ["verified math", "second math", "Type 357", "routine turn", "risk turn", "interrupt turn", "pause race", "replace scope"].contains(text) {
             precondition(input["conversation"] as? Bool == true)
             precondition(input["review_mode"] as? String == "action")
             var receipts = [Object]()
@@ -137,7 +137,8 @@ enum TaskPlanTests: PlanFixture {
                 receipts.append(["ordinal": j, "outcome": "verified"])
                 try emit(["event": "progress", "session": "run", "revision": revision, "total": 2, "receipts": receipts])
             }
-            return try emit(["event": "result", "text": "Done", "outcome": "verified", "total": 2,
+            let result = text == "verified math" ? "Result is 357." : text == "second math" ? "Result is 812." : "Done"
+            return try emit(["event": "result", "text": result, "outcome": "verified", "total": 2,
                              "receipts": receipts, "revision": revision, "session": "run"])
         }
         if text == "busy" {
@@ -496,6 +497,18 @@ enum TaskPlanTests: PlanFixture {
         let polite = DesktopConversation.MediaRequest("Could you demonstrate your capabilities, take three screenshots and make a video?")
         precondition(polite?.images == 3 && polite?.movie == true)
         let session = DesktopConversation()
+        precondition(VoiceModel.sessionCommand("Actually, resume.") == .resume)
+        precondition(VoiceModel.sessionCommand("Wait, instead please confirm.") == .confirm)
+        precondition(VoiceModel.sessionCommand("Yeah, click that one please.") == .reference)
+        precondition(VoiceModel.sessionCommand("Could you point at this one again?") == .showAgain)
+        precondition(VoiceModel.sessionCommand("Please insert our earlier result here.") == .insertResult)
+        for other in ["Do not press it", "Click that and delete it", "If so click it",
+                      "Type that answer into a form", "Write the result and submit", "Click the other one"] {
+            precondition(VoiceModel.sessionCommand(other) == .request)
+        }
+        precondition(VoiceModel.sessionCommand("What did we do so far?") == .summary)
+        precondition(VoiceModel.sessionCommand("Could you recap our progress?") == .summary)
+        precondition(VoiceModel.sessionCommand("What did we do yesterday?") == .request)
         let original = session.generation
         session.queue("Read the selection")
         session.invalidate(keepPending: true)
@@ -591,6 +604,17 @@ enum TaskPlanTests: PlanFixture {
         precondition(racing.receipts.isEmpty && racing.stage == .paused)
         model.submitComputerTurn("cancel that")
         try await wait { racing.stage == .failed }
+        model.submitComputerTurn("verified math")
+        try await wait { model.task?.stage == .finished }
+        model.submitComputerTurn("routine turn")
+        try await wait { model.task?.stage == .finished }
+        model.submitComputerTurn("Write down the answer from earlier.")
+        try await wait { model.task?.stage == .finished }
+        precondition(model.task?.goal == "Type 357" && model.task?.options.planner == .offline)
+        model.submitComputerTurn("second math")
+        try await wait { model.task?.stage == .finished }
+        model.submitComputerTurn("Insert that result")
+        precondition(model.task == nil && !model.error.isEmpty)
         model.submitComputerTurn("replace scope")
         try await wait { model.task?.stage == .approval }
         let old = model.task!
@@ -612,6 +636,8 @@ enum TaskPlanTests: PlanFixture {
         precondition(focus.confirmed(against: .window(.browser, 31)) == nil)
         precondition(focus.confirmed(against: .window(.applications, 32)) == nil)
         precondition(Targets.SpeechFocus.unavailable.confirmed(against: focus) == nil)
+        model.submitComputerTurn("Type the answer")
+        precondition(model.task == nil && !model.error.isEmpty)
         model.submitComputerTurn("Click IT", speechFocus: .unavailable)
         precondition(model.task == nil && !model.error.isEmpty)
         model.submitComputerTurn("In Unknown App, press Save")

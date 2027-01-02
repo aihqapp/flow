@@ -28,8 +28,24 @@ verify an effect. It never falls back to Classic.
    switch is on. The app must expose enough information to verify the
    result. Flow explains when it cannot confirm the change.
 
-If you speak over a reply, Flow stops speaking. If playback and your
-request overlap, it may ask you to repeat the request. For a demonstration, explicitly ask for screenshots or a video.
+The floating pill shows the current action, elapsed time and step count
+when available. The green check means Flow verified the result. A purple
+pointer appears beside supported controls while Flow can confirm their
+location. It lets your clicks pass through. A request to point shows
+the name of the control. Turning on Reduce Motion removes the glide.
+The stop square remains available throughout.
+
+You can refer to a visible keypad result with “Clear that”. After a
+verified calculation, focus a blank local document and ask Flow to
+write down the earlier answer. If the session contains different results,
+specify the number yourself.
+
+Speaking over a reply interrupts playback. Keep speaking to give a
+correction. If the words are too short or sound like the reply, Flow
+may ask you to repeat them. Cancel discards pending work. Pause keeps
+it available to resume.
+
+For a demonstration, explicitly ask for screenshots or a video.
 Flow needs Screen Recording access. It checks the window before and after
 capture, then saves the pixels of the verified control with its guidance.
 It excludes the rest of the document, other windows, the cursor and audio.

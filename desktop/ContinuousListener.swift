@@ -161,6 +161,24 @@ final class ContinuousListener: ObservableObject {
     private var playbackTail: Task<Void, Never>?
     private var outputToken: UUID?
     private var overlap = false
+    private var playbackWords = Set<String>()
+    private var playbackActive: Bool {
+        computerSpeaker?.speakingID != nil || (echoUntil.map { .now < $0 } ?? false)
+    }
+
+    private static func words(_ phrase: String) -> Set<String> {
+        Set(phrase.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
+    }
+
+    // Never strip a suspected echo prefix and execute the remainder.
+    // Require independent sustained speech and a distinct whole utterance.
+    static func distinctInterruption(_ text: String, playback: Set<String>) -> Bool {
+        // An article alone is weak evidence of echo. Never count one as
+        // independent evidence for an interruption either.
+        let heard = words(text).subtracting(["a", "an", "the"])
+        return !playback.isEmpty && heard.count >= 2 && heard.isDisjoint(with: playback)
+    }
+
     private weak var lastSpokenTask: FlowTask?
     private var lastPrompt: UUID?
     private var lastStage: FlowTask.Stage?
@@ -188,6 +206,10 @@ final class ContinuousListener: ObservableObject {
         let speaker = computerSpeaker ?? AskSpeaker()
         computerSpeaker = speaker
         let token = UUID()
+        if !playbackActive {
+            playbackWords.removeAll()
+        }
+        playbackWords.formUnion(Self.words(message))
         outputToken = token
         speaker.speak(message, id: token) { [weak self] played in
             guard let self, self.speakingSession == session, self.outputToken == token else { return }
@@ -292,9 +314,8 @@ final class ContinuousListener: ObservableObject {
             state = .listening
         case .activity:
             onsetInput = VoiceModel.takeoverStamp()
-            // Freeze the playback boundary at onset. Even a late or badly
-            // misrecognized echo cannot become a new instruction.
-            overlap = computerSpeaker?.speakingID != nil || (echoUntil.map { .now < $0 } ?? false)
+            // Freeze the playback boundary before stopping the speaker.
+            overlap = playbackActive
             stopSpeaking()
             model.interruptComputerTurn()
             state = .speech
@@ -332,14 +353,21 @@ final class ContinuousListener: ObservableObject {
                 return
             }
             if overlap {
-                // Stop and pause are always safe. Ask for a fresh command
-                // rather than sending mixed playback and speech to an app.
-                if VoiceModel.sessionCommand(text) == .pause {
+                let command = VoiceModel.sessionCommand(text)
+                if command == .pause {
                     model.interruptComputerTurn()
-                } else {
-                    error = "I paused while speaking. Please repeat your request."
+                    return
                 }
-                return
+                // Cancellation still needs the normal stale-task checks
+                // and must revoke queued work, even during playback.
+                if command != .cancel {
+                    guard command != .confirm, command != .resume,
+                          conversationMic?.sustainedAfterCut == true,
+                          Self.distinctInterruption(text, playback: playbackWords) else {
+                        error = "I paused while speaking. Please repeat your request."
+                        return
+                    }
+                }
             }
             if heardDuringTask {
                 guard let previous = utteranceTask, model.task === previous,
@@ -376,6 +404,7 @@ final class ContinuousListener: ObservableObject {
         speakingSession = nil
         stopSpeaking()
         echoUntil = nil
+        playbackWords.removeAll()
         lastSpokenTask = nil
         lastPrompt = nil
         lastStage = nil

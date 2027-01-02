@@ -813,6 +813,17 @@ impl<'a> Session<'a> {
             && policy::routine_eligible(f, &plan.steps[i], c, plan.literal, self.opts.vision)
         {
             rows[0]["routine_eligible"] = json!(true);
+            // This is a transient cursor binding, never result evidence.
+            // No new observation or planner request is needed for display.
+            let step = &plan.steps[i];
+            if matches!(
+                step.op.as_str(),
+                "activate" | "select" | "select_tool" | "set_state"
+            ) && let Some(cursor) = self.current_guidance(f, step)
+                && c.is_some_and(|item| !item.visual && cursor["identity"] == item.id)
+            {
+                rows[0]["cursor"] = cursor;
+            }
         }
         self.prompt(kind, &f.scope, self.saved.receipts.len(), rows, reason, &[])?;
         if kind == "plan" {
@@ -1025,7 +1036,7 @@ impl<'a> Session<'a> {
             }
             if !self.opts.buttons
                 && last.url.is_empty()
-                && let Some(local) = compiler::window_action(goal, last)?
+                && let Some(local) = compiler::window_action(goal, last, self.opts.conversation)?
             {
                 return Ok(local);
             }

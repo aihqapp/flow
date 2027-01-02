@@ -153,7 +153,31 @@ final class FlowTask: ObservableObject {
     let redo: Bool?
     let browserSession: Bool
     let stack: UndoStack?
-    @Published private(set) var stage = Stage.review
+    @Published private(set) var stage = Stage.review {
+        didSet { if stage != .working, liveAction != nil { liveAction = nil } }
+    }
+    @Published private(set) var liveAction: ReviewRow?
+
+    // Only operation codes are suitable for a floating label. Unknown
+    // operations never expose app data, typed values or planner text.
+    nonisolated static func actionLabel(_ operation: String) -> String {
+        switch operation {
+        case "activate": return "Clicking"
+        case "select", "select_tool": return "Selecting"
+        case "set_state": return "Updating"
+        case "set_text": return "Typing"
+        case "point": return "Locating"
+        case "open_app", "navigate": return "Opening"
+        case "switch_app": return "Switching"
+        case "maximize": return "Resizing"
+        case "move_pointer": return "Moving"
+        case "scroll": return "Scrolling"
+        case "draw_rectangle": return "Drawing"
+        case "wait_for": return "Waiting"
+        case "read": return "Reading"
+        default: return "Working"
+        }
+    }
     @Published private(set) var status = ""
     @Published private(set) var steps = [String]()
     @Published private(set) var promptID = UUID()
@@ -165,6 +189,8 @@ final class FlowTask: ObservableObject {
     var permitsRoutine: ((FlowTask) -> Bool)?
     var routineStamp: [UInt32]?
     private(set) var verifiedSwitch: String?
+    var turnStarted = ContinuousClock.now
+    var continuesAfterLaunch = false
     var afterLaunch: ((FlowTask) -> Void)?
     var guidedElement: AXUIElement?
     var reference: DesktopConversation.Referent?
@@ -398,7 +424,14 @@ final class FlowTask: ObservableObject {
             if event.event == .progress, plan?.observe(event) == true { stack?.update(event) }
             return
         }
+        let previousRevision = plan?.revision
         guard plan?.observe(event) == true else { return invalid() }
+        // Keep the last action visible through the final readback. Only a
+        // verified terminal event may turn its cursor into a success pulse.
+        if let row = liveAction, event.event != .progress || previousRevision != plan?.revision ||
+            event.paused == true || (receipts.count >= row.ordinal && row.ordinal != plan?.total) {
+            liveAction = nil
+        }
         stack?.update(event)
         if plan?.interruptPending == true {
             if let pause = plan?.takeConversationPause() {
@@ -468,6 +501,7 @@ final class FlowTask: ObservableObject {
             promptID = UUID()
             stage = .working
             status = "Working…"
+            liveAction = review.rows.first
             runtime.send(decision)
             return
         }
@@ -516,6 +550,7 @@ final class FlowTask: ObservableObject {
     }
 
     func interruptConversationTurn() {
+        liveAction = nil
         guard plan != nil, [.working, .approval, .question].contains(stage) else { return }
         if plan?.interruptPending == true {
             plan?.pauseOnNextRevision()
@@ -620,6 +655,7 @@ final class FlowTask: ObservableObject {
     }
 
     private func interrupt() {
+        liveAction = nil
         guard !awaitingCleanup, cleanupWarning == nil else { return }
         awaitingCleanup = true
         runtime.interrupt { [weak self] receipt in
@@ -727,6 +763,10 @@ final class DesktopConversation {
     private(set) var expectedApp: TargetApp?
     private(set) var referent: Referent?
     private var history = [String]()
+    // A second distinct calculation makes an unqualified reference ambiguous.
+    // Only retain enough numeric evidence to tell those cases apart.
+    private var results = Set<Int64>()
+    var uniqueResult: Int64? { results.count == 1 ? results.first : nil }
     var correction: Task<Void, Never>?
 
     func invalidate(keepPending: Bool = false) {
@@ -761,6 +801,9 @@ final class DesktopConversation {
 
     func remember(_ task: FlowTask) {
         referent = Referent(task)
+        if task.cleanupWarning == nil, results.count < 2, let value = task.verifiedNumber {
+            results.insert(value)
+        }
         history += Self.effects(task)
         if history.count > 24 { history.removeFirst(history.count - 24) }
     }

@@ -246,7 +246,37 @@ final class ResultMark {
         return CFEqual(checked.element, element) && CFEqual(lastElement, element)
     }
 
-    private func current(_ mark: TaskGuidance) -> CGRect? {
+    func trackedElement(_ mark: TaskGuidance, at target: CGRect) async -> AXUIElement? {
+        await checkedHit(mark, at: target, revision: revision)?.element
+    }
+
+    // Keep the original display and geometry throughout the animation.
+    @MainActor struct Placement {
+        let screen: NSScreen
+        let primary: NSScreen
+        let room: CGRect
+        let target: CGRect
+        private let top: CGFloat
+
+        init?(_ anchor: CGRect) {
+            guard let main = NSScreen.screens.first else { return nil }
+            let box = CGRect(x: anchor.minX, y: main.frame.maxY - anchor.maxY,
+                             width: anchor.width, height: anchor.height)
+            guard let display = NSScreen.screens.first(where: { $0.visibleFrame.contains(box) }) else { return nil }
+            primary = main
+            top = main.frame.maxY
+            screen = display
+            room = display.visibleFrame
+            target = box
+        }
+
+        var current: Bool {
+            primary === NSScreen.screens.first && primary.frame.maxY == top &&
+                NSScreen.screens.contains(where: { $0 === screen }) && screen.visibleFrame == room
+        }
+    }
+
+    func current(_ mark: TaskGuidance) -> CGRect? {
         guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == mark.pid,
               let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                        kCGNullWindowID) as? [[String: Any]] else { return nil }
@@ -300,38 +330,34 @@ final class ResultMark {
             guard revision == token, Self.inputCounts() == stamp, current(mark) == anchor else { return }
             hit = await checkedHit(mark, at: anchor, revision: token)
         }
-        guard let original = hit,
-              let primary = NSScreen.screens.first else { return }
-        let target = CGRect(x: anchor.minX, y: primary.frame.maxY - anchor.maxY,
-                            width: anchor.width, height: anchor.height)
-        guard let screen = NSScreen.screens.first(where: { $0.visibleFrame.contains(target) }) else { return }
-        let room = screen.visibleFrame
+        guard let original = hit, let placement = Placement(anchor) else { return }
+        let target = placement.target, room = placement.room
         guard let rect = Self.placement(for: target, in: room, avoiding: sessionPanel?.frame) else { return }
-        let drawing = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel],
-                              backing: .buffered, defer: false)
-        drawing.level = .floating
-        drawing.hasShadow = false
-        drawing.hidesOnDeactivate = false
-        drawing.ignoresMouseEvents = true
-        drawing.isOpaque = false
-        drawing.backgroundColor = .clear
-        drawing.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
-        let arrow = ResultArrow(frame: NSRect(origin: .zero, size: rect.size))
-        arrow.label = mark.label
-        arrow.fromLeft = rect.maxX < target.minX
-        arrow.tip = target.midY - rect.minY
-        drawing.contentView = arrow
+        let drawing = ActionCursor.surface(rect)
+        if exporting {
+            // The media encoder expects the original arrow-only crop.
+            let arrow = ResultArrow(frame: NSRect(origin: .zero, size: rect.size))
+            arrow.label = mark.label
+            arrow.fromLeft = rect.maxX < target.minX
+            arrow.tip = target.midY - rect.minY
+            drawing.contentView = arrow
+        } else {
+            drawing.contentView = CursorArt(frame: rect, target: target, label: mark.label)
+        }
         panel = drawing
         guard current(mark) == anchor, Self.inputCounts() == stamp else { return hide() }
         drawing.orderFrontRegardless()
-        if drawing.isVisible { lastElement = original.element }
+        if drawing.isVisible {
+            lastElement = original.element
+            (drawing.contentView as? CursorArt)?.animate()
+        }
         expiry = Task { [weak self] in
             // Encoding may outlive an ordinary hint. Keep the same
             // identity and takeover checks running for the entire export.
             for _ in 0..<(exporting ? 140 : 50) {
                 do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
                 guard let self, Self.inputCounts() == stamp,
-                      screen.visibleFrame == room, primary === NSScreen.screens.first,
+                      placement.current,
                       self.sessionPanel?.frame.intersects(rect) != true,
                       let next = await self.checkedHit(mark, at: anchor, revision: token),
                       CFEqual(original.element, next.element), Self.inputCounts() == stamp else { break }
@@ -383,5 +409,173 @@ private final class ResultArrow: NSView {
         let rect = CGRect(x: 6, y: dy > 0 ? bounds.height - 32 : 2, width: bounds.width - 12, height: 30)
         (label as NSString).draw(in: rect, withAttributes: [.font: font, .foregroundColor: cyan,
             .strokeWidth: -3, .strokeColor: shadow, .paragraphStyle: paragraph])
+    }
+}
+
+/// Feedback only. Even a transparent window over the control would
+/// invalidate the controller's occlusion check, so point from beside it.
+@MainActor
+final class ActionCursor {
+    weak var sessionPanel: NSPanel?
+    private var panel: NSPanel?
+    var visible: Bool { panel?.isVisible == true }
+    var visiblePanel: NSPanel? { visible ? panel : nil }
+
+    fileprivate static func surface(_ frame: CGRect) -> NSPanel {
+        let drawing = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                              backing: .buffered, defer: false)
+        drawing.level = .floating
+        drawing.hasShadow = false
+        drawing.hidesOnDeactivate = false
+        drawing.ignoresMouseEvents = true
+        drawing.isOpaque = false
+        drawing.backgroundColor = .clear
+        drawing.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
+        return drawing
+    }
+
+    func show(_ rect: CGRect, label: String) {
+        hide()
+        guard !rect.isEmpty, !label.isEmpty,
+              let screen = NSScreen.screens.first(where: { $0.visibleFrame.contains(rect) }),
+              let area = ResultMark.placement(for: rect, in: screen.visibleFrame, avoiding: sessionPanel?.frame)
+        else { return }
+        let drawing = Self.surface(area)
+        let art = CursorArt(frame: area, target: rect, label: label)
+        drawing.contentView = art
+        panel = drawing
+        drawing.orderFrontRegardless()
+        art.animate()
+    }
+
+    func finish() {
+        guard let art = panel?.contentView as? CursorArt else { return hide() }
+        art.animate(completed: true) { [weak self, weak art] in
+            if self?.panel?.contentView === art { self?.hide() }
+        }
+    }
+
+    func hide() {
+        panel?.orderOut(nil)
+        panel = nil
+    }
+}
+
+private final class CursorArt: NSView {
+    private let label: String
+    private let edge: CGFloat
+    private let center: CGFloat
+    private let direction: CGFloat
+    private let halfHeight: CGFloat
+    private var progress: CGFloat = 1
+    private var completed = false
+    private var motion: Task<Void, Never>?
+
+    init(frame: CGRect, target: CGRect, label: String) {
+        self.label = label
+        let left = frame.maxX < target.minX
+        edge = left ? frame.width - 2 : 2
+        direction = left ? -1 : 1
+        center = target.midY - frame.minY
+        halfHeight = min(17, target.height / 2)
+        super.init(frame: CGRect(origin: .zero, size: frame.size))
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func animate(completed: Bool = false, then done: (() -> Void)? = nil) {
+        motion?.cancel()
+        self.completed = completed
+        let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        progress = still ? 1 : 0
+        needsDisplay = true
+        guard !still || completed else { return }
+        let start = ContinuousClock.now
+        let duration = Duration.milliseconds(completed ? 380 : 125)
+        motion = Task { [weak self] in
+            repeat {
+                do { try await Task.sleep(for: still ? duration : .milliseconds(16)) } catch { return }
+                guard let self, self.window?.isVisible == true else { return }
+                self.progress = min(1, start.duration(to: .now) / duration)
+                self.needsDisplay = true
+            } while (self?.progress ?? 1) < 1
+            done?()
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let accent = completed ? NSColor(srgbRed: 0.13, green: 0.72, blue: 0.52, alpha: 1)
+                               : NSColor(srgbRed: 0.48, green: 0.32, blue: 0.95, alpha: 1)
+        let vertical: CGFloat = center > bounds.midY ? -1 : 1
+        func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+            NSPoint(x: edge + direction * x, y: center + vertical * y)
+        }
+        let shadow = NSShadow()
+        shadow.shadowBlurRadius = 4
+        shadow.shadowOffset = NSSize(width: 0, height: -1)
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.45)
+        shadow.set()
+
+        // A fixed edge cue identifies the target even before the glide ends.
+        let cue = NSBezierPath()
+        cue.move(to: point(0, -halfHeight))
+        cue.line(to: point(0, halfHeight))
+        cue.lineCapStyle = .round
+        cue.lineWidth = 3
+        accent.setStroke()
+        cue.stroke()
+
+        let remaining: CGFloat = completed ? 0 : pow(1 - progress, 3)
+        let x = 5 + remaining * 20
+        let y = remaining * 3
+        if remaining > 0 {
+            for i in 1...4 {
+                let d = CGFloat(i)
+                let dot = point(x + 16 + d * 5, y + 7 - d)
+                accent.withAlphaComponent((1 - d / 5) * min(1, remaining * 6)).setFill()
+                NSBezierPath(ovalIn: NSRect(x: dot.x - 2, y: dot.y - 2, width: 4, height: 4)).fill()
+            }
+        }
+        let arrow = NSBezierPath()
+        arrow.move(to: point(x, y))
+        arrow.line(to: point(x + 21, y + 5))
+        arrow.line(to: point(x + 12, y + 10))
+        arrow.line(to: point(x + 7, y + 19))
+        arrow.close()
+        arrow.lineJoinStyle = .round
+        arrow.lineWidth = 1.6
+        accent.setFill()
+        arrow.fill()
+        NSColor.white.setStroke()
+        arrow.stroke()
+
+        let text = (completed ? "Verified" : label) as NSString
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+            .foregroundColor: NSColor.white, .paragraphStyle: style
+        ]
+        let width = min(bounds.width - 62, ceil(text.size(withAttributes: attributes).width) + 26)
+        let anchor = point(52, 24)
+        let chip = CGRect(x: direction > 0 ? anchor.x : anchor.x - width,
+                          y: anchor.y - 13, width: width, height: 26)
+        let pill = NSBezierPath(roundedRect: chip, xRadius: 13, yRadius: 13)
+        NSColor(calibratedWhite: 0.09, alpha: 0.96).setFill()
+        pill.fill()
+        NSShadow().set()
+        NSColor.white.withAlphaComponent(0.25).setStroke()
+        pill.stroke()
+        text.draw(in: chip.insetBy(dx: 12, dy: 5), withAttributes: attributes)
+        if completed && progress < 1 {
+            let radius = 4 + 15 * progress
+            let origin = point(6, 4)
+            let ring = NSBezierPath(ovalIn: CGRect(x: origin.x - radius, y: origin.y - radius,
+                                                    width: radius * 2, height: radius * 2))
+            accent.withAlphaComponent(1 - progress).setStroke()
+            ring.lineWidth = 2
+            ring.stroke()
+        }
     }
 }

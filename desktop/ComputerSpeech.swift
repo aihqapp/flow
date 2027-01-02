@@ -74,6 +74,15 @@ final class ComputerSpeech {
     private var classified = 0
     private var active = false
 
+    // Count only VAD-positive samples captured after playback was cut
+    // and its short acoustic tail. Queued classifier frames can predate
+    // the cut, so use the tap's sample clock at onset as the boundary.
+    private var tailEnd = 0
+    private var voicedAfterTail = 0
+    var sustainedAfterCut: Bool {
+        meter.rate > 0 && voicedAfterTail >= meter.rate / 8
+    }
+
     // Empty only idle pre-roll. Never truncate a turn in progress.
     func discardPlaybackTail() -> Bool {
         guard !active, pending == nil, !audio.possibleSpeech, !audio.triggered else { return false }
@@ -157,6 +166,8 @@ final class ComputerSpeech {
     private func onset() {
         guard !active else { return }
         active = true
+        tailEnd = meter.samples + meter.rate * 240 / 1000
+        voicedAfterTail = 0
         if pending != nil {
             pending = nil
             bridge.cancel()
@@ -185,6 +196,7 @@ final class ComputerSpeech {
             if speech {
                 meter.latest = max(meter.latest, classified)
                 onset()
+                voicedAfterTail += min(block.count, max(0, classified - tailEnd))
                 guard session == id else { return }
             }
             let before = audio.triggered
