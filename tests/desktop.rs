@@ -705,6 +705,24 @@ fn after_playback_requires_voice_chat_before_contacting_the_engine() {
     }
 }
 
+// A parallel fork can briefly inherit the writable descriptor of a fixture
+// copy before exec closes it. Retry only a refused spawn, never a child that
+// started, and propagate a persistent error with its original OS details.
+fn spawn_bundle_fixture(command: &mut Command) -> Child {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match command.spawn() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            result => return result.unwrap(),
+        }
+    }
+}
+
 // The fixture runs under the engine's bundle filename. No installed app or
 // personal discovery document participates in this test.
 #[test]
@@ -715,7 +733,8 @@ fn bundled_capture_checks_the_sibling_process_before_authentication() {
         let bin = executable.parent().unwrap();
         with_host(&[HEALTH, CAPS, START, FINISH], |root, _| {
             let start = |path: &Path| {
-                let mut child = Command::new(path)
+                let mut command = Command::new(path);
+                command
                     .arg("desktop")
                     .env_clear()
                     .env("HOME", root)
@@ -724,9 +743,8 @@ fn bundled_capture_checks_the_sibling_process_before_authentication() {
                     .env("FLOW_ENGINE_PATH", &executable)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
+                    .stderr(Stdio::piped());
+                let mut child = spawn_bundle_fixture(&mut command);
                 send(&mut child, json!({"op":"record"}));
                 child
             };
@@ -754,12 +772,17 @@ fn bundled_capture_checks_the_sibling_process_before_authentication() {
     script(&other, "FlowVoice", "exit 1");
     let engine = executable_path(&bin, "FlowVoice");
     fs::copy(executable, &engine).unwrap();
-    let result = Command::new(engine)
+    let mut command = Command::new(engine);
+    command
         .args([
             "--exact",
             "bundled_capture_checks_the_sibling_process_before_authentication",
         ])
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let result = spawn_bundle_fixture(&mut command)
+        .wait_with_output()
         .unwrap();
     assert!(
         result.status.success(),
