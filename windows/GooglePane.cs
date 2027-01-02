@@ -18,6 +18,7 @@ namespace Flow {
         Map previous;
         DateTime nextCheck;
         bool syncing;
+        internal event Action TotalsUpdated;
         const string ResumeKey="workspace-sync-v1";
         string generation;
         static bool CurrentGrant(Map opt,string key,string token) {
@@ -166,11 +167,13 @@ namespace Flow {
             if(!write) verified=null;
             RefreshLink();
             var stop=work.Token;
+            bool updated=false;
             if(!write) status.Text=path==null ? "Checking read-only access…" : "Finish sign-in in your browser…";
             try {
                 string result=null;
                 await Task.Run(()=>Exclusive(()=>result=Run(path,write,stop)));
                 stop.ThrowIfCancellationRequested();
+                updated=write && result!=null;
                 if(result!=null) status.Text=result+" · "+DateTime.Now.ToShortTimeString();
             } catch(Exception e) {
                 syncing=false;
@@ -181,6 +184,7 @@ namespace Flow {
                 work.Dispose(); work=null;
                 RefreshLink();
                 if(syncing&&linked) timer.Start();
+                if(updated && TotalsUpdated!=null) TotalsUpdated();
             }
         }
         static string Identity(Map session) {
@@ -231,6 +235,7 @@ namespace Flow {
             plan.CarryStyles((Map)state["baseline"]);
             plan.IncludePrompts((Map)Bridge.Get(state,"prompts")??new Map());
             if(previous!=null && GoogleSync.Equal(previous,plan.Local) && DateTime.UtcNow<nextCheck) return null;
+            IncludeAccuracy(state,key);
             plan.IncludeUsage(state,key);
             Save(key,state);
             plan.Exchange(Connect(session,stop),state,stop,local=>Save(key+"-backup",local));

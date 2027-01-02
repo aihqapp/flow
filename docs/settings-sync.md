@@ -65,6 +65,21 @@ identities and synthetic settings, prompts and usage. It removes its test
 files and compares the original version listing. The fixture is compiled
 separately and never shipped in Flow.
 
+The live fixture interrupts the second device after publication and before
+applying its patch. Retrying must find the same replica, restore the target,
+and count the contribution once. The test uses an in-memory settings host.
+
+### Windows Home
+
+Choose **Home** in the workspace for this PC's retained dictation counts,
+time saved at your typing speed, and a separate view of the last synced
+account totals. These views overlap. The optional **Voice accuracy lab**
+scores the same five English sentences as the Mac. Captures use the private
+Ask path. Only a completed score and its timestamp are eligible to sync,
+and only under the account authorization active when the score is saved.
+The latest measurement wins, even if it has a lower score. The lab switch
+and the test text remain local.
+
 ## Setup and everyday use on Mac
 
 1. Open the account control beside the bell in the top right of any pane. If necessary,

@@ -80,6 +80,12 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**Windows 0.1.23.** The standalone WinForms fixture passed edit, read,
+toggle, selection, stale state, replay, cancellation and password rejection
+after requesting activation when shown. It still requires the fixture's
+own root window to be in front. This does not qualify a continuous spoken
+session across real applications.
+
 **Windows 0.1.20 development build.** The local desktop fixture passed
 direct selection by explicit process name without prior window selection,
 a nine-step floating workflow, follow-ups, a unique control search and

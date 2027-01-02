@@ -29,7 +29,11 @@ namespace Flow {
                 .Select(c=>Tuple.Create(Convert.ToInt64(c["words"]),Convert.ToInt64(c["audioMs"]))).Distinct().ToArray();
             Check(legacy.Length<=1);
             if(legacy.Length==1) { words+=legacy[0].Item1; audio+=legacy[0].Item2; }
-            return new Map {{"words",words},{"audioMs",audio},{"dictations",dictations},{"day",today},{"today",daily}};
+            var totals=new Map {{"words",words},{"audioMs",audio},{"dictations",dictations},{"day",today},{"today",daily}};
+            Map accuracy=null;
+            foreach(var copy in copies) accuracy=LatestAccuracy(accuracy,(Map)Bridge.Get(copy,"accuracy"));
+            if(accuracy!=null) totals["accuracy"]=ScoreOnly(accuracy);
+            return totals;
         }
     }
     internal sealed partial class GooglePane {

@@ -37,9 +37,11 @@ namespace Flow {
         readonly ContentControl view = new ContentControl { HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch };
         readonly GooglePane google = new GooglePane();
         readonly ScrollViewer syncView = new ScrollViewer { VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
-        readonly Button askTab, computerTab, googleTab;
+        readonly HomePane home;
+        readonly Button homeTab, askTab, computerTab, googleTab;
         Workspace() {
             syncView.Content=google;
+            home=new HomePane(google);
             Width=1060; Height=800; MinWidth=760; MinHeight=570;
             MaxHeight=SystemParameters.WorkArea.Height;
             WindowStartupLocation=WindowStartupLocation.CenterScreen;
@@ -47,9 +49,10 @@ namespace Flow {
             Background=Kit.Color("#FAFAFA"); Foreground=Kit.Color("#202728");
             var root = new DockPanel { Margin=new Thickness(20,12,20,16) };
             askTab=Kit.Btn("Ask",()=>Open("ask"));
+            homeTab=Kit.Btn("Home",()=>Open("home"));
             computerTab=Kit.Btn("Computer Use",()=>Open("computer"));
             googleTab=Kit.Btn("Google sync",()=>Open("google"));
-            var nav=Kit.Row(Kit.Label("Flow   ",22,true),askTab,computerTab,googleTab);
+            var nav=Kit.Row(Kit.Label("Flow   ",22,true),homeTab,askTab,computerTab,googleTab);
             Loaded+=delegate { google.Resume(); };
             nav.Margin = new Thickness(0,0,0,12);
             DockPanel.SetDock(nav,Dock.Top);
@@ -76,12 +79,14 @@ namespace Flow {
             if (!resume) Dispatcher.BeginInvoke(new Action(ask.Stop));
         }
         void Open(string mode) {
-            bool chat = mode=="ask", settings=mode=="google", control=!chat&&!settings;
+            bool chat = mode=="ask", settings=mode=="google", control=mode=="computer"||mode=="float";
             if (control && computer.IsFloating) { computer.Float(); return; }
-            Title=chat?"Flow Ask":settings?"Flow Google sync":"Flow Computer Use";
+            Title=chat?"Flow Ask":settings?"Flow Google sync":control?"Flow Computer Use":"Flow Home";
             if(view.Content==computer && !control) computer.Stop();
             if(view.Content==ask && !chat) ask.Stop();
-            view.Content=chat?(object)ask:settings?(object)syncView:computer;
+            view.Content=chat?(object)ask:settings?(object)syncView:control?(object)computer:home;
+            homeTab.FontWeight=mode=="home"?FontWeights.Bold:FontWeights.Normal;
+            homeTab.Background=mode=="home"?Kit.Color("#D7EEE8"):Brushes.White;
             askTab.FontWeight=chat?FontWeights.Bold:FontWeights.Normal;
             computerTab.FontWeight=control?FontWeights.Bold:FontWeights.Normal;
             googleTab.FontWeight=settings?FontWeights.Bold:FontWeights.Normal;
@@ -95,7 +100,7 @@ namespace Flow {
         }
         [STAThread]
         public static int Main(string[] args) {
-            string[] modes={"ask","computer","float","google"};
+            string[] modes={"ask","computer","float","google","home"};
             int index=args.Length==1 ? Array.IndexOf(modes,args[0]) : -1;
             if(index<0) return 2;
             string identity=WindowsIdentity.GetCurrent().User.Value+"|"+AppDomain.CurrentDomain.BaseDirectory+"|"+Environment.GetEnvironmentVariable("FLOW_DATA_DIR");

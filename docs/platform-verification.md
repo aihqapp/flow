@@ -40,7 +40,7 @@ checks the linked executable's reserve. Physical input remains a separate test.
 | Complete floating conversation and general app actions | FAIL | NOT TESTED | FAIL |
 | Live Codex synthetic visual recognition and planning | PASS x64 | NOT TESTED | NOT TESTED |
 | Live Drive v2 round trip and AI preview | PASS synthetic profiles and text | BLOCKED opt-in | BLOCKED opt-in |
-| Home and usage workspace UI | FAIL | NOT TESTED | FAIL |
+| Home and usage workspace UI | PASS local and synced totals | NOT TESTED | FAIL |
 | Reviewed native button, stale approval and sensitive targets | PASS limited Win32 fixture | NOT TESTED | FAIL no controller |
 | Browser helper with disposable local pages | PASS visible Chromium | NOT TESTED | NOT TESTED |
 | Open-ended autonomous workflows, general keyboard and mouse actions and cross-app floating follow-ups | FAIL | NOT TESTED | FAIL |
@@ -67,6 +67,19 @@ Unix retains process groups and Unix file identities. Linux has no hardware
 takeover signal in the shared controller. Do not rely on unattended input. Windows x64 uses
 Vulkan, Windows ARM64 uses CPU decoding. Linux input depends on the compositor,
 portal and clipboard support. The unified product has no computer-plans flag.
+
+## Windows 0.1.23
+
+The per-user upgrade retained the encrypted settings and sync checkpoint.
+The workspace resumed sync, and Home displayed local usage and the last
+account totals separately. The standalone controls test passed on an
+interactive desktop with the foreground guard in place. When Windows
+withholds focus, activate the fixture title bar before the test timeout.
+
+Run `scripts/windows-home-smoke.ps1 LAYOUT` in Windows PowerShell STA for
+daily rollover, saved time and the five-sentence accuracy score. The schema
+test checks latest-score selection and retry without a second contribution.
+Physical speech and live Mac-to-Windows convergence need separate acceptance.
 
 ## Reproduce
 

@@ -361,6 +361,9 @@ namespace Flow {
             return after;
         }
         internal void Exchange(GoogleDrive drive,Map state,CancellationToken stop,Action<Map> backup) {
+            ExchangeWithHost(drive,state,stop,backup,Settings);
+        }
+        internal void ExchangeWithHost(GoogleDrive drive,Map state,CancellationToken stop,Action<Map> backup,Func<Map,Map> host) {
             var versions=drive.List();
             var records=versions.Keys.ToDictionary(k=>k,k=>drive.Fetch(k));
             Merge((string)state["device"],(Map)state["baseline"],records);
@@ -372,7 +375,7 @@ namespace Flow {
             var totals=Totals(proposed);
             versions=VerifySnapshot(drive,versions,records);
             stop.ThrowIfCancellationRequested();
-            if(Publish||Patch.Count>0) Check(Unchanged());
+            if(Publish||Patch.Count>0) Check(Unchanged(host(null)));
             if(Publish) {
                 Check(FileId!=null || versions.Count<64);
                 stop.ThrowIfCancellationRequested();
@@ -388,11 +391,11 @@ namespace Flow {
             if(Patch.Count>0) {
                 stop.ThrowIfCancellationRequested();
                 VerifySnapshot(drive,versions,records);
-                Check(Unchanged());
+                Check(Unchanged(host(null)));
                 backup(Backup());
                 stop.ThrowIfCancellationRequested();
-                if(patch.Count>0) Settings(patch);
-                var applied=new GoogleSync(Settings());
+                if(patch.Count>0) host(patch);
+                var applied=new GoogleSync(host(null));
                 Check(Equal(HostOnly(Target),applied.Local));
             }
             if(Prompts!=null) state["prompts"]=Target.Where(p=>IsPrompt(p.Key)).ToDictionary(p=>p.Key.Substring(7),p=>p.Value);

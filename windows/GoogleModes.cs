@@ -139,8 +139,8 @@ namespace Flow {
             if(reorder) changes[Modes]=Strings(Target["modeOrder"]).Select(n=>ApplyMode("mode/"+n)).ToArray();
             return changes;
         }
-        bool Unchanged() {
-            var fresh=new GoogleSync(Settings());
+        bool Unchanged(Map report) {
+            var fresh=new GoogleSync(report);
             fresh.MigrateStyles=MigrateStyles;
             fresh.CarryStyles(Prior);
             return Equal(HostOnly(Local),fresh.Local) && Equal(originals,fresh.originals);

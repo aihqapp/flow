@@ -15,8 +15,10 @@ using System.Runtime.InteropServices;
 using Flow;
 
 class Fixture {
-    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    const string Caption = "Flow controls fixture";
+    static bool InFront() { return h != IntPtr.Zero && GetAncestor(GetForegroundWindow(), 2) == h; }
     static IntPtr h;
     static NativeControl Get(string name) { return NativeControls.List(h, () => true).Single(c => c.Label == name); }
     static void MustReject(Action action) {
@@ -29,7 +31,12 @@ class Fixture {
     }
     [STAThread] static void Main(string[] args) {
         if (args.Length > 0) {
-            var form = new Form { Text="Flow controls fixture", Height=380, Width=410, TopMost=true };
+            var form = new Form { Text=Caption, Height=380, Width=410, TopMost=true };
+            // Request activation once from the UI thread after showing the form.
+            // A background test runner cannot grant itself foreground rights.
+            form.Shown += delegate { form.Activate(); };
+            form.Controls.Add(new Label { Left=10, Top=302, Width=365, Height=36,
+                Text="If inactive, click this title bar once to start. Leave the controls untouched." });
             var edit = new TextBox { Left=10, Top=10, Width=250, AccessibleName="Draft" };
             var check = new CheckBox { Left=10, Top=60, Text="Enabled" };
             var list = new ListBox { Left=10, Top=100, Width=180, Height=80 };
@@ -51,11 +58,17 @@ class Fixture {
         var app = Process.Start(Application.ExecutablePath, "fixture");
         try {
 
-            for (int i=0; i<50 && h==IntPtr.Zero; i++) { Thread.Sleep(100); app.Refresh(); h=app.MainWindowHandle; }
+            for (int i=0; i<50 && h==IntPtr.Zero; i++) {
+                Thread.Sleep(100);
+                app.Refresh();
+                if (app.HasExited) throw new Exception("Fixture exited before showing its window");
+                if (app.MainWindowTitle == Caption) h=app.MainWindowHandle;
+            }
             if (h==IntPtr.Zero) throw new Exception("Fixture unavailable");
-            SetForegroundWindow(h);
-            for(int i=0; i<300 && h!=GetForegroundWindow();i++) Thread.Sleep(100);
+            if (!InFront()) Console.WriteLine("Click the Flow controls fixture title bar once within 30 seconds.");
+            for(int i=0; i<300 && !InFront() && !app.HasExited;i++) Thread.Sleep(100);
             Thread.Sleep(70);
+            if (app.HasExited || !InFront()) throw new Exception("Fixture did not retain foreground. Rerun on an unlocked, interactive desktop and activate the fixture.");
             MustReject(() => NativeControls.List(IntPtr.Zero, () => true));
             if (NativeControls.List(h, () => true).Any(item => item.Label == "Disabled" || item.Label == "Repeated"))
                 throw new Exception("Disabled or ambiguous control exposed");

@@ -8,6 +8,30 @@ namespace Flow {
         // Reset on account transition so one account never imports another
         // account's retained work, even if a network exchange fails.
         const string UsageOwner="usage-owner-v1";
+        const string AccuracyKey="home-accuracy-v1";
+        Map isolatedScore;
+        internal Map LocalAccuracy() {
+            if(isolated) return isolatedScore;
+            var local=Load(AccuracyKey);
+            return local==null ? null : (Map)Bridge.Get(local,"score");
+        }
+        internal void SaveAccuracy(int percent) {
+            if(percent<0 || percent>100) throw new ArgumentOutOfRangeException("percent");
+            var score=new Map {{"percent",percent},{"measuredAt",DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}};
+            if(isolated) { isolatedScore=score; return; }
+            var data=new Map {{"score",score}};
+            // Bind this measurement to the authorization active at completion.
+            // An offline test must not later upload to a newly linked account.
+            if(syncing && verified!=null && generation!=null) {
+                data["owner"]=verified;
+                data["generation"]=generation;
+            }
+            Save(AccuracyKey,data);
+        }
+        void IncludeAccuracy(Map state,string key) {
+            var local=Load(AccuracyKey);
+            if(CurrentGrant(local,key,generation)) state["accuracy"]=local["score"];
+        }
         internal static void ResetUsageOwner() { Save(UsageOwner,new Map {{"owner",""}}); }
         internal static long UsageFloor(string key) {
             var owner=Load(UsageOwner);
@@ -36,6 +60,10 @@ namespace Flow {
         // Persist the cursor together with its counts before any network
         // mutation. Retrying a failed upload reuses the local snapshot.
         internal void AddUsage(Map state,Map delta) {
+            var next=AccumulateUsage(state,delta);
+            if(next.ContainsKey("accuracy") || Convert.ToInt64(((Map)next["total"])["dictations"])!=0) contribution=next;
+        }
+        static Map AccumulateUsage(Map state,Map delta) {
             var prior=(Map)Bridge.Get(state,"localUsage");
             var day=Count(delta,"day",2932896);
             // The cursor and all other host metadata are local only.
@@ -51,12 +79,23 @@ namespace Flow {
                 if(Convert.ToInt64(prior["day"])==day)
                     next["today"]=Sum((Map)prior["today"],(Map)next["today"]);
             }
+            var accuracy=(Map)Bridge.Get(state,"accuracy");
+            if(prior!=null) accuracy=LatestAccuracy(accuracy,(Map)Bridge.Get(prior,"accuracy"));
+            if(accuracy!=null) next["accuracy"]=ScoreOnly(accuracy);
             Usage(next);
             state["usageSince"]=Count(delta,"since",253402300799999L);
             state["usageId"]=Count(delta,"id",Int64.MaxValue);
-            if(Convert.ToInt64(((Map)next["total"])["dictations"])==0) return;
-            contribution=next;
-            state["localUsage"]=next;
+            if(accuracy!=null || Convert.ToInt64(((Map)next["total"])["dictations"])!=0) state["localUsage"]=next;
+            return next;
+        }
+        static Map LatestAccuracy(Map current,Map candidate) {
+            if(candidate==null) return current;
+            return current==null || Convert.ToInt64(candidate["measuredAt"])>Convert.ToInt64(current["measuredAt"])
+                ? candidate : current;
+        }
+        static Map ScoreOnly(Map score) {
+            return new Map {{"percent",Count(score,"percent",100)},
+                {"measuredAt",Count(score,"measuredAt",253402300799999L,1)}};
         }
         void MergeUsage(Map remote) {
             if(contribution==null) {
@@ -64,7 +103,9 @@ namespace Flow {
                 return;
             }
             if(remote!=null) {
-                Check(Object.Equals(remote["source"],contribution["source"]) && !remote.ContainsKey("accuracy"));
+                Check(Object.Equals(remote["source"],contribution["source"]));
+                var latest=LatestAccuracy((Map)Bridge.Get(remote,"accuracy"),(Map)Bridge.Get(contribution,"accuracy"));
+                if(latest!=null) contribution["accuracy"]=ScoreOnly(latest);
                 var previous=(Map)remote["total"];
                 var current=(Map)contribution["total"];
                 foreach(var field in new[]{"words","audioMs","dictations"})

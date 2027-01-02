@@ -98,3 +98,25 @@ if($local.source -ne $source -or $local.total.words -ne 24 -or $local.today.word
     throw 'Incorrect Windows totals after date rollover'
 }
 'PASS Windows usage contribution, stable source, private cursor, idempotent replay and day rollover'
+
+# A completed reading is a contribution even before the first dictation.
+$ledger=$parse.Invoke($null,@('{"accuracy":{"percent":97,"measuredAt":1700000000001,"transcript":"must stay local"}}'))
+$records.Clear()
+function Submit-Score {
+    $candidate=$sync.GetConstructors($instance)[0].Invoke(@($report))
+    $null=$sync.GetMethod('AddUsage',$instance).Invoke($candidate,@($ledger,$parse.Invoke($null,@($emptyDelta))))
+    $null=$sync.GetMethod('Merge',$instance).Invoke($candidate,@($a,$base,$records))
+    $out=$sync.GetField('Outgoing',$instance).GetValue($candidate)
+    if ($out.usage.Count -ne 5 -or $out.usage.accuracy.Count -ne 2 -or $out.usage.total.dictations -ne 0) {
+        throw 'Unexpected accuracy payload'
+    }
+    $records['windows']=$out
+    $null=$audit.Invoke($null,@($records))
+    return $sync.GetField('Publish',$instance).GetValue($candidate)
+}
+if (!(Submit-Score) -or (Submit-Score)) { throw 'Accuracy-only publication or retry failed' }
+$records['mac']=$parse.Invoke($null,@($first.Replace($a,$b).Replace('1700000000000','1700000000002')))
+if ($totals.Invoke($null,@($records)).accuracy.percent -ne 99) { throw 'Newer Mac score missed' }
+$ledger.accuracy=$parse.Invoke($null,@('{"percent":84,"measuredAt":1700000000003}'))
+if (!(Submit-Score) -or $totals.Invoke($null,@($records)).accuracy.percent -ne 84) { throw 'Newer Windows score missed' }
+'PASS score-only sync, idempotent replay and latest Mac or Windows measurement'

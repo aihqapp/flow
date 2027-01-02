@@ -35,6 +35,46 @@ namespace Flow {
             internal bool sound;
             internal string prompt;
             internal string file;
+            Map Host(Map patch) {
+                if(patch!=null) {
+                    Require(patch.Count==1 && patch.ContainsKey("sound_effects"));
+                    sound=(bool)patch["sound_effects"];
+                }
+                var setting=new Map {{"key","sound_effects"},{"available",true},{"writable",true},{"value",sound}};
+                return new Map {{"settings",new object[]{setting}}};
+            }
+            // Interrupt after publication, before applying the restored settings
+            // or saving the baseline. Retry with the same identity and counts.
+            internal void Recover(GoogleDrive drive) {
+                Require(drive.Name.StartsWith("flow-test-") && file==null && !sound);
+                var state=new Map {{"device",Id},{"baseline",baseline}};
+                for(int i=0;i<2;i++) {
+                    var sync=new GoogleSync(Host(null));
+                    sync.IncludePrompts(new Map());
+                    var count=i==0 ? 1 : 0;
+                    var delta=new Map {{"dictations",count},{"words",3*count},{"audioMs",900*count}};
+                    sync.AddUsage(usage,new Map {{"since",12},{"id",1},{"day",42},{"total",delta},{"today",delta}});
+                    bool backed=false;
+                    try {
+                        sync.ExchangeWithHost(drive,state,CancellationToken.None,original=>{
+                            Require(!(bool)original["sound_effects"]);
+                            backed=true;
+                            if(i==0) throw new OperationCanceledException();
+                        },Host);
+                        Require(i==1 && backed && !sync.Publish && sound);
+                    } catch(OperationCanceledException) {
+                        Require(i==0 && backed && sync.Publish && !sound && ((Map)state["baseline"]).Count==0);
+                    }
+                    var id=drive.ListNamed(drive.Name).Keys.Single(k=>Required(drive.Fetch(k),"device")==Id);
+                    Require(file==null || file==id);
+                    file=id;
+                    Require(GoogleSync.Equal(drive.Fetch(file),sync.Outgoing));
+                }
+                baseline=(Map)state["baseline"];
+                prompt=(string)((Map)state["prompts"])["Test"];
+                Require(Convert.ToInt64(((Map)state["usage"])["dictations"])==2);
+                Console.WriteLine("PASS exchange recovery after publish, backup, host readback and single contribution");
+            }
             internal void Sync(GoogleDrive drive,bool stable=false) {
                 var current=drive.ListNamed(drive.Name);
                 var records=current.Keys.ToDictionary(id=>id,id=>drive.Fetch(id));
@@ -77,7 +117,7 @@ namespace Flow {
                 var prior=production.List();
                 Require(!prior.Keys.Intersect(drive.ListNamed(drive.Name).Keys).Any() && drive.ListNamed(drive.Name).Count==0);
                 try {
-                    a.Sync(drive); b.Sync(drive);
+                    a.Sync(drive); b.Recover(drive);
                     Require(b.sound && b.prompt==a.prompt);
                     b.sound=false; b.prompt="Synthetic two";
                     b.Sync(drive); a.Sync(drive);
@@ -103,8 +143,11 @@ namespace Flow {
                     Require(snapshot.Count==2 && snapshot.SequenceEqual(drive.ListNamed(drive.Name)));
                     Console.WriteLine("PASS Drive create, restore, reverse edit, deletion revision, usage totals and stable repeat");
                 } finally {
-                    foreach(var d in new[]{a,b})
-                        if(d.file!=null && !prior.ContainsKey(d.file)) drive.DeleteCreated(d.file,d.Id);
+                    foreach(var id in drive.ListNamed(drive.Name).Keys) {
+                        var device=Required(drive.Fetch(id),"device");
+                        Require(!prior.ContainsKey(id) && (device==a.Id || device==b.Id));
+                        drive.DeleteCreated(id,device);
+                    }
                     Require(drive.ListNamed(drive.Name).Count==0);
                     Require(prior.SequenceEqual(production.List()));
                     Console.WriteLine("PASS disposable records removed and original record versions unchanged");
