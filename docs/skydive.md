@@ -80,6 +80,15 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**Windows 0.1.27 development build.** On 2 January the user chose
+automatic listening after interruption while Hands-free remains enabled.
+A generated WAV interrupted a running focus sequence between disposable
+apps. Flow stopped switching, detected quiet, released the meter and
+recognized a fresh “Pause listening” without a click. Stop, uncheck and
+typed takeover also prevented rearm in separate runs. The interrupted
+audio is discarded. Next repeat with a real microphone, a correction
+and Calculator-to-Notes. Voice takeover during playback is still open.
+
 **Windows 0.1.26 development build.** The floating fixture switched to
 a named WinForms app, inspected its controls, switched to a named WPF
 app, inspected that app and returned to the first window. A separate

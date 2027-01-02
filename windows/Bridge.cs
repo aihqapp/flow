@@ -115,16 +115,18 @@ namespace Flow {
 
     public static class Voice {
         static SpeechSynthesizer speaker;
-        internal static Session WatchSpeech(Action ready, Action onset, Action<string> ended) {
+        internal static Session WatchSpeech(Action ready, Action onset, Action<string, bool> ended) {
+            bool quiet = false;
             string failure = null;
             return Bridge.Run(new {op="watchspeech"}, e => {
                 switch (Bridge.Text(e,"event")) {
                     case "ready": ready(); break;
                     case "speech": onset(); break;
+                    case "closed": quiet = true; break;
                     case "timeout": failure = "Speech interruption timed out."; break;
                     case "error": failure = Bridge.Text(e,"text"); break;
                 }
-            }, reason => ended(failure ?? reason));
+            }, reason => ended(failure ?? reason, quiet && failure == null && reason == null));
         }
         public static Session Record(bool autoFinish, Action<string> result, Action<string> error, bool afterPlayback = false) {
             Stop();

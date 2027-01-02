@@ -68,6 +68,24 @@ takeover signal in the shared controller. Do not rely on unattended input. Windo
 Vulkan, Windows ARM64 uses CPU decoding. Linux input depends on the compositor,
 portal and clipboard support. The unified product has no computer-plans flag.
 
+## Windows 0.1.27
+
+With Hands-free enabled, speak to interrupt an active floating Windows
+apps workflow. The meter discards the interruption. Pause until Flow
+shows Listening, then speak a fresh instruction. The meter requires
+600 ms of continuous quiet and a successful capture release. Loss of
+permission, microphone or session, physical takeover and a typed draft
+must not restart recording. Stop or uncheck Hands-free to disarm it.
+During reply playback use Talk instead. This is not echo cancellation.
+
+PASS generated audio during a disposable two-window focus sequence.
+The workspace stopped switching, automatically listened and recognized
+“Pause listening”. Typing, Stop and unchecking prevented a pending restart
+in separate runs. Physical room noise and headset behavior are NOT TESTED.
+Try “Actually, return to app FixtureMessage then list controls in it”
+after switching between the generated apps. An ambiguous reference needs
+clarification. Home and Google sync behavior are unchanged.
+
 ## Windows 0.1.26
 
 The local Home preview checks retention, cancellation and sensitive content

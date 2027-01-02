@@ -234,13 +234,19 @@ namespace Flow
         void DesktopCommand(string command) {
             if (!Apps || !VisibleSession() || stage != Stage.Idle) return;
             if (command.Length > 4096) { DesktopClarify("Use at most 4,096 characters."); return; }
+            var correction = IsFloating ? Correction(command) : null;
+            var workflow = correction ?? command;
             var window = windows.SelectedItem as DesktopWindow;
-            if (window == null && !(IsFloating && NamedFocus(Clauses(command)[0])!=null)) {
+            if (window == null && !(IsFloating && NamedFocus(Clauses(workflow)[0])!=null)) {
                 DesktopClarify("Add a window first."); return;
             }
             Silence();
             response.Clear();
-            if (TryWorkflow(command)) return;
+            if (TryWorkflow(workflow, correction != null)) return;
+            if (correction != null) {
+                DesktopClarify("State the corrected workflow with a window number or unique app name.");
+                return;
+            }
             lastVerified = null;
             var copy = Instruction(command, @"^copy (.{1,150}?) from ([1-8]) to (.{1,150}?) in ([1-8])$");
             var edit = Instruction(command, @"^set (.{1,150}?) to ([\s\S]+)$");

@@ -362,6 +362,18 @@ class Demo {
     $completed=Read-Result
     if (($completed -split 'In front').Count -ne 4 -or !$completed.Contains('Edit · Draft') -or !$completed.Contains('Edit · Message') -or
         [DesktopFixture]::GetForegroundWindow() -ne $children[0].MainWindowHandle) {throw 'Incomplete multi-app workflow'}
+    Focus-Fixture $p
+    Set-Field 'Computer instruction' 'Actually, return to app FixtureMessage then list controls in it'
+    $send=Find-Control Send
+    $send.SetFocus()
+    if(!$send.Current.HasKeyboardFocus -or [DesktopFixture]::GetForegroundWindow() -ne $p.MainWindowHandle) { throw 'Lost floating Send focus' }
+    Set-Content "$qa/running" 'yes'
+    [System.Windows.Forms.SendKeys]::SendWait(' ')
+    Wait-Until { (Find-Control 'Workflow complete') -and [DesktopFixture]::GetForegroundWindow() -eq $children[1].MainWindowHandle } 'corrected target'
+    Remove-Item -LiteralPath "$qa/running"
+    $fixed=Read-Result
+    if(!$fixed.Contains('Edit · Message') -or $fixed.Contains('Edit · Draft')){throw 'Stale correction target'}
+    'PASS correction returned to the selected app and resolved it'
     Press-Control Stop
     Wait-Until { Find-Control Stopped } 'stop multi-app task'
     'PASS named multi-app sequence, contextual inspection and return'

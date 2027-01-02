@@ -12,6 +12,8 @@ const WATCH_LIMIT: Duration = Duration::from_secs(90);
 const LEVEL_LIMIT: Duration = Duration::from_secs(5);
 const WARMUP: Duration = Duration::from_millis(300);
 const POLL: Duration = Duration::from_millis(20);
+const QUIET_DURATION: Duration = Duration::from_millis(600);
+const QUIET_SAMPLE_GAP: Duration = Duration::from_millis(150);
 
 struct Onset {
     floor: f32,
@@ -43,6 +45,24 @@ impl Onset {
     }
 }
 
+#[derive(Default)]
+struct Quiet {
+    start: Option<Instant>,
+}
+
+impl Quiet {
+    fn observe(&mut self, now: Instant, previous: Instant, db: f32, floor: f32) -> bool {
+        if db >= floor + 6.0 {
+            self.start = None;
+            return false;
+        }
+        if now.duration_since(previous) >= QUIET_SAMPLE_GAP {
+            self.start = None;
+        }
+        now.duration_since(*self.start.get_or_insert(now)) >= QUIET_DURATION
+    }
+}
+
 pub(super) fn watch() -> Result<Value> {
     let stop = input::read_line(MAX_LINE);
     let started = Instant::now();
@@ -63,6 +83,7 @@ pub(super) fn watch() -> Result<Value> {
     }
     let levels = recording.levels()?;
     let mut onset = Onset::default();
+    let mut quiet = None;
     let mut renewal = Instant::now();
     let mut last_level = renewal;
     let mut first_level = None;
@@ -70,18 +91,27 @@ pub(super) fn watch() -> Result<Value> {
     let event = 'watch: loop {
         // Any input, including malformed commands, closes the one-shot watch.
         if interrupted() || !matches!(stop.recv_timeout(POLL), Err(RecvTimeoutError::Timeout)) {
-            break cancelled;
+            break cancelled.clone();
         }
         if started.elapsed() >= WATCH_LIMIT {
             break json!({"event":"timeout"});
         }
+        let mut quiet_confirmed = false;
         for _ in 0..32 {
             let db = match levels.try_recv() {
                 Ok(db) => db,
+                Err(TryRecvError::Empty) if quiet_confirmed => {
+                    break 'watch json!({"event":"closed"});
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => bail!("Microphone levels unavailable."),
             };
-            last_level = Instant::now();
+            let now = Instant::now();
+            let previous = std::mem::replace(&mut last_level, now);
+            if let Some(quiet) = &mut quiet {
+                quiet_confirmed = Quiet::observe(quiet, now, previous, db, onset.floor);
+                continue;
+            }
             let warming_up =
                 last_level.duration_since(*first_level.get_or_insert(last_level)) < WARMUP;
             if !ready && !warming_up {
@@ -90,11 +120,11 @@ pub(super) fn watch() -> Result<Value> {
             }
             if onset.observe(db, warming_up) {
                 if interrupted() || !matches!(stop.try_recv(), Err(TryRecvError::Empty)) {
-                    break 'watch cancelled;
+                    break 'watch cancelled.clone();
                 }
-                // Fence desktop input before waiting for engine teardown.
+                // Fence desktop input immediately and monitor only the tail.
                 send(json!({"event":"speech"}))?;
-                break 'watch json!({"event":"closed"});
+                quiet = Some(Quiet::default());
             }
         }
         if last_level.elapsed() >= LEVEL_LIMIT {
@@ -106,12 +136,46 @@ pub(super) fn watch() -> Result<Value> {
         }
     };
     recording.cancel()?;
+    if interrupted() || !matches!(stop.try_recv(), Err(TryRecvError::Empty)) {
+        return Ok(cancelled);
+    }
     Ok(event)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requires_fresh_sustained_quiet_after_the_last_loud_sample() {
+        let start = Instant::now();
+        let mut previous = start;
+        let mut quiet = Quiet::default();
+        for (millis, db, expected) in [
+            (0, -60., false),
+            (100, -60., false),
+            (200, -46., false),
+            (300, -60., false),
+            (400, -60., false),
+            (500, -60., false),
+            (600, -60., false),
+            (700, -60., false),
+            (800, -60., false),
+            (900, -60., true),
+        ] {
+            let now = start + Duration::from_millis(millis);
+            assert_eq!(quiet.observe(now, previous, db, -54.), expected);
+            previous = now;
+        }
+    }
+
+    #[test]
+    fn a_meter_gap_does_not_count_as_quiet() {
+        let mut quiet = Quiet::default();
+        let start = Instant::now();
+        assert!(!quiet.observe(start, start, -60., -54.));
+        assert!(!quiet.observe(start + QUIET_DURATION, start, -60., -54.));
+    }
 
     #[test]
     fn opening_pop_and_lone_click_do_not_trigger_onset() {

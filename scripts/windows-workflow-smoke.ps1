@@ -57,7 +57,7 @@ $provisional=[Runtime.Serialization.FormatterServices]::GetUninitializedObject($
 $targets=[Array]::CreateInstance($windowType,1)
 $targets[0]=$provisional
 $local=$type.GetMethod('LocalStep',$instanceFlags)
-$parsed=$local.Invoke($pane,@('read 1',$null,$null,$targets))
+$parsed=$local.Invoke($pane,@('read 1',$null,$null,$targets,$null))
 if (!$parsed -or ![Object]::ReferenceEquals(
     $parsed.GetType().GetField('Window',$instanceFlags).GetValue($parsed),$provisional)) {
     throw 'The numeric follow-up could not resolve the provisional window'
@@ -76,3 +76,46 @@ if (![Object]::ReferenceEquals($type.GetField('backWindow',$instanceFlags).GetVa
     throw 'Selecting windows did not preserve the previous window independently of the last verified operation'
 }
 'PASS provisional number resolution and independent navigation history'
+
+$correction=$type.GetMethod('Correction',$flags)
+foreach ($pair in @(
+    @('Actually, switch to app FixtureDraft','switch to app FixtureDraft'),
+    @('Wait, read that window','read that window'),
+    @('No, the other one','the other one'),
+    @('Instead, show controls in window two','show controls in window two')
+)) {
+    if ($correction.Invoke($null,@($pair[0])) -cne $pair[1]) {
+        throw "Correction did not retain the requested replacement: $($pair[0])"
+    }
+}
+foreach ($line in 'Do not switch to app FixtureDraft','If ready, switch to app FixtureDraft','Wait','No switching apps') {
+    if ($correction.Invoke($null,@($line))) { throw "Unexpected correction: $line" }
+}
+foreach ($line in 'Actually, do not switch to app FixtureDraft','Wait, switch to app FixtureDraft if open') {
+    $replacement=$correction.Invoke($null,@($line))
+    if ($named.Invoke($null,@($replacement))) { throw "Correction expanded an ambiguous request: $line" }
+}
+$namedTargets=[Array]::CreateInstance($windowType,2)
+$namedTargets[0]=$provisional
+$namedTargets[1]=$previous
+$appName=$windowType.GetField('AppName',$instanceFlags)
+$appName.SetValue($provisional,'FixtureDraft')
+$appName.SetValue($previous,'FixtureMessage')
+foreach ($line in 'Show controls in app FixtureMessage','Return to FixtureMessage','Go back to app FixtureMessage') {
+    $parsed=$local.Invoke($pane,@($line,$null,$null,$namedTargets,$null))
+    if (!$parsed -or ![Object]::ReferenceEquals(
+        $parsed.GetType().GetField('Window',$instanceFlags).GetValue($parsed),$previous)) {
+        throw "Named follow-up did not resolve the unique selected window: $line"
+    }
+}
+if ($named.Invoke($null,@('Return to app Missing'))) { throw 'Returning to an app expanded workflow scope' }
+$appName.SetValue($provisional,'FixtureMessage')
+if ($local.Invoke($pane,@('Show controls in app FixtureMessage',$null,$null,$namedTargets,$null))) {
+    throw 'Two matching apps resolved a named follow-up'
+}
+foreach ($line in 'Read it','Switch to the other one','Return to the previous window') {
+    if ($local.Invoke($pane,@($line,$null,$null,$namedTargets,$null))) {
+        throw "Follow-up inferred a missing referent: $line"
+    }
+}
+'PASS correction syntax and unresolved or duplicate references'

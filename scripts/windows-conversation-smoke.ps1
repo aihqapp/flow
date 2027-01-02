@@ -47,6 +47,28 @@ foreach($stage in 'Review','Consent'){
 }
 Set-PaneStage Idle
 $consent.SetValue($pane,$true)
+# After onset, a stale callback may never take the microphone back.
+$quiet=$type.GetField('waitingForQuiet',$flags)
+$done=$type.GetMethod('CompleteInterruption',$flags)
+$quiet.SetValue($pane,$true)
+$done.Invoke($pane,@($false,$true,$null))
+if($quiet.GetValue($pane) -or $consent.GetValue($pane) -or (Get-PaneField recording)){throw 'Missing quiet proof rearmed audio'}
+foreach($case in 'typing','stop','review'){
+    $quiet.SetValue($pane,$true)
+    (Get-PaneField interruptionStatus).Text='Microphone on'
+    switch($case){
+        'typing' { (Get-PaneField input).Text='draft' }
+        'stop' { $type.GetMethod('Cancel',$flags).Invoke($pane,@()) }
+        'review' { Set-PaneStage Review }
+    }
+    if($quiet.GetValue($pane) -or (Get-PaneField interruptionStatus).Text){throw "Pending correction survived $case"}
+    $before=(Get-PaneField status).Text
+    $done.Invoke($pane,@($true,$true,$null))
+    if((Get-PaneField recording) -or (Get-PaneField status).Text -ne $before){throw "Stale callback after $case"}
+    (Get-PaneField input).Clear()
+    Set-PaneStage Idle
+}
+$consent.SetValue($pane,$true)
 $context=$type.GetField('lastWorkflow',$flags)
 $context.SetValue($pane,'verified result')
 foreach($text in 'stopwatch','finish that report','pause listening to music','cancel the last change'){

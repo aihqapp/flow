@@ -29,8 +29,10 @@ namespace Flow
         {
             return new Regex(expression, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(75));
         }
+        const string CodeSpan = @"(?<!\x60)(?<ticks>\x60+)(?!\x60)(?<code>.+?)(?<!\x60)\k<ticks>(?!\x60)";
+        static readonly Regex CellCode = Pattern(@"\G" + CodeSpan);
         static readonly Regex Token = Pattern(
-            @"(?<escape>\\[\\*_~\x60\[\]|])|(?<code>\x60[^\x60]+\x60)|" +
+            @"(?<escape>\\[\\*_~\x60\[\]|])|" + CodeSpan + "|" +
             @"(?<link>!?\[(?<label>[^\]]*)\]\((?:[^()]|\([^()]*\))*\))|" +
             @"(?<bold>\*\*[^*]+\*\*|(?<!\w)__[^_]+__(?!\w))|(?<strike>~~[^~]+~~)|" +
             @"(?<italic>\*[^*\s](?:[^*]*?[^*\s])?\*|(?<!\w)_[^_\s](?:[^_]*?[^_\s])?_(?!\w))");
@@ -39,8 +41,10 @@ namespace Flow
         static readonly Regex Spaces = Pattern(@"\s+");
         static readonly Regex Marker = Pattern(@"^(?<indent> *)(?<mark>[-*+]|\d{1,9}[.)])\s+");
         static readonly Regex Heading = Pattern(@"^(#{1,6})[ \t]+");
+        static readonly Regex ClosingHeading = Pattern(@"[ \t]+#+$");
         static readonly Regex Fence = Pattern(@"^ {0,3}(\x60{3,}|~{3,})");
         static readonly Regex Separator = Pattern(@"^:?-{3,}:?$");
+        static readonly Regex Divider = Pattern(@"^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$");
 
         internal static FormattedReply Render(string source)
         {
@@ -97,11 +101,16 @@ namespace Flow
                     run.FontWeight = FontWeights.Medium;
                 } else if (m.Groups["escape"].Success) {
                     run.Text = m.Value.Substring(1);
+                } else if (m.Groups["code"].Success) {
+                    run.Text = m.Groups["code"].Value;
+                    if (run.Text.StartsWith(" ") && run.Text.EndsWith(" ") && run.Text.Trim(' ').Length > 0)
+                        run.Text = run.Text.Substring(1, run.Text.Length - 2);
+                    run.FontFamily = Mono;
+                    run.Background = Rail;
                 } else {
                     int trim = m.Groups["bold"].Success || m.Groups["strike"].Success ? 2 : 1;
                     run.Text = m.Value.Substring(trim, m.Length - 2 * trim);
-                    if (m.Groups["code"].Success) { run.FontFamily = Mono; run.Background = Rail; }
-                    else if (m.Groups["bold"].Success) run.FontWeight = FontWeights.Bold;
+                    if (m.Groups["bold"].Success) run.FontWeight = FontWeights.Bold;
                     else if (m.Groups["strike"].Success) run.TextDecorations = TextDecorations.Strikethrough;
                     else run.FontStyle = FontStyles.Italic;
                 }
@@ -120,11 +129,17 @@ namespace Flow
             line = line.Trim();
             var columns = new List<string>();
             int start = line.StartsWith("|") ? 1 : 0;
-            bool code = false;
+            int codeEnd = 0;
             for (int i = start; i < line.Length; i++) {
+                if (i < codeEnd) continue;
                 if (line[i] == '\\') { i++; continue; }
-                if (line[i] == '\x60') code = !code;
-                if (!code && line[i] == '|') {
+                if (line[i] == '\x60') {
+                    Match token = CellCode.Match(line, i);
+                    if (token.Success)
+                        codeEnd = i + token.Length;
+                    else
+                        while (i + 1 < line.Length && line[i + 1] == '\x60') i++;
+                } else if (line[i] == '|') {
                     columns.Add(line.Substring(start, i - start).Trim());
                     start = i + 1;
                 }
@@ -148,19 +163,20 @@ namespace Flow
                 if (row == start + 1) { i = row; continue; }
                 if (!lines[row].Contains("|")) break;
                 cells = Cells(lines[row]);
-                if (cells.Length != rules.Length) break;
+                // Keep an over-wide row visible as prose instead of dropping cells.
+                if (cells.Length > rules.Length) break;
                 i = row;
                 bool header = row == start;
                 var tr = new TableRow { Background = header ? Rail : Brushes.White,
                     FontWeight = header ? FontWeights.SemiBold : FontWeights.Normal };
                 group.Rows.Add(tr);
                 var spoken = new List<string>();
-                for (int column = 0; column < cells.Length; column++) {
+                for (int column = 0; column < rules.Length; column++) {
                     if ((remaining -= 3) < 0) return true;
                     var p = new Paragraph { Margin = new Thickness(0) };
                     if (rules[column].EndsWith(":"))
                         p.TextAlignment = rules[column].StartsWith(":") ? TextAlignment.Center : TextAlignment.Right;
-                    spoken.Add(Inline(p, cells[column]));
+                    spoken.Add(Inline(p, column < cells.Length ? cells[column] : ""));
                     tr.Cells.Add(new TableCell(p) { Padding = new Thickness(7,4,7,4) });
                 }
                 Passage(tr, String.Join(", ", spoken.Where(s => s.Length > 0)));
@@ -185,10 +201,23 @@ namespace Flow
                         string end = lines[i].Trim();
                         if (end.StartsWith(marker, StringComparison.Ordinal) && end.Trim(marker[0]).Length == 0) break;
                     }
-                    Content.Blocks.Add(new Paragraph(new Run(String.Join("\n",lines,first,i-first))) {
-                        FontFamily = Mono, FontSize = 14, Background = Rail,
-                        Padding = new Thickness(10), Margin = new Thickness(0,5,0,8) });
+                    AddCode(String.Join("\n",lines,first,i-first));
                     code = true;
+                    continue;
+                }
+                if (!script && line.StartsWith("    ") && !Marker.IsMatch(line) &&
+                    (i == 0 || String.IsNullOrWhiteSpace(lines[i-1]))) {
+                    var codeLines = new List<string>();
+                    for (; i < lines.Length; i++) {
+                        string codeLine = lines[i];
+                        if (codeLine.StartsWith("    ")) codeLines.Add(codeLine.Substring(4));
+                        else if (codeLine.StartsWith("\t")) codeLines.Add(codeLine.Substring(1));
+                        else if (String.IsNullOrWhiteSpace(codeLine)) codeLines.Add("");
+                        else break;
+                    }
+                    AddCode(String.Join("\n", codeLines).TrimEnd('\n'));
+                    code = true;
+                    i--;
                     continue;
                 }
                 if (!script && TryTable(lines, ref i)) continue;
@@ -201,8 +230,8 @@ namespace Flow
                     p.FontSize = level == 1 ? 23 : level == 2 ? 19 : 16;
                     p.FontWeight = FontWeights.SemiBold;
                     p.Margin = new Thickness(0,9,0,4);
-                    value = value.Substring(heading.Length);
-                } else if (value.Length >= 3 && "-*_".Contains(value[0]) && value.Trim(value[0]).Length == 0) {
+                    value = ClosingHeading.Replace(value.Substring(heading.Length), "");
+                } else if (Divider.IsMatch(value)) {
                     p.BorderBrush = Brushes.Gainsboro;
                     p.BorderThickness = new Thickness(0,1,0,0);
                     p.FontSize = 1;
@@ -226,6 +255,13 @@ namespace Flow
             }
             if (words.Length == 0 && code) words.Append("The code is on screen.");
             return remaining >= 0;
+        }
+
+        void AddCode(string text)
+        {
+            Content.Blocks.Add(new Paragraph(new Run(text)) {
+                FontFamily = Mono, FontSize = 14, Background = Rail,
+                Padding = new Thickness(10), Margin = new Thickness(0,5,0,8) });
         }
     }
 }

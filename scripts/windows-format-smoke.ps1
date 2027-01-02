@@ -59,6 +59,27 @@ if ($row.Background -ne $initial) { throw 'Sticky highlight' }
 if ((Read-Reply "~~~sh`nsecret").Speech -ne 'The code is on screen.') { throw 'Unclosed code was spoken' }
 if ((Read-Reply ('x' * 66000)).Speech.Length) { throw 'Oversize answer must be inert' }
 if ((Read-Reply 'partial **unfinished').Speech -cne 'partial **unfinished') { throw 'Partial stream changed' }
+if (!(Read-Reply "A|B`n---|---`na|b|last value").Speech.Contains('last value')) { throw 'Overflow text lost' }
+$parity = Read-Reply @'
+## Details ##
+
+    run this silently
+    preserve indentation
+
+| Label | Count | Result |
+| --- | ---: | --- |
+| `` `a|b` `` | |
+| URL | <https://example.invalid> | Ready |
+
+* * *
+'@
+$parityExpected = @('Details','Label, Count, Result','`a|b`','URL, Ready') -join [char]10
+if ($parity.Speech -cne $parityExpected) { throw 'Incorrect speech for code spans, indented code, or sparse tables' }
+$parityBlocks = @($parity.Body.Blocks)
+if ($parityBlocks[1].FontFamily.Source -ne 'Consolas' -or
+    $parityBlocks[1].Inlines.FirstInline.Text -cne "run this silently`npreserve indentation" -or
+    $parityBlocks[2].RowGroups[0].Rows[1].Cells.Count -ne 3 -or
+    $parityBlocks[3].BorderThickness.Top -ne 1) { throw 'Missing code, empty table cells, or divider' }
 # Exercise the same preview and accepted-turn methods as live and restored chats.
 # Never load the pane into a host window, which would start provider discovery.
 $env:FLOW_DATA_DIR = [IO.Path]::GetTempPath()

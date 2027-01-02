@@ -62,7 +62,8 @@ namespace Flow
         readonly Button start, speak, submit;
         Window floating;
         Session helper, recording, speechWatch;
-        bool watchingSpeech, speechWatchReady;
+        bool watchingSpeech, speechWatchReady, waitingForQuiet;
+        uint? correctionInput;
         Action afterSpeechWatch;
         ComputerTarget target;
         Stage stage;
@@ -157,7 +158,8 @@ namespace Flow
                     MessageBox.Show(owner, "Flow will keep listening between turns, including when another app is in front. " +
                         "Speech is automatically submitted as instructions or answers. In AI browser mode your selected planner can receive these words. " +
                         "During a floating Windows apps workflow, Flow uses local microphone levels to stop work when you start speaking. " +
-                        "If speech interruption becomes unavailable, Flow stops the workflow so you can check the app. " +
+                        "Flow discards the interruption. After a short silence it listens automatically for a fresh correction. " +
+                        "Wait for Listening before speaking again. If the microphone becomes unavailable the workflow stops. " +
                         "Stop, minimize or uncheck Hands-free to end listening.", "Enable hands-free Computer Use?",
                         MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes ||
                     !VisibleSession() || handsFree.IsChecked != true) {
@@ -180,7 +182,7 @@ namespace Flow
             input.TextChanged += delegate {
                 // A typed correction takes ownership of the draft. Invalidate
                 // the audio callback before it can append or submit anything.
-                if (input.Text.Length != 0 && (speaking || watchingSpeech || afterSpeechWatch != null ||
+                if (input.Text.Length != 0 && (speaking || watchingSpeech || waitingForQuiet || afterSpeechWatch != null ||
                     (voiceConsent && recording != null)))
                     Silence();
             };
@@ -304,6 +306,7 @@ namespace Flow
             }
             Change(Stage.Working, "Preparing workflow…");
             if (speechWatch != null) { DesktopEnd("Microphone is closing. Send the instruction again."); return; }
+            correctionInput = DesktopWindow.LastInput();
             watchingSpeech = true;
             interruptionStatus.Text = "Starting microphone for speech interruption…";
             speechWatch = Voice.WatchSpeech(delegate {
@@ -313,9 +316,13 @@ namespace Flow
                 run();
             }, delegate {
                 if (watchingSpeech && speechWatchReady && SpeechWatchAllowed(VisibleSession()))
-                    InterruptWorkflow();
-            }, failure => {
+                    InterruptWorkflow(true);
+            }, (failure, quiet) => {
                 speechWatch = null;
+                if (waitingForQuiet) {
+                    CompleteInterruption(quiet, VisibleSession(), DesktopWindow.LastInput());
+                    return;
+                }
                 var next = afterSpeechWatch;
                 afterSpeechWatch = null;
                 if (watchingSpeech) {
@@ -333,13 +340,31 @@ namespace Flow
 
         void StopSpeechWatch()
         {
-            if (!watchingSpeech) return;
-            watchingSpeech = speechWatchReady = false;
+            if (!watchingSpeech && !waitingForQuiet) return;
+            if (waitingForQuiet)
+                status.Text = "Listening paused. Type a correction or choose Talk.";
+            waitingForQuiet = watchingSpeech = speechWatchReady = false;
             interruptionStatus.Text = "";
             if (speechWatch != null) speechWatch.Cancel();
         }
 
-        void InterruptWorkflow()
+        void CompleteInterruption(bool quiet, bool visible, uint? lastInput)
+        {
+            if (!waitingForQuiet) return;
+            waitingForQuiet = false;
+            interruptionStatus.Text = "";
+            if (quiet && visible && correctionInput.HasValue && correctionInput == lastInput && Apps && IsFloating &&
+                stage == Stage.Idle && voiceConsent && handsFree.IsChecked == true &&
+                input.Text.Length == 0 && recording == null && !speaking) {
+                ListenAgain(false);
+                return;
+            }
+            voiceConsent = false;
+            handsFree.IsChecked = false;
+            status.Text = "Interrupted. Listening paused. Check the app and choose Talk or type a correction.";
+        }
+
+        void InterruptWorkflow(bool spoken = false)
         {
             if (!CanInterrupt() || !VisibleSession()) return;
             // Drop queued work and outstanding review callbacks. Keep
@@ -348,14 +373,24 @@ namespace Flow
             InvalidateDesktop();
             lastVerified = null;
             backWindow = null;
-            StopSpeechWatch();
-            voiceConsent = false;
-            handsFree.IsChecked = false;
+            // Leave the meter running only for a speech-triggered stop. It must
+            // report a quiet boundary and release its capture before the next take.
+            if (spoken) {
+                watchingSpeech = speechWatchReady = false;
+            } else {
+                StopSpeechWatch();
+                voiceConsent = false;
+                handsFree.IsChecked = false;
+            }
             if (helper != null) helper.Cancel();
-            Reset("Interrupted. Check the app before continuing. Type a correction or choose Talk.");
+            Reset(spoken ? "Interrupted. Pause, then wait for Listening before correcting." :
+                "Interrupted. Check the app before continuing. Type a correction or choose Talk.");
             response.Clear();
             input.Clear();
-            input.Focus();
+            if (spoken) {
+                waitingForQuiet = true;
+                interruptionStatus.Text = "Microphone on · Waiting for a pause";
+            } else input.Focus();
         }
 
         void DesktopClarify(string message)

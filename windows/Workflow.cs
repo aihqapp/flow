@@ -54,7 +54,8 @@ namespace Flow {
         // Resolve names only against the user's selected windows. Neither
         // titles nor the remembered operation are sent to a provider.
         DesktopWindow Referent(string name, DesktopWindow previous, DesktopWindow[] selected) {
-            string key = name.Trim().ToLowerInvariant();
+            name = name.Trim();
+            string key = name.ToLowerInvariant();
             if (key == "it" || key == "that window" || key == "that app" || key == "there")
                 return previous!=null && selected.Contains(previous) && previous.Valid() ? previous : null;
             if (key == "this window" || key == "this app") return windows.SelectedItem as DesktopWindow;
@@ -82,26 +83,33 @@ namespace Flow {
             var match=Instruction(line.Trim(),@"\A(?:now,? )?(?:please )?(?:switch to|focus) app ([\p{L}\p{N}_-]{1,80})\z");
             return match.Success && !NativeControls.Sensitive(match.Groups[1].Value) ? match.Groups[1].Value : null;
         }
-        Step LocalStep(string line, Step previous,DesktopWindow back,DesktopWindow[] selected) {
+        static string Correction(string command) {
+            var match = Instruction(command, @"\A(?:(?:actually|no|wait),\s+|instead,?\s+)(.+)\z");
+            return match.Success ? match.Groups[1].Value : null;
+        }
+        Step LocalStep(string line, Step previous,DesktopWindow back,DesktopWindow[] selected,
+            DesktopWindow navigation = null) {
             if (line.Length > 512 || NativeControls.Sensitive(line)) return null;
             var exact = ParseStep(line,selected);
             if (exact != null) return exact;
-            if(Instruction(line.Trim(),@"\A(?:now,? )?(?:please )?(?:go|switch) back\z").Success) {
+            if(Instruction(line.Trim(),@"\A(?:now,? )?(?:please )?(?:(?:go|switch) back|return to the previous (?:app|window))\z").Success) {
                 if(back==null || !back.Valid() || !selected.Contains(back)) return null;
                 return new Step {Window=back,Verb="focus"};
             }
-            var match = Instruction(line.Trim(), @"\A(?:now,? )?(?:please )?(focus|switch to|maximize|maximise|restore|read|list controls in|show controls in|do the same in|do the same with) (.+)\z");
+            var match = Instruction(line.Trim(), @"\A(?:now,? )?(?:please )?(focus|switch to|go back to|return to|maximize|maximise|restore|read|list controls in|show controls in|do the same in|do the same with) (.+)\z");
             if (!match.Success) return null;
-            var target = Referent(match.Groups[2].Value, previous == null ? null : previous.Window,selected);
+            var target = Referent(match.Groups[2].Value, previous == null ? navigation : previous.Window,selected);
             if (target == null) return null;
             string verb = match.Groups[1].Value.ToLowerInvariant();
             if (verb.StartsWith("do the same",StringComparison.Ordinal)) {
                 if (previous == null || !previous.Window.Valid() || previous.To != null) return null;
                 return new Step { Window=target, Verb=previous.Verb, Label=previous.Label };
             }
-            return new Step { Window=target, Verb=verb=="switch to" ? "focus" : verb=="maximise" ? "maximize" : verb };
+            if (verb == "switch to" || verb == "go back to" || verb == "return to") verb = "focus";
+            if (verb == "maximise") verb = "maximize";
+            return new Step { Window=target, Verb=verb };
         }
-        bool TryWorkflow(string command) {
+        bool TryWorkflow(string command, bool correction) {
             if (Instruction(command, @"^(what did you do|show progress)\??$").Success) {
                 Reply(lastWorkflow ?? "No completed steps in this session.");
                 return true;
@@ -109,6 +117,14 @@ namespace Flow {
             bool question = command.Contains("?");
             command = command.TrimEnd('.', '?', '!');
             if (command.StartsWith("set ",StringComparison.OrdinalIgnoreCase)) return false;
+            if (correction && Instruction(command, @"\Athe other (?:one|app|window)\z").Success) {
+                if (lastVerified == null ||
+                    !Instruction(lastVerified.Verb, @"\A(?:focus|read|find|(?:list|show) controls in)\z").Success) {
+                    DesktopClarify("State the action and the window for this correction.");
+                    return true;
+                }
+                command = "do the same in " + command;
+            }
             if (IsFloating && Instruction(command,@"\A(?:read(?: window| screen)?|what do you see|(?:show|list) controls)\z").Success) {
                 var activeWindow=windows.SelectedItem as DesktopWindow;
                 StartWorkflow(new [] { new Step { Window=activeWindow,
@@ -141,7 +157,7 @@ namespace Flow {
                     // Do not change focus until every clause has resolved.
                     string app=IsFloating && !question ? NamedFocus(line) : null;
                     Step next;
-                    if(app==null) next=LocalStep(line,previous,back,selected.ToArray());
+                    if(app==null) next=LocalStep(line,previous,back,selected.ToArray(),navigation);
                     else {
                         if(!stamp.HasValue) throw new InvalidOperationException();
                         string identity;
@@ -173,9 +189,8 @@ namespace Flow {
             try {
                 if (lines.Length == 1) {
                     var one = steps[0];
-                    if (one==null && Instruction(command,@"\A(?:do the same|focus|maximize|restore|switch to|go back)\b").Success) {
-                        DesktopEnd("Target unclear");
-                        Reply("Use a window number or a unique selected app name. To repeat a task, complete a step first.");
+                    if (one==null && (correction || Instruction(command,@"\A(?:now,? )?(?:please )?(?:do the same|focus|maximi[sz]e|restore|switch to|(?:go|switch) back|return to)\b").Success)) {
+                        DesktopClarify("Use a window number or a unique selected app name. To repeat a task, complete a step first.");
                         return true;
                     }
                     if (one == null || (one.To != null && !IsFloating)) return false;
