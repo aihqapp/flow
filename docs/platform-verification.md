@@ -9,7 +9,7 @@ and the [floating session](skydive.md#current-checkpoint) remain separate.
 PASS covers only the named exercise. FAIL includes missing implementations.
 BLOCKED needs a resource or authorization. NOT TESTED makes no claim.
 
-### Windows 0.1.31 workspace
+### Windows 0.1.31 and 0.1.32 workspace
 
 After onboarding, a normal Windows launch opens Home. A hidden launch
 keeps the voice host in the tray. Ctrl+K filters workspace screens.
@@ -31,6 +31,14 @@ Run `pwsh -NoProfile -STA -File scripts/windows-shell-smoke.ps1 <layout>`
 for isolated light and dark navigation, draft retention, transform results
 and account isolation. Also run the workspace and desktop fixtures. A
 visible route alone does not verify a permission or a completed edit.
+
+On an interactive Windows desktop, run
+`pwsh -NoProfile -STA -File scripts/windows-navigation-smoke.ps1 <expanded-layout>`
+with a separate build. It creates an isolated voice profile using fixture audio,
+opens Home through the host, sends a sample preview to Transforms, verifies
+four style changes through settings readback and checks the return to the
+same workspace from six native screens. Version 0.1.32 displays Windows
+key names for portable shortcuts. The bindings themselves are unchanged.
 
 ### Windows 0.1.30 additions
 

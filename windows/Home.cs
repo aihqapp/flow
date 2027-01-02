@@ -252,6 +252,27 @@ namespace Flow {
             return icon;
         }
 
+        // The portable settings schema calls Windows Alt and Win Option and
+        // Command. Preserve left/right specificity without changing the binding.
+        internal static string WindowsShortcut(string shortcut) {
+            return String.Join(" + ",Array.ConvertAll(shortcut.Split('+'),part=>{
+                string token=part.Trim().ToLowerInvariant();
+                string side=token.StartsWith("left-",StringComparison.Ordinal) ? "Left " :
+                    token.StartsWith("right-",StringComparison.Ordinal) ? "Right " : "";
+                if(side.Length>0) token=token.Substring(side.Length);
+                switch(token) {
+                    case "control": token="Ctrl"; break;
+                    case "option": token="Alt"; break;
+                    case "shift": token="Shift"; break;
+                    case "command": token="Win"; break;
+                    case "space": token="Space"; break;
+                    case "fn": token="Fn"; break;
+                    default: token=token.ToUpperInvariant(); break;
+                }
+                return side+token;
+            }));
+        }
+
         void ShowShortcut(string shortcut,string trigger) {
             instruction.Inlines.Clear();
             if(String.IsNullOrWhiteSpace(shortcut) || shortcut=="none") {
@@ -259,7 +280,7 @@ namespace Flow {
                 return;
             }
             instruction.Inlines.Add(new Run(trigger+" "));
-            instruction.Inlines.Add(new Run(shortcut.ToUpper(CultureInfo.CurrentCulture)) {
+            instruction.Inlines.Add(new Run(WindowsShortcut(shortcut)) {
                 Background=Kit.Color("#EAE6FA"),Foreground=Kit.Color("#4F3DA6"),FontWeight=FontWeights.SemiBold
             });
             instruction.Inlines.Add(new Run(trigger=="Hold"

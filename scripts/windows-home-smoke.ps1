@@ -6,6 +6,14 @@ $asm=[Reflection.Assembly]::LoadFile((Resolve-Path "$Layout/FlowWorkspace.exe").
 $static=[Reflection.BindingFlags]'NonPublic,Static'
 $read=$asm.GetType('Flow.GoogleDrive',$true).GetMethod('Read',$static)
 $summary=$asm.GetType('Flow.HomePane',$true).GetMethod('Summary',$static)
+$shortcut=$asm.GetType('Flow.HomePane',$true).GetMethod('WindowsShortcut',$static)
+foreach($example in @(
+    @('left-option','Left Alt'),@('right-option','Right Alt'),@('control+option+space','Ctrl + Alt + Space'),
+    @('left-command+right-shift+v','Left Win + Right Shift + V'),@('f12','F12')
+)) {
+    if($shortcut.Invoke($null,@($example[0])) -cne $example[1]) {throw 'Incorrect Windows shortcut label'}
+}
+'PASS Windows shortcut names and sides'
 $today=([DateTime]::Today-[DateTime]::new(1970,1,1)).Days
 $local=$read.Invoke($null,@('{"total":{"words":120,"dictations":8,"audioMs":30000},"today":{"words":17},"day":0}'))
 $local['day']=$today

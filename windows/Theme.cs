@@ -65,8 +65,44 @@ namespace Flow {
   </Setter.Value>
  </Setter>
 </Style>";
+        const string ScrollStyle = @"
+<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+       xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ScrollBar'>
+ <Style.Triggers>
+  <Trigger Property='Orientation' Value='Vertical'>
+   <Setter Property='Width' Value='12'/>
+   <Setter Property='Template'>
+    <Setter.Value>
+     <ControlTemplate TargetType='ScrollBar'>
+      <Track Name='PART_Track' Orientation='Vertical' IsDirectionReversed='True'>
+       <Track.DecreaseRepeatButton>
+        <RepeatButton Command='ScrollBar.PageUpCommand' Focusable='False' Opacity='0'/>
+       </Track.DecreaseRepeatButton>
+       <Track.Thumb>
+        <Thumb MinHeight='18' Background='#887F7D89'>
+         <Thumb.Template>
+          <ControlTemplate TargetType='Thumb'>
+           <Border Margin='3,2' Background='{TemplateBinding Background}' CornerRadius='4'/>
+           <ControlTemplate.Triggers>
+            <Trigger Property='IsMouseOver' Value='True'><Setter Property='Background' Value='#A58E8B9D'/></Trigger>
+           </ControlTemplate.Triggers>
+          </ControlTemplate>
+         </Thumb.Template>
+        </Thumb>
+       </Track.Thumb>
+       <Track.IncreaseRepeatButton>
+        <RepeatButton Command='ScrollBar.PageDownCommand' Focusable='False' Opacity='0'/>
+       </Track.IncreaseRepeatButton>
+      </Track>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Trigger>
+ </Style.Triggers>
+</Style>";
         internal static void Install(Application app) {
             if (SystemParameters.HighContrast) return;
+            app.Resources.Add(typeof(System.Windows.Controls.Primitives.ScrollBar),XamlReader.Parse(ScrollStyle));
             var window=new Style(typeof(Window));
             window.Setters.Add(new Setter(Control.BackgroundProperty,Paper));
             window.Setters.Add(new Setter(Control.ForegroundProperty,Ink));
