@@ -50,7 +50,17 @@ function Focus-Fixture($child) {
     $child.Refresh()
     if ($child.HasExited -or $child.MainWindowHandle -eq 0) {throw 'Lost fixture'}
     $null=[DesktopFixture]::SetForegroundWindow($child.MainWindowHandle)
-    Wait-Until { [DesktopFixture]::GetForegroundWindow() -eq $child.MainWindowHandle } "foreground $($child.ProcessName)"
+    # Activation can precede the fixture's foreground grant. Retry only
+    # between our own windows, under the same deadline and foreground check.
+    Wait-Until {
+        $front=[DesktopFixture]::GetForegroundWindow()
+        if ($front -eq $child.MainWindowHandle) { return $true }
+        if (!$child.HasExited -and $front -ne [IntPtr]::Zero -and
+            ($children | Where-Object { !$_.HasExited -and $_.MainWindowHandle -eq $front })) {
+            $null=[DesktopFixture]::SetForegroundWindow($child.MainWindowHandle)
+        }
+        return $false
+    } "foreground $($child.ProcessName)"
 }
 function Select-Fixture($child,$number) {
     Focus-Fixture $p

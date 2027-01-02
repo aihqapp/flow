@@ -47,6 +47,11 @@ foreach($stage in 'Review','Consent'){
 }
 Set-PaneStage Idle
 $consent.SetValue($pane,$true)
+$deferred=$type.GetField('afterSpeechWatch',$flags)
+$deferred.SetValue($pane,[Action]{throw 'Deferred microphone started after opt-out'})
+$hands=Get-PaneField handsFree
+$hands.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ToggleButton]::UncheckedEvent))
+if($deferred.GetValue($pane)){throw 'Opt-out retained queued microphone callback'}
 # After onset, a stale callback may never take the microphone back.
 $quiet=$type.GetField('waitingForQuiet',$flags)
 $done=$type.GetMethod('CompleteInterruption',$flags)

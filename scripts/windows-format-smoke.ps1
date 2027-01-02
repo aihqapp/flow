@@ -80,6 +80,19 @@ if ($parityBlocks[1].FontFamily.Source -ne 'Consolas' -or
     $parityBlocks[1].Inlines.FirstInline.Text -cne "run this silently`npreserve indentation" -or
     $parityBlocks[2].RowGroups[0].Rows[1].Cells.Count -ne 3 -or
     $parityBlocks[3].BorderThickness.Top -ne 1) { throw 'Missing code, empty table cells, or divider' }
+$continuation = Read-Reply @'
+1. First
+
+    Important details.
+
+       silent code within the list
+
+Outside the list.
+
+    silent code after the list
+'@
+$continuationExpected = @('First','Important details.','Outside the list.') -join [char]10
+if ($continuation.Speech -cne $continuationExpected) { throw 'List continuation or indented code speech is incorrect' }
 # Exercise the same preview and accepted-turn methods as live and restored chats.
 # Never load the pane into a host window, which would start provider discovery.
 $env:FLOW_DATA_DIR = [IO.Path]::GetTempPath()

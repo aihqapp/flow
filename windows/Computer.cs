@@ -170,6 +170,7 @@ namespace Flow
                 ListenAgain(false);
             };
             handsFree.Unchecked += delegate {
+                afterSpeechWatch = null;
                 voiceConsent = false;
                 if (watchingSpeech && CanInterrupt()) InterruptWorkflow();
                 else StopSpeechWatch();
@@ -367,12 +368,10 @@ namespace Flow
         void InterruptWorkflow(bool spoken = false)
         {
             if (!CanInterrupt() || !VisibleSession()) return;
-            // Drop queued work and outstanding review callbacks. Keep
-            // selected identities, but never infer an effect from a cancelled
-            // operation or let "repeat" target it.
+            // RunSteps publishes navigation and read-only context only after
+            // verification. A pending effect must not become a replay target.
             InvalidateDesktop();
-            lastVerified = null;
-            backWindow = null;
+            RetainCorrectionContext(spoken);
             // Leave the meter running only for a speech-triggered stop. It must
             // report a quiet boundary and release its capture before the next take.
             if (spoken) {

@@ -188,11 +188,15 @@ namespace Flow
         {
             if (lines.Length > 1500) return false;
             bool code = false, script = false;
+            var listIndents = new Stack<int>();
             for (int i = 0; i < lines.Length; i++) {
                 if (--remaining < 0) return false;
                 string line = lines[i].Replace("\t","    ");
                 string value = line.Trim();
                 if (value.Length == 0) continue;
+                int indent = line.Length - line.TrimStart(' ').Length;
+                while (listIndents.Count > 0 && listIndents.Peek() > indent) listIndents.Pop();
+                int listIndent = listIndents.Count == 0 ? 0 : listIndents.Peek();
                 var fence = Fence.Match(line);
                 if (fence.Success) {
                     string marker = fence.Groups[1].Value;
@@ -205,13 +209,19 @@ namespace Flow
                     code = true;
                     continue;
                 }
-                if (!script && line.StartsWith("    ") && !Marker.IsMatch(line) &&
+                var item = Marker.Match(line);
+                int codeIndent = listIndent + 4;
+                if (!script && indent >= codeIndent && !item.Success &&
                     (i == 0 || String.IsNullOrWhiteSpace(lines[i-1]))) {
                     var codeLines = new List<string>();
                     for (; i < lines.Length; i++) {
                         string codeLine = lines[i];
-                        if (codeLine.StartsWith("    ")) codeLines.Add(codeLine.Substring(4));
-                        else if (codeLine.StartsWith("\t")) codeLines.Add(codeLine.Substring(1));
+                        int columns = 0, prefix = 0;
+                        while (columns < codeIndent && prefix < codeLine.Length &&
+                               (codeLine[prefix] == ' ' || codeLine[prefix] == '\t'))
+                            columns += codeLine[prefix++] == '\t' ? 4 : 1;
+                        if (columns >= codeIndent)
+                            codeLines.Add(new string(' ', columns - codeIndent) + codeLine.Substring(prefix));
                         else if (String.IsNullOrWhiteSpace(codeLine)) codeLines.Add("");
                         else break;
                     }
@@ -222,9 +232,9 @@ namespace Flow
                 }
                 if (!script && TryTable(lines, ref i)) continue;
                 var p = new Paragraph { Margin = new Thickness(0,2,0,4) };
+                if (listIndent > 0) p.Margin = new Thickness(24 * listIndents.Count,2,0,4);
                 Content.Blocks.Add(p);
                 var heading = Heading.Match(value);
-                var item = Marker.Match(line);
                 if (heading.Success) {
                     int level = heading.Groups[1].Length;
                     p.FontSize = level == 1 ? 23 : level == 2 ? 19 : 16;
@@ -237,6 +247,7 @@ namespace Flow
                     p.FontSize = 1;
                     continue;
                 } else if (item.Success) {
+                    if (!script) listIndents.Push(item.Length);
                     string mark = item.Groups["mark"].Value;
                     p.Margin = new Thickness(24 + Math.Min(item.Groups["indent"].Length / 2, 5)*20,2,0,2);
                     p.TextIndent = -20;

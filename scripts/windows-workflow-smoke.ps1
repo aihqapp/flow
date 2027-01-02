@@ -119,3 +119,18 @@ foreach ($line in 'Read it','Switch to the other one','Return to the previous wi
     }
 }
 'PASS correction syntax and unresolved or duplicate references'
+
+$retain=$type.GetMethod('RetainCorrectionContext',$instanceFlags)
+$verified=$type.GetField('lastVerified',$instanceFlags)
+$back=$type.GetField('backWindow',$instanceFlags)
+foreach($verb in 'focus','list controls in','maximize','copy'){
+    $confirmed=[Runtime.Serialization.FormatterServices]::GetUninitializedObject($verified.FieldType)
+    $verified.FieldType.GetField('Verb',$instanceFlags).SetValue($confirmed,$verb)
+    $verified.SetValue($pane,$confirmed)
+    $back.SetValue($pane,$previous)
+    $retain.Invoke($pane,@($true))
+    if(([bool]$verified.GetValue($pane) -ne ($verb -in 'focus','list controls in')) -or !$back.GetValue($pane)){throw "Unsafe context for $verb"}
+    $retain.Invoke($pane,@($false))
+    if($verified.GetValue($pane) -or $back.GetValue($pane)){throw 'Manual stop left correction context'}
+}
+'PASS only confirmed read or focus context survives speech interruption'

@@ -83,6 +83,14 @@ namespace Flow {
             var match=Instruction(line.Trim(),@"\A(?:now,? )?(?:please )?(?:switch to|focus) app ([\p{L}\p{N}_-]{1,80})\z");
             return match.Success && !NativeControls.Sensitive(match.Groups[1].Value) ? match.Groups[1].Value : null;
         }
+        bool CanRepeatForCorrection() {
+            return lastVerified != null && lastVerified.To == null &&
+                Instruction(lastVerified.Verb, @"\A(?:focus|read|find|(?:list|show) controls in)\z").Success;
+        }
+        void RetainCorrectionContext(bool spoken) {
+            if (!spoken || !CanRepeatForCorrection()) lastVerified = null;
+            if (!spoken) backWindow = null;
+        }
         static string Correction(string command) {
             var match = Instruction(command, @"\A(?:(?:actually|no|wait),\s+|instead,?\s+)(.+)\z");
             return match.Success ? match.Groups[1].Value : null;
@@ -118,8 +126,7 @@ namespace Flow {
             command = command.TrimEnd('.', '?', '!');
             if (command.StartsWith("set ",StringComparison.OrdinalIgnoreCase)) return false;
             if (correction && Instruction(command, @"\Athe other (?:one|app|window)\z").Success) {
-                if (lastVerified == null ||
-                    !Instruction(lastVerified.Verb, @"\A(?:focus|read|find|(?:list|show) controls in)\z").Success) {
+                if (!CanRepeatForCorrection()) {
                     DesktopClarify("State the action and the window for this correction.");
                     return true;
                 }
