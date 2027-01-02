@@ -34,10 +34,17 @@ class CalculatorSmoke
     }
 
     [MTAThread] static void Main(string[] args) {
-        foreach (var expression in new[] {"125 × 8", "13 plus 17", "20 divided by 4", "9 - 13"})
+        foreach (var expression in new[] {"125 × 8", "13 plus 17", "20 divided by 4", "1 / 8", "0 / 3", "0 × 0", "9 - 13"})
             if (!CalculatorActions.CanParse(expression)) throw new Exception("Supported calculation rejected.");
-        foreach (var expression in new[] {"8 / 0", "125 × 8 + 7", "8 exp 2", "125 8", "9 - 13 in Notes"})
+        foreach (var expression in new[] {"8 / 0", "0 / 0", "1 / 3", "999999 / 32768", "125 × 8 + 7", "8 exp 2", "125 8", "9 - 13 in Notes"})
             if (CalculatorActions.CanParse(expression)) throw new Exception("Unsupported calculation accepted.");
+        bool refused = false;
+        try {
+            CalculatorActions.Run(IntPtr.Zero, "1 / 3", () => {
+                throw new Exception("Invalid division reached the Calculator.");
+            });
+        } catch (InvalidOperationException) { refused = true; }
+        if (!refused) throw new Exception("Inexact division was accepted.");
         if (args.Length == 0) {
             Console.WriteLine("Calculator expression checks passed.");
             return;

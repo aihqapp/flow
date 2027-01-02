@@ -42,6 +42,8 @@ namespace Flow {
         readonly Dispatcher dispatcher;
         Window arrow;
         DispatcherTimer watchdog;
+        Stopwatch layoutCheck;
+        int layoutRevision;
         int used, disposed;
 
         sealed class Observation {
@@ -86,8 +88,7 @@ namespace Flow {
                 "The marked Notepad control changed. Ask where to create a note again.");
             try {
                 var before = Observe(target, active, false, true, false);
-                Require(before.Button == button && before.Location == location &&
-                    before.Selected == selected && before.Tabs.SequenceEqual(tabs),
+                Require(Matches(before),
                     "The marked Notepad control changed. Ask where to create a note again.");
                 Require(active() && target.Current() && WindowUnchanged() && Volatile.Read(ref disposed) == 0,
                     "The marked Notepad control changed before it could be used.");
@@ -194,6 +195,37 @@ namespace Flow {
             return GetWindowRect(target.Handle, out bounds) && windowBounds.Same(bounds);
         }
 
+        bool Matches(Observation observation) {
+            return observation.Button == button && observation.Location == location &&
+                observation.Selected == selected && observation.Tabs.SequenceEqual(tabs);
+        }
+
+        void CheckLayout() {
+            if (layoutCheck != null) {
+                if (layoutCheck.ElapsedMilliseconds >= 500) Dispose();
+                return;
+            }
+            int revision = layoutRevision;
+            var deadline = layoutCheck = Stopwatch.StartNew();
+            ThreadPool.QueueUserWorkItem(delegate {
+                Func<bool> active = () => Volatile.Read(ref disposed) == 0 && Volatile.Read(ref used) == 0 &&
+                    deadline.ElapsedMilliseconds < 500 && Volatile.Read(ref layoutRevision) == revision;
+                bool matches = false;
+                try {
+                    matches = Matches(Observe(target, active, false, true, false));
+                } catch (Exception) {
+                    // A disappeared element or blocked provider invalidates this evidence.
+                }
+                dispatcher.BeginInvoke(DispatcherPriority.Input, (Action)(() => {
+                    layoutCheck = null;
+                    if (Volatile.Read(ref disposed) != 0 || Volatile.Read(ref used) != 0 ||
+                        layoutRevision != revision || !target.Current()) return;
+                    if (deadline.ElapsedMilliseconds >= 500 || !matches || !WindowUnchanged()) Dispose();
+                    else if (!arrow.IsVisible) arrow.Show();
+                }));
+            });
+        }
+
         void ShowArrow() {
             var pointingLeft = location.Right + 55 <= windowBounds.Right;
             var points = new PointCollection();
@@ -220,13 +252,19 @@ namespace Flow {
             watchdog = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
             var age = Stopwatch.StartNew();
             watchdog.Tick += delegate {
+                if (Volatile.Read(ref disposed) != 0) return;
+                if (Volatile.Read(ref used) != 0) {
+                    if (arrow.IsVisible) arrow.Hide();
+                    return;
+                }
                 if (age.ElapsedMilliseconds >= 30000 || !target.Valid() || !WindowUnchanged()) {
                     Dispose();
                     return;
                 }
                 if (target.Current()) {
-                    if (!arrow.IsVisible) arrow.Show();
+                    CheckLayout();
                 } else {
+                    Interlocked.Increment(ref layoutRevision);
                     uint pid;
                     GetWindowThreadProcessId(DesktopWindow.GetForegroundWindow(), out pid);
                     if (pid != OwnProcess) Dispose();

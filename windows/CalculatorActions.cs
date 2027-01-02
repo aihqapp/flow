@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
@@ -30,6 +31,7 @@ namespace Flow
         readonly AutomationElement root;
         readonly int[] rootId, resultsId;
         readonly int appPid;
+        readonly Dictionary<char, int[]> keypad = new Dictionary<char, int[]>();
 
         sealed class Display
         {
@@ -133,11 +135,42 @@ namespace Flow
             return display;
         }
 
-        Display Press(Display before, string id, Func<Display, bool> expected) {
+        static string ButtonId(char command) {
+            switch (command) {
+                case '+': return "plusButton";
+                case '-': return "minusButton";
+                case '×': return "multiplyButton";
+                case '÷': return "divideButton";
+                case '=': return "equalButton";
+                case 'C': return "clearButton";
+                case 'E': return "clearEntryButton";
+                default: return "num" + command + "Button";
+            }
+        }
+
+        void BindCommands(IEnumerable<char> commands) {
             Guard();
+            foreach (char command in commands.Distinct()) {
+                var button = Find(ButtonId(command), true);
+                object pattern;
+                if (button.Current.ProcessId != appPid ||
+                    button.Current.ControlType != ControlType.Button ||
+                    !button.TryGetCurrentPattern(InvokePattern.Pattern, out pattern))
+                    throw new InvalidOperationException("Calculator's Standard keypad is unavailable.");
+                keypad.Add(command, button.GetRuntimeId());
+            }
+            Guard();
+        }
+
+        Display Press(Display before, char command, Func<Display, bool> expected) {
+            Guard();
+            string id = ButtonId(command);
             var button = Find(id, true);
+            int[] identity = keypad[command];
+            if (!identity.SequenceEqual(button.GetRuntimeId()))
+                throw new InvalidOperationException(Lost);
             var invoke = CheckButton(button);
-            if (!before.Same(Read()) || !button.GetRuntimeId().SequenceEqual(Find(id, true).GetRuntimeId()))
+            if (!before.Same(Read()) || !identity.SequenceEqual(Find(id, true).GetRuntimeId()))
                 throw new InvalidOperationException("Calculator changed before the next press.");
             Guard();
             invoke.Invoke();
@@ -152,14 +185,14 @@ namespace Flow
 
         Display Clear(Display initial) {
             Func<Display, bool> cleared = display => display.Value == 0 && EmptyExpression.IsMatch(display.Equation);
-            return cleared(initial) ? initial : Press(initial, "clearButton", cleared);
+            return cleared(initial) ? initial : Press(initial, 'C', cleared);
         }
 
         Display Type(Display display, string digits, string equation) {
             int value = 0;
             foreach (char digit in digits) {
                 value = value * 10 + digit - '0';
-                display = Press(display, "num" + digit + "Button",
+                display = Press(display, digit,
                     next => next.Value == value && next.Equation == equation);
             }
             return display;
@@ -181,7 +214,14 @@ namespace Flow
                 case "+": return a + b;
                 case "-": return a - b;
                 case "×": return a * b;
-                default: return b == 0 ? (decimal?)null : a / b;
+                default:
+                    if (b == 0) return null;
+                    decimal quotient = a / b;
+                    // Only dispatch quotients that fit an exact display value.
+                    // Rounding the result must not make a repeating decimal pass.
+                    decimal exact = Math.Round(quotient, 15);
+                    string digits = exact.ToString(CultureInfo.InvariantCulture).Replace(".", "").Trim('0');
+                    return exact * b == a && digits.Length <= 16 ? (decimal?)exact : null;
             }
         }
 
@@ -199,20 +239,19 @@ namespace Flow
 
         Display Compute(Display cleared, Match parts, decimal result) {
             string left = parts.Groups["a"].Value, right = parts.Groups["b"].Value;
-            string op = Operator(parts.Groups["op"].Value);
-            string id = op == "+" ? "plusButton" : op == "-" ? "minusButton" : op == "÷" ? "divideButton" : "multiplyButton";
+            char op = Operator(parts.Groups["op"].Value)[0];
             string prefix = CompactEquation(cleared.Equation);
             var first = left == "0" ? cleared : Type(cleared, left, cleared.Equation);
-            var pending = Press(first, id, next => next.Value == first.Value &&
+            var pending = Press(first, op, next => next.Value == first.Value &&
                 CompactEquation(next.Equation) == prefix + left + op);
             // Reset the entry when the first digit would otherwise leave the
             // previous operand's display unchanged and make the press unverifiable.
             if (pending.Value == right[0] - '0' && right != "0") {
                 string equation = pending.Equation;
-                pending = Press(pending, "clearEntryButton", next => next.Value == 0 && next.Equation == equation);
+                pending = Press(pending, 'E', next => next.Value == 0 && next.Equation == equation);
             }
             var second = left == "0" && right == "0" ? pending : Type(pending, right, pending.Equation);
-            return Press(second, "equalButton", next => next.Value == result &&
+            return Press(second, '=', next => next.Value == result &&
                 CompactEquation(next.Equation) == prefix + left + op + right + "=");
         }
 
@@ -226,10 +265,19 @@ namespace Flow
             var parts = Binary.Match(expression ?? "");
             decimal? expected = parts.Success ? Calculate(parts) : null;
             if (!clearOnly && !expected.HasValue)
-                throw new InvalidOperationException("Calculator needs two whole numbers and an arithmetic operation.");
+                throw new InvalidOperationException("Calculator needs two whole numbers and an arithmetic operation with an exact display result.");
             try {
                 var calculator = new CalculatorActions(window, cancelled);
                 var initial = calculator.Read();
+                if (clearOnly) {
+                    calculator.BindCommands("C");
+                } else {
+                    string left = parts.Groups["a"].Value, right = parts.Groups["b"].Value;
+                    string commands = "C=" + Operator(parts.Groups["op"].Value) + left + right;
+                    if (left.Length == 1 && left[0] == right[0] && right != "0")
+                        commands += "E";
+                    calculator.BindCommands(commands);
+                }
                 var cleared = calculator.Clear(initial);
                 unchanged = clearOnly && initial.Same(cleared);
                 return (clearOnly ? cleared : calculator.Compute(cleared, parts, expected.Value)).NumberText;

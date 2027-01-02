@@ -27,7 +27,9 @@ The Windows stage reuses the recovery logic from PR #17. For short ordinary
 Parakeet Unified English dictations (up to 15 seconds), it can retry quiet
 or empty speech. Automatic Send, printed output and separate service capture
 paths are excluded. Recovered words can be incomplete. The original clip
-is kept under the normal history policy. The switch stays on this device.
+is kept under the normal history policy. Only the retry decode is local.
+Recovered text follows the chosen output processing, including any external
+transforms. The switch stays on this device.
 In a disposable Windows profile, a fixture at 0.4% original amplitude
 left an empty editor with the Lab off and inserted the expected word once
 with it on. At 1.2% both paths inserted it once. Physical room noise and

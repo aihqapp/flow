@@ -31,6 +31,10 @@ namespace Flow
             return GetLastInputInfo(ref info) ? (uint?)info.tick : null;
         }
         internal readonly IntPtr Handle;
+        internal static bool ComposerInFront() {
+            uint pid;
+            return GetWindowThreadProcessId(GetForegroundWindow(),out pid)!=0 && pid==GetCurrentProcessId();
+        }
         [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent,Visitor visit,IntPtr data);
         [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
         static extern int GetPackageFamilyName(IntPtr process,ref int length,StringBuilder name);
