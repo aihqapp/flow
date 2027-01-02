@@ -19,7 +19,7 @@ class VisualFixture {
             Array.IndexOf(args,"read-only") < 0 || Array.IndexOf(args,"--ignore-user-config") < 0) return 2;
         var prompt = Console.In.ReadToEnd();
         if (index < 0) {
-            if (!prompt.Contains("Arrange selected windows 1 and 2") || prompt.Contains("Blue café")) return 6;
+            if (!prompt.Contains("Arrange selected windows 1 and 2") || prompt.Contains("Blue caf\u00E9")) return 6;
             File.WriteAllText(args[output+1], "{\"steps\":[\"Maximize 1\",\"Restore 1\",\"List controls in 2\"]}");
             return 0;
         }

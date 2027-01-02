@@ -34,9 +34,9 @@ class CalculatorSmoke
     }
 
     [MTAThread] static void Main(string[] args) {
-        foreach (var expression in new[] {"125 × 8", "13 plus 17", "20 divided by 4", "1 / 8", "0 / 3", "0 × 0", "9 - 13"})
+        foreach (var expression in new[] {"125 \u00D7 8", "13 plus 17", "20 divided by 4", "1 / 8", "0 / 3", "0 \u00D7 0", "9 - 13"})
             if (!CalculatorActions.CanParse(expression)) throw new Exception("Supported calculation rejected.");
-        foreach (var expression in new[] {"8 / 0", "0 / 0", "1 / 3", "999999 / 32768", "125 × 8 + 7", "8 exp 2", "125 8", "9 - 13 in Notes"})
+        foreach (var expression in new[] {"8 / 0", "0 / 0", "1 / 3", "999999 / 32768", "125 \u00D7 8 + 7", "8 exp 2", "125 8", "9 - 13 in Notes"})
             if (CalculatorActions.CanParse(expression)) throw new Exception("Unsupported calculation accepted.");
         bool refused = false;
         try {
@@ -63,14 +63,14 @@ class CalculatorSmoke
         uint input = InputTick();
         Func<bool> cancelled = () => input != InputTick();
         bool rejected = false;
-        try { CalculatorActions.Run(candidate, "125 × 8", () => true); }
+        try { CalculatorActions.Run(candidate, "125 \u00D7 8", () => true); }
         catch (OperationCanceledException) { rejected = true; }
         if (!rejected) throw new Exception("Cancelled calculation was accepted.");
-        Expected(CalculatorActions.Run(candidate, "125 × 8", cancelled), 1000);
+        Expected(CalculatorActions.Run(candidate, "125 \u00D7 8", cancelled), 1000);
         Expected(CalculatorActions.Run(candidate, null, cancelled), 0);
         Expected(CalculatorActions.Run(candidate, "13 plus 17", cancelled), 30);
         Expected(CalculatorActions.Run(candidate, null, cancelled), 0);
-        Console.WriteLine("Verified Windows Calculator: 125 × 8, clear, 13 + 17, clear.");
+        Console.WriteLine("Verified Windows Calculator: 125 \u00D7 8, clear, 13 + 17, clear.");
     }
 }
 '@ | Set-Content -Encoding utf8 "$run/CalculatorSmoke.cs"
