@@ -249,9 +249,13 @@ public static class StopFixture {
             foreach ($peer in $clients) { $peer.Dispose() }
             $idle.Dispose()
         }
+        # Progress and the follow-up both expose Pause. Wait for the final
+        # question before acting, since WPF replaces the progress buttons.
         Wait-Until {
-            (Find-Control 'Computer Use results and action review').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains('Blue Notebook 417')
-        } 'page readback'
+            if (!(Find-Control 'Ready for a follow-up') -or !(Find-Control Finish)) { return $false }
+            $result = Find-Control 'Computer Use results and action review'
+            $result -and $result.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains('Blue Notebook 417')
+        } 'page readback and follow-up'
         Press-Control Pause
         Wait-Until { Find-Control Resume } 'pause'
         Press-Control Resume
