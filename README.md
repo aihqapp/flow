@@ -490,6 +490,8 @@ which may appear in shell history or process listings.
 
 ## Development
 
+See the [Mac screen reference for Windows UI parity](docs/mac-ui/README.md) before changing desktop layouts.
+
 Run `scripts/setup-git` once in a new clone with Node.js installed. It sets
 fast-forward-only pulls, stale remote ref pruning and simple pushes with
 upstream tracking. Git can reuse conflict resolutions and leaves them
