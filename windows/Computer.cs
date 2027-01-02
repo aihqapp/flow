@@ -78,7 +78,9 @@ namespace Flow
         bool VisibleSession()
         {
             var window = Window.GetWindow(panel);
-            return !locked && panel.IsVisible && window != null && window.WindowState != WindowState.Minimized;
+            var workspace = Window.GetWindow(this);
+            return (workspace == null || workspace.WindowState != WindowState.Minimized) &&
+                !locked && panel.IsVisible && window != null && window.WindowState != WindowState.Minimized;
         }
 
         public void SessionChanged(bool unavailable)

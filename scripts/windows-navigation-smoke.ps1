@@ -133,6 +133,13 @@ try {
             }
         } finally {if(!$hostProcess.WaitForExit(15000)){$hostProcess.Kill();$hostProcess.WaitForExit()}}
     }
+    # Returning Home starts a usage read. Confirm all short-lived clients of
+    # this disposable installation have exited before releasing the fixture.
+    $drain=[Diagnostics.Stopwatch]::StartNew()
+    while(Get-Process FlowVoice,FlowWorkspace -ErrorAction Ignore | Where-Object {$_.Path -in $exe,$workspace}) {
+        if($drain.Elapsed.TotalSeconds -ge 16){throw 'Bundled settings process still running after teardown'}
+        Start-Sleep -Milliseconds 100
+    }
     if((Resolve-Path -LiteralPath $qa).Path -ne $qa -or [IO.Path]::GetDirectoryName($qa) -ne $base.TrimEnd('\')){throw 'Unexpected test root'}
     Remove-Item -LiteralPath $qa -Recurse
 }

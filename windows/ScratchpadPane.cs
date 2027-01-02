@@ -31,12 +31,23 @@ namespace Flow
             } catch (Exception) { return false; }
         }
 
-        internal static bool TryWriteScratchpad(string value)
+        internal static bool TryWriteScratchpad(string expected, string value)
         {
             if (IsFixture) return true;
             try {
                 byte[] encrypted = ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser);
-                Registry.SetValue(Preferences, ScratchpadPreference, encrypted, RegistryValueKind.Binary);
+                // Installations share HKCU. A stale autosave must not recreate deleted drafts.
+                string sid;
+                using (var user = System.Security.Principal.WindowsIdentity.GetCurrent()) sid = user.User.Value;
+                using (var gate = new System.Threading.Mutex(false, @"Global\FlowScratchpad-" + sid)) {
+                    try { if (!gate.WaitOne(0)) return false; }
+                    catch (System.Threading.AbandonedMutexException) { }
+                    try {
+                        string current;
+                        if (!TryReadScratchpad(out current) || current != expected) return false;
+                        Registry.SetValue(Preferences, ScratchpadPreference, encrypted, RegistryValueKind.Binary);
+                    } finally { gate.ReleaseMutex(); }
+                }
                 return true;
             } catch (Exception) { return false; }
         }
@@ -49,6 +60,7 @@ namespace Flow
         readonly TextBlock status = Kit.Label("", 12);
         readonly DispatcherTimer autosave = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
         readonly JavaScriptSerializer serializer = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
+        string baseline;
         bool restoring = true, dirty, loadFailed, saveFailed;
         sealed class Draft
         {
@@ -225,6 +237,7 @@ namespace Flow
         {
             string stored;
             if (!Kit.TryReadScratchpad(out stored)) { loadFailed = true; return; }
+            baseline = stored;
             if (stored.Length == 0) return;
             Snapshot snapshot;
             try { snapshot = serializer.Deserialize<Snapshot>(stored); }
@@ -267,7 +280,8 @@ namespace Flow
             string json = null;
             try { json = serializer.Serialize(snapshot); }
             catch (InvalidOperationException) { }
-            saveFailed = json == null || !Kit.TryWriteScratchpad(json);
+            saveFailed = json == null || !Kit.TryWriteScratchpad(baseline, json);
+            if (!saveFailed) baseline = json;
             dirty = saveFailed;
             ShowStatus();
             return !saveFailed;

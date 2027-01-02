@@ -68,8 +68,13 @@ public static class ScratchFixture {
             Check((bool)Call(restored,"ConfirmClose",new object[]{null}),"Close did not flush");
             var reopened = create();
             Check(Tabs(reopened).Items.Count == 5 && Tabs(reopened).SelectedIndex == 4,"Close flush did not persist");
+            var stale = create();
             Call(reopened,"CloseDraft"); // Selected tab is empty.
             Check((bool)Call(reopened,"SaveDrafts") && Tabs(create()).Items.Count==4,"Closed empty draft reappeared");
+            Tabs(stale).SelectedIndex=0;
+            Editor(stale).Text="Concurrent unsaved edit";
+            Check(!(bool)Call(stale,"SaveDrafts") && Tabs(create()).Items.Count==4 &&
+                Editor(stale).Text=="Concurrent unsaved edit","Stale snapshot restored a deleted tab or lost edits");
             Environment.SetEnvironmentVariable("FLOW_DATA_DIR","fixture-profile");
             var fixture = create();
             Check(Tabs(fixture).Items.Count==1 && Editor(fixture).Text=="","Fixture loaded real data");

@@ -20,6 +20,23 @@ function Invoke-ItemButton($label) {
     if(!$button.Current.IsEnabled){throw "Disabled $label"}
     $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
+function Invoke-DialogButton($title,$action) {
+    Wait-For {
+        $script:dialog=[Windows.Automation.AutomationElement]::RootElement.FindAll(2,
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,$p.Id)) |
+            Where-Object {$_.Current.Name -ceq $title} | Select-Object -First 1
+        if(!$dialog){
+            $script:dialog=$w.FindAll(4,[Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Window)) |
+                Where-Object {$_.Current.ProcessId -eq $p.Id -and $_.Current.Name -ceq $title} | Select-Object -First 1
+        }
+        $dialog -and $dialog.Current.IsEnabled
+    } $title
+    $button=$dialog.FindFirst(4,[Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::NameProperty,$action))
+    if(!$button -or $button.Current.ProcessId -ne $p.Id){throw "Missing dialog action $action"}
+    $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
 function Go-ToPage($name) {
     Invoke-ItemButton $name
     Wait-For {$p.Refresh();$p.MainWindowTitle -eq "Flow $name"} $name
@@ -42,6 +59,7 @@ try {
     $env:USERPROFILE=$env:HOME=$qa
     $env:LOCALAPPDATA="$qa\Local"
     $env:APPDATA="$qa\Roaming"
+    $null=New-Item -ItemType Directory -Path $env:APPDATA,$env:LOCALAPPDATA,"$qa\AppData\Roaming","$qa\AppData\Local"
     $env:Path="$env:WINDIR\system32;$env:WINDIR"
     foreach($variant in 'light','dark') {
         $env:FLOW_FIXTURE_THEME=$variant
@@ -54,6 +72,17 @@ try {
             if($w.Current.ProcessId -ne $p.Id){throw 'Unexpected window owner'}
             Find-Item 'Search settings'
         } 'sidebar'
+        Invoke-ItemButton 'Finish setting up this PC'
+        Invoke-DialogButton 'Finish setting up this PC' 'Show details'
+        Invoke-DialogButton 'Computer Use permissions' 'Close'
+        Wait-For {$w.Current.IsEnabled} 'return from permissions'
+        foreach($mode in 'provider','reply-voice'){
+            $signal=Start-Process $exe -ArgumentList $mode -PassThru
+            if(!$signal.WaitForExit(6000) -or $signal.ExitCode){throw "Failed to open $mode"}
+            if($mode -eq 'provider'){Invoke-DialogButton 'Default AI provider' 'Done'}
+            else {Invoke-DialogButton 'Reply voice' 'Cancel'}
+            Wait-For {$w.Current.IsEnabled} "return from $mode"
+        }
         Invoke-ItemButton 'Use compact sidebar'
         Wait-For {(Find-Item 'Use regular sidebar') -and (Find-Item 'Labs') -and (Find-Item "What's new")} 'compact navigation'
         Invoke-ItemButton 'Use regular sidebar'

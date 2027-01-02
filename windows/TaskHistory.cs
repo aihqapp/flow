@@ -14,6 +14,7 @@ namespace Flow {
         readonly CheckBox undo=new CheckBox {Content="Remember undo details",Foreground=Kit.Ink};
         readonly ComboBox days=new ComboBox {ItemsSource=new[]{7,30,90},MinWidth=60};
         Session session;
+        Map previous;
         string term="";
         bool loading;
 
@@ -60,13 +61,15 @@ namespace Flow {
         void Configure() {
             if(days.SelectedItem==null) return;
             search.Clear();
-            Request(new {action="configure",enabled=save.IsChecked==true,days=(int)days.SelectedItem,
+            term="";
+            Request(new {action="configure",expected=previous,enabled=save.IsChecked==true,days=(int)days.SelectedItem,
                 remember_undo=save.IsChecked==true && undo.IsChecked==true});
         }
         void Delete(string id) {
             if(MessageBox.Show(this,id==null?"Clear all task history?":"Delete this task?",Title,
                 MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
             search.Clear();
+            term="";
             if(id==null) Request(new {action="clear"});
             else Request(new {action="delete",id});
         }
@@ -96,6 +99,7 @@ namespace Flow {
         }
         void Display(Map page,bool append) {
             var settings=(Map)page["settings"];
+            previous=settings;
             save.IsEnabled=days.IsEnabled=undo.IsEnabled=true;
             save.IsChecked=(bool)settings["enabled"];
             days.SelectedItem=(int)settings["days"];

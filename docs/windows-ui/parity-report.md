@@ -83,8 +83,27 @@ Partial means an implementation or visual counterpart exists with outstanding di
 
 ## Local Windows evidence
 
-- Built the staged MSVC host with locked dependencies. The filtered voice and recovery run passed 75 tests with one ignored. Rust fmt and Clippy passed. The default locked Rust suite passed 400 tests with eight ignored.
+- Built the staged MSVC host with locked dependencies. The filtered voice and recovery run passed 75 tests with one ignored. Rust fmt and Clippy passed. The default locked Rust suite passed 401 tests with eight ignored.
 - Ran the sidebar in both themes and exercised six native pages in the same window. Checked the encrypted draft round trip, including damaged storage. The private task journal opened through the bundled desktop bridge and toggled retention consent in an isolated profile.
 - Rendered nine WPF client views in light and dark at 980 × 760 at 100%, 125% and 150% WPF root DPI and at 860 × 640 and 1170 × 840 at 100%. The short views require scrolling in Writing styles and Transforms. OS-wide DPI changes, multi-monitor moves and native-child scaling at all three settings remain unverified.
 - Tested formatted replies, synthetic interruption, cancellation and browser review. Live Codex interpreted a disposable board and a two-window image fixture. Physical microphone, live call capture, hardware removal, a clean cold launch with no prior Notes session, and complete animation timing remain unverified.
-- The local unsigned x64 development MSI upgraded from 0.1.33 to 0.1.36. Payload, profile and encrypted sync checks passed. This is not release evidence for signed packages or other operating systems.
+- The local unsigned x64 development MSI upgraded from 0.1.33 to 0.1.36 and then 0.1.37. Payload, profile and encrypted sync checks passed. This is not release evidence for signed packages or other operating systems.
+
+### Verification details
+
+The encrypted draft fixture exercises two stale editors. A later writer cannot restore a tab another editor removed. A separate desktop protocol regression rejects changes based on stale task history consent. Minimizing the workspace now disarms listening even when the composer has its own window.
+
+An early concurrent run missed Meetings. Navigation subsequently passed twice in sequence on the extracted 0.1.37 payload, including a check for lingering settings clients. The initial timeout remains unexplained. The native pipe fixture also timed out before its descendant reported progress. Reusing the warmed writer and suppressing creation of a descendant console passed six focused repetitions and the full suite with the original deadlines.
+
+Run on an interactive Windows test desktop with an extracted layout, in separate PowerShell processes. Use disposable profiles for the shell and desktop scripts. The navigation script rejects an in-use installation.
+
+```powershell
+cargo +stable fmt --all -- --check
+cargo +stable clippy --locked --all-targets -- -D warnings
+cargo +stable test --locked
+pwsh -NoProfile -STA -File scripts/windows-shell-smoke.ps1 $layout
+pwsh -NoProfile -STA -File scripts/windows-navigation-smoke.ps1 $layout
+powershell -NoProfile -STA -File scripts/windows-conversation-smoke.ps1 $layout
+powershell -NoProfile -STA -File scripts/windows-workspace-smoke.ps1 $layout -TypedFinish
+powershell -NoProfile -STA -File scripts/windows-desktop-smoke.ps1 $layout
+```
