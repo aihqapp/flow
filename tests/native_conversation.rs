@@ -71,6 +71,17 @@ fn exchange(dir: &Path, request: Value, decision: Option<&str>) -> Value {
             assert_eq!(row["routine_eligible"], true);
             assert!(row["identity"].is_string() && row["role"].is_string());
             assert_eq!(row["ordinal"], reviews);
+            if request["text"] == "Click Details" {
+                let cursor = &row["cursor"];
+                assert_eq!(cursor["pid"], 42);
+                assert_eq!(cursor["window_id"], 10);
+                assert_eq!(cursor["operation"], "activate");
+                assert_eq!(cursor["identity"], row["identity"]);
+                assert_eq!(cursor["bounds"], row["bounds"]);
+            }
+            if row["operation"] == "set_text" {
+                assert!(row.get("cursor").is_none());
+            }
             let changed = dir.join("changed");
             if changed.is_file() {
                 fs::rename(changed, dir.join("0")).unwrap();

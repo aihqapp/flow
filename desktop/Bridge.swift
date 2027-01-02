@@ -36,6 +36,7 @@ struct ReviewRow: Decodable {
     let classification: Classification
     let bounds: WindowControl.Bounds?
     var routine_eligible: Bool? = nil
+    var cursor: TaskGuidance? = nil
     var role, identity, within: String?
 }
 

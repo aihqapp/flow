@@ -80,6 +80,80 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**2 January 2027 · Cursor and live progress, local branch.** A signed
+Mac driver (SHA-256 prefix `50062bcb99c2`) submitted typed requests to
+the floating conversation using the offline planner. It observed the
+actual panels and captured their rendered contents. The app checks used
+real controls, a disposable profile and no microphone or external model.
+Both app checks passed again with the signed build's exact CLI
+(`6d9f3012fe26`) and controller (`44b32cafeeb4`). The signed host
+(`0df7d7d64f1a`) passed bundle and rebuild checks. These identifiers
+are SHA-256 prefixes. The driver hosted the UI for the live checks.
+
+- Calculator opened and computed 125 × 8. All six keypad steps had
+  native cursor bindings. The active pill showed Clicking 1/6 and
+  finished at Verified 6/6 with result 1000. The driver observed the
+  animated cursor and its verification pulse, then a verified clear.
+  The clear cursor disappeared shortly after activation.
+- Pointing to 7 showed a target label. A pending wait showed Working at
+  0:01. An interruption left zero receipts and showed Paused, Cancel and
+  Resume. Ending the session cleared all floating panels.
+- Two requests to locate Document Actions in TextEdit showed the cursor
+  and label beside the control. The test document stayed empty. It was
+  closed after the test.
+- An earlier trial encountered physical input during launch and a later
+  unverified clear. A separate fresh run also stopped with an uncertain
+  launch. The successful repeat began with Calculator already running.
+  These observations do not establish cold launch or human speech.
+
+The Rust action row can carry an optional cursor for the current bound
+native control. Clients can ignore it. The Mac overlay rechecks the
+live hit, window, display and physical input. It has no route to send
+input. Without suitable target evidence, only the progress pill updates.
+Windows and Linux renderers and platform trials remain open. The
+[physical microphone check](adr/0002-floating-conversation.md#real-session-acceptance)
+from the conversation work remains deferred.
+
+**2 January 2027 · Local conversation changes on e6c86b7.** The signed
+test driver (SHA-256 prefix `a568183f88cf`) used a disposable Flow profile,
+the local planner and real Mac apps. One session received synthesized
+English audio in real time at the microphone tap and the corresponding
+precomputed Silero decisions. Bundled Parakeet recognized the speech.
+The sequence passed twice. The first run used separately compiled helpers.
+The repeat used byte-identical CLI, controller and speech engine binaries
+from the signed production build. The driver observed speech callbacks,
+app state and Accessibility data.
+No person spoke into the microphone. Speaker echo was absent from the
+input. The user deferred the physical microphone trial.
+
+| Turn | Final run |
+|---|---|
+| Open Calculator and calculate 125 times 8 | One launch and six verified calculation steps. A separate display check matched 1,000. |
+| Clear that | One verified clear and spoken response. A separate earlier run also observed nonzero to zero. |
+| Open Notes, then maximize Notes | Two turns. Same window expanded to the usable width and within one pixel of usable height. |
+| Where do I create a new note? | Notes Gallery view. New Note found and arrow visible. |
+| Yeah, click that one | One verified activation. Independent observer saw editor focus and New Note disabled. Restored the window geometry. |
+| Open TextEdit, then write down the answer from earlier | Two turns. A separate read confirmed a blank disposable file first and exactly 1000 after the edit. No text was written into Notes. |
+| What did we do so far? → Actually, open Clock | Playback ended at speech onset. Clock came forward once without repetition. |
+| Wait for an unavailable control → Open Dictionary | The wait paused 9 ms after the first voiced frame with zero receipts (20 ms on the first run). Dictionary came forward once. |
+| What did we do so far? → Stop Flow | The full summary covered the verified results and described app launches generically. Listening and the session ended. |
+
+No routine approvals appeared. Early attempts stopped on physical input,
+a cold Calculator frame mismatch and a protected Notes editor in List
+view. The session now waits for stable window geometry. The successful
+repeat used an already running Calculator, so cold launch still needs
+confirmation. The Notes privacy guard remains in place. Restored List
+view and confirmed the original row count. An earlier progress question
+reached the app planner and failed before the summary parsing change.
+
+The local parser combines a bounded English vocabulary with live controls
+and session evidence. Unfamiliar wording can still miss the local path.
+Overlapping speech requires sustained voice after cutoff and distinct
+words. Shared content words can cause a repeat. The next check is a
+physical microphone trial with room echo and deliberate takeover.
+Windows and Linux desktop sessions remain untested. See the
+[OpenUltron comparison](openultron.md) for the separate reference review.
+
 **1 January 2027 · Single build.** The user approved the integrated
 desktop conversation and reviewed editor for every build. A clean export
 with all 165 audio fixtures produced a signed app without a feature flag.

@@ -12,6 +12,19 @@ struct ComputerPanelTests {
         geometry()
         fflush(stdout)
         let app = NSApplication.shared
+        let cursor = ActionCursor()
+        let room = NSScreen.main!.visibleFrame
+        let box = CGRect(x: room.midX, y: room.midY, width: 36, height: 32)
+        cursor.show(box, label: "Clicking")
+        guard let overlay = cursor.visiblePanel else { fatalError("Missing action cursor") }
+        precondition(overlay.ignoresMouseEvents && overlay.styleMask.contains(.nonactivatingPanel))
+        precondition(!overlay.isKeyWindow && !overlay.frame.intersects(box))
+        cursor.finish()
+        cursor.show(box, label: "Selecting")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.50))
+        precondition(cursor.visible && !overlay.isVisible)
+        cursor.hide()
+        precondition(!cursor.visible)
         let hostWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 640),
                                   styleMask: [.titled], backing: .buffered, defer: false)
         let slot = hostWindow.contentView!
@@ -89,6 +102,25 @@ struct ComputerPanelTests {
             bounds: .init(x: target.minX, y: target.minY, width: target.width, height: target.height),
             window_bounds: .init(x: window.minX, y: window.minY, width: window.width, height: window.height),
             label: "A result")
+        var binding = hint
+        binding.operation = "activate"
+        binding.identity = "button-1"
+        binding.generation = 1
+        binding.role = "button"
+        var step = ReviewRow(ordinal: 1, operation: "activate", target: "A result", effect: "open",
+                             values: "private text", proof: "appeared", classification: .routine,
+                             bounds: hint.bounds, routine_eligible: true, cursor: binding, role: "button",
+                             identity: "button-1")
+        precondition(ActionFeedback.binding(step, pid: 400, window: 51) != nil)
+        precondition(ActionFeedback.binding(step, pid: 400, window: 52) == nil)
+        precondition(ActionFeedback.binding(step, pid: 401, window: 51) == nil)
+        step.identity = "other"
+        precondition(ActionFeedback.binding(step, pid: 400, window: 51) == nil)
+        step.identity = "button-1"
+        step.routine_eligible = false
+        precondition(ActionFeedback.binding(step, pid: 400, window: 51) == nil)
+        precondition(FlowTask.actionLabel("set_text") == "Typing")
+        precondition(FlowTask.actionLabel("private text") == "Working")
         let current = row(51, 400, window)
         func visible(_ windows: [[String: Any]], pid: Int32 = 400, launch: UInt64 = 900) -> CGRect? {
             ResultMark.visibleTarget(hint, frontPID: pid, launched: launch, windows: windows, ignoring: 99)

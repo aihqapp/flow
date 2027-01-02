@@ -46,6 +46,7 @@ final class ComputerPanel: NSPanel {
     private weak var listener: ContinuousListener?
     private var session: AnyCancellable?
     private let ink = ResultMark()
+    let actionFeedback = ActionFeedback()
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
@@ -66,6 +67,7 @@ final class ComputerPanel: NSPanel {
         backgroundColor = .clear
         isMovableByWindowBackground = true
         ink.sessionPanel = self
+        actionFeedback.attach(model, panel: self)
         let hud = ComputerHUD(model: model, listener: listener, ink: ink,
                               resize: { [weak self] size in self?.resize(to: size) },
                               releaseEditor: { [weak self] in self?.releaseEditor() },
@@ -122,6 +124,7 @@ final class ComputerPanel: NSPanel {
     private func tearDown() {
         guard session != nil else { return }
         session = nil
+        actionFeedback.detach()
         ink.hide()
         listener?.stop()
         orderOut(nil)
@@ -289,6 +292,7 @@ private struct SessionPill: View {
     let status: String
     let toggle: () -> Void
     let stop: () -> Void
+    var progress: TurnProgress?
 
     var body: some View {
         VStack(spacing: -4) {
@@ -296,10 +300,53 @@ private struct SessionPill: View {
                 .help("Click to type, drag to move").accessibilityLabel("Talk or type")
                 .movableMark().zIndex(1)
             HStack(spacing: 9) {
-                Button(status, action: toggle).accessibilityHint("Show the composer")
+                Button(action: toggle) {
+                    if let progress { progress }
+                    else { Text(verbatim: status) }
+                }.accessibilityHint("Show the composer")
                 StopSquare(stop: stop)
             }.padding(.leading, 15).padding(.trailing, 6).padding(.vertical, 5).pill()
         }
+    }
+}
+
+// Keep the stop button still as step counts, action names and elapsed time
+// change. Labels come from operation codes, never field contents or app text.
+private struct TurnProgress: View {
+    let label: String
+    let step: Int?
+    let total: Int
+    let start: ContinuousClock.Instant
+    let end: ContinuousClock.Instant?
+    let verified: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if verified {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.mint)
+                    .accessibilityHidden(true)
+            }
+            Text(verbatim: label).lineLimit(1).minimumScaleFactor(0.85)
+            Spacer(minLength: 0)
+            if let step, total > 0, (1...total).contains(step) {
+                Text("\(step)/\(total)").foregroundStyle(Color(red: 0.8, green: 0.72, blue: 1))
+                    .accessibilityLabel("Step \(step) of \(total)")
+            }
+            if let end {
+                elapsed(end)
+            } else {
+                TimelineView(.periodic(from: .now, by: 0.25)) { _ in elapsed(.now) }
+            }
+        }
+        .monospacedDigit().frame(width: 214, height: 25)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func elapsed(_ now: ContinuousClock.Instant) -> some View {
+        let seconds = max(0, start.duration(to: now).components.seconds)
+        return Text(verbatim: String(format: "%lld:%02lld", seconds / 60, seconds % 60))
+            .font(.system(size: 12, weight: .medium, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.72)).accessibilityLabel("\(seconds) seconds elapsed")
     }
 }
 
@@ -342,15 +389,35 @@ private struct ComputerTurn: View {
     let toggle: () -> Void
     let stop: () -> Void
     private final class TurnState: ObservableObject {
+        @Published var end: ContinuousClock.Instant?
+        @Published var showProgress = true
         @Published var showResult = true
         @Published var guidanceFailed = false
         @Published var enabledPrompt: UUID?
     }
     @StateObject private var turn = TurnState()
 
+    private var progress: TurnProgress? {
+        guard turn.showProgress, !listener.holding, task.cleanupWarning == nil else { return nil }
+        if task.continuesAfterLaunch && task.stage == .finished {
+            guard model.error.isEmpty, model.conversationReply == nil else { return nil }
+            return TurnProgress(label: "Checking window", step: nil, total: 0,
+                                start: task.turnStarted, end: nil, verified: false)
+        }
+        // Finishing the protocol also retires the input channel, so
+        // interruptPending only distinguishes a pause during active work.
+        let verified = task.stage == .finished && task.outcome == "verified"
+            && !task.receipts.isEmpty && task.requestedMedia == nil && !task.exportFailed && !turn.guidanceFailed
+        guard verified || (task.stage == .working && task.plan?.interruptPending != true) else { return nil }
+        let action = verified ? nil : task.liveAction
+        return TurnProgress(label: verified ? task.title : action.map { FlowTask.actionLabel($0.operation) } ?? status,
+                            step: verified ? task.receipts.count : action?.ordinal,
+                            total: task.plan?.total ?? 0, start: task.turnStarted, end: turn.end, verified: verified)
+    }
+
     private var status: String {
         if listener.holding { return "Listening" }
-        if task.plan?.interruptPending == true { return "Pausing…" }
+        if task.stage == .working && task.plan?.interruptPending == true { return "Pausing…" }
         switch task.stage {
         case .approval: return "Please confirm"
         case .review: return "Checking…"
@@ -364,7 +431,11 @@ private struct ComputerTurn: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if compact { SessionPill(status: status, toggle: toggle, stop: stop) }
+            if compact {
+                SessionPill(status: status, toggle: toggle, stop: stop, progress: progress)
+            } else if let progress {
+                progress.padding(.horizontal, 14).padding(.vertical, 5).pill()
+            }
             if let message = task.cleanupWarning {
                 notice(message, acknowledge: true)
             } else if task.stage == .approval || task.stage == .question {
@@ -385,6 +456,12 @@ private struct ComputerTurn: View {
                                                           task.verifiedSwitch != nil || task.demonstration != nil)))) {
                 notice(task.status, acknowledge: task.outcome == "uncertain")
             }
+        }
+        .task(id: task.stage) {
+            guard task.stage == .finished, !task.continuesAfterLaunch else { return }
+            turn.end = .now
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            turn.showProgress = false
         }
         .task(id: task.stage) {
             guard model.task === task, model.conversationActive, !listener.holding else { return }

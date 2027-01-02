@@ -409,30 +409,54 @@ pub(super) fn maximize(goal: &str) -> Option<Step> {
     }
 }
 
-pub(super) fn window_action(goal: &str, f: &Frame) -> Result<Option<Plan>> {
+// Parse a whole object phrase, never a substring of a longer request.
+// A pronoun has no portable identity of its own. Only the active numeric
+// surface can supply it, and only in a continuous conversation.
+enum ClearObject {
+    Display,
+    Context,
+}
+
+fn clear_object(request: &str, conversation: bool) -> Option<ClearObject> {
+    let words = request.split_whitespace().collect::<Vec<_>>();
+    let [verb @ ("clear" | "reset"), object @ ..] = words.as_slice() else {
+        return None;
+    };
+    let object = if conversation {
+        object.strip_suffix(&["please"]).unwrap_or(object)
+    } else {
+        object
+    };
+    match object {
+        [] if *verb == "clear" => Some(ClearObject::Display),
+        ["it" | "that" | "this"] if conversation => Some(ClearObject::Context),
+        _ => {
+            let noun = match object {
+                ["the" | "this" | "that", rest @ ..] => rest,
+                _ => object,
+            };
+            match noun.strip_prefix(&["current"]).unwrap_or(noun) {
+                ["value" | "values" | "display"] => Some(ClearObject::Display),
+                ["result" | "number" | "entry"] if conversation => Some(ClearObject::Context),
+                _ => None,
+            }
+        }
+    }
+}
+
+pub(super) fn window_action(goal: &str, f: &Frame, conversation: bool) -> Result<Option<Plan>> {
     let normalized = norm(instruction(goal).trim_end_matches(['.', '!', '?']));
-    let command = match normalized.as_str() {
-        "clear"
-        | "clear value"
-        | "clear values"
-        | "clear the value"
-        | "clear the values"
-        | "clear display"
-        | "clear the display"
-        | "reset display"
-        | "reset the display"
-        | "reset the value"
-        | "clear the current value"
-        | "clear this value" => {
-            let key = display::key(f).context(
+    let command = if let Some(object) = clear_object(&normalized, conversation) {
+        let key = display::key(f)
+            .filter(|key| matches!(object, ClearObject::Display) || display::local_pad(f, key))
+            .context(
                 "I couldn't identify one clear control and its visible value. Nothing changed.",
             )?;
-            step("activate", "button", &key.name, "cleared")
-        }
-        _ => match maximize(goal) {
-            Some(step) => step,
-            None => return Ok(None),
-        },
+        step("activate", "button", &key.name, "cleared")
+    } else if let Some(action) = maximize(goal) {
+        action
+    } else {
+        return Ok(None);
     };
     Ok(Some(Plan {
         steps: vec![command],
