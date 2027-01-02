@@ -212,7 +212,7 @@ namespace Flow
             handsFree.IsChecked = false;
             guide.Text = Native
                 ? "Use a window containing only standard Win32 buttons. Try “Click Blue then press Green”. Switch to it within three seconds of sending and again after approval."
-                : Apps ? "Add windows, or say “Switch to app Notepad” on the floating desktop. Try “List controls in 1”, “Do the same in the other window” or “Find control Draft across windows”. Plan with AI shares just your instruction."
+                : Apps ? "On the floating desktop try “Open Calculator and compute 125 × 8”, “Open Notes” (Notepad), then “Where do I create a new note?” Or add windows and say “List controls in 1”. Plan with AI shares just your instruction."
                 : mode.SelectedIndex == 0
                 ? "Use a temporary browser without an AI planner. Try “Open https://example.org then read page”. Follow up with “Show controls”, “Undo last” or “Redo”."
                 : "Plan in a temporary browser with your configured CLI. Review the destination before sharing the request and page observations.";
@@ -389,6 +389,7 @@ namespace Flow
         void InterruptWorkflow(bool spoken = false)
         {
             if (!CanInterrupt() || !VisibleSession()) return;
+            ClearNotePointer();
             // RunSteps publishes navigation and read-only context only after
             // verification. A pending effect must not become a replay target.
             InvalidateDesktop();

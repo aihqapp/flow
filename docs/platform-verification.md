@@ -9,6 +9,30 @@ and the [floating session](skydive.md#current-checkpoint) remain separate.
 PASS covers only the named exercise. FAIL includes missing implementations.
 BLOCKED needs a resource or authorization. NOT TESTED makes no claim.
 
+### Windows 0.1.30 additions
+
+In the floating Windows apps conversation try “Open Calculator and compute
+125 times 8”, “clear calc values”, “Open Notes”, “Maximize Notes”, “Where
+do I create a new note?”, “Click it” and “What was done?”. Notes opens
+Microsoft Notepad. Use disposable windows in Standard mode and a tabbed
+Notepad. The [checkpoint](skydive.md#current-checkpoint) records the observed
+session. Run `scripts/windows-calculator-smoke.ps1` for offline parsing.
+With a disposable Calculator, use `-Live` and switch to it when prompted.
+With a single blank Notepad tab in front, run Windows PowerShell in STA
+mode with `scripts/windows-notes-smoke.ps1 -Layout <layout> -DisposableNotepad`.
+It leaves a second blank tab.
+
+**Dictation recovery** is an opt-in, local Windows Lab, off by default.
+The Windows stage reuses the recovery logic from PR #17. For short ordinary
+Parakeet Unified English dictations (up to 15 seconds), it can retry quiet
+or empty speech. Automatic Send, printed output and separate service capture
+paths are excluded. Recovered words can be incomplete. The original clip
+is kept under the normal history policy. The switch stays on this device.
+In a disposable Windows profile, a fixture at 0.4% original amplitude
+left an empty editor with the Lab off and inserted the expected word once
+with it on. At 1.2% both paths inserted it once. Physical room noise and
+microphone behavior remain unverified.
+
 The 0.1.20 x64 development host passed startup and direct transcription
 but overflowed the main thread stack on automatic Ask capture (0xC00000FD).
 With the staged MSVC stack reserve raised to 8 MiB, the same offline WAV

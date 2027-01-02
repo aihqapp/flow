@@ -80,6 +80,20 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**Windows 0.1.30 development build, 2 January.** One typed session in the
+floating workspace opened Windows Calculator, computed 125 × 8, read back
+1,000, cleared it to zero and opened Notepad as the Windows notes app.
+It verified maximization, marked New tab, accepted “Click it” once, checked
+the new blank tab, recapped verified effects and stopped. A second expression
+(13 + 17) and cancelled and repeated button invocations were checked
+separately. The first Calculator probe failed because the expression control
+disappears when cleared. An operation still needs a readable equation.
+The arrow is short-lived and bound to the original window and tab selection.
+This covers Standard mode binary arithmetic and the packaged Windows 11
+Notepad. It does not certify arbitrary expressions or other notes editors.
+Next repeat with a physical microphone, audible interruption, target
+correction and takeover on an isolated Windows desktop.
+
 **Windows 0.1.28 development build.** The floating workspace resolved a
 request to inspect controls in an unpinned WinForms app, switch to a WPF
 app, inspect its controls and return to the first app. Both sets of

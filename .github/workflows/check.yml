@@ -230,7 +230,7 @@ jobs:
           Set-Location target/voice
           cargo +stable build --locked --bin hex
           if ($LASTEXITCODE) { throw "Windows host compilation failed" }
-          cargo +stable test --locked --bin hex -- voice_ speech_watch_
+          cargo +stable test --locked --bin hex -- voice_ speech_watch_ flow_recovery dictation_recovery
       - name: Validate unsigned MSIX and every extracted payload
         run: |
           foreach ($version in "0.1.0.0","0.1.0.1") {
@@ -251,6 +251,8 @@ jobs:
           ./scripts/windows-home-smoke.ps1 target/0.1.0.1/expanded
           ./scripts/windows-conversation-smoke.ps1 target/0.1.0.1/expanded
           ./scripts/windows-workflow-smoke.ps1 target/0.1.0.1/expanded
+      - name: Check Windows Calculator grammar without launching apps
+        run: ./scripts/windows-calculator-smoke.ps1
       - name: Verify separate Codex account isolation using a disposable CLI
         run: pwsh -NoProfile -File scripts/windows-login-smoke.ps1 -Layout target/0.1.0.1/expanded
       - name: Exercise packaged Windows Ask with a disposable provider

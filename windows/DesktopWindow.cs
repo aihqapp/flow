@@ -31,6 +31,44 @@ namespace Flow
             return GetLastInputInfo(ref info) ? (uint?)info.tick : null;
         }
         internal readonly IntPtr Handle;
+        [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent,Visitor visit,IntPtr data);
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+        static extern int GetPackageFamilyName(IntPtr process,ref int length,StringBuilder name);
+        internal static bool InboxApp(IntPtr handle,bool notes,bool child=false) {
+            uint id;
+            if(GetWindowThreadProcessId(handle,out id)==0) return false;
+            try {
+                using(var app=Process.GetProcessById((int)id)) {
+                    if(!notes && !child && app.ProcessName=="ApplicationFrameHost" &&
+                        String.Equals(app.MainModule.FileName,System.IO.Path.Combine(Environment.SystemDirectory,"ApplicationFrameHost.exe"),StringComparison.OrdinalIgnoreCase)) {
+                        bool found=false;
+                        EnumChildWindows(handle,(h,p)=>{ found=InboxApp(h,false,true); return !found; },IntPtr.Zero);
+                        return found;
+                    }
+                    if(!String.Equals(app.ProcessName,notes?"Notepad":"CalculatorApp",StringComparison.OrdinalIgnoreCase)) return false;
+                    int size=128;
+                    var family=new StringBuilder(size);
+                    return GetPackageFamilyName(app.Handle,ref size,family)==0 &&
+                        family.ToString()==(notes?"Microsoft.WindowsNotepad_8wekyb3d8bbwe":"Microsoft.WindowsCalculator_8wekyb3d8bbwe");
+                }
+            } catch(Exception) { return false; }
+        }
+        internal static IntPtr FindInbox(bool notes) {
+            IntPtr result=IntPtr.Zero;
+            if(!EnumWindows((h,p)=>{
+                if(IsWindowVisible(h) && GetWindowTextLengthW(h)>0 && InboxApp(h,notes)) {
+                    if(result!=IntPtr.Zero) return false;
+                    result=h;
+                }
+                return true;
+            },IntPtr.Zero)) throw new InvalidOperationException();
+            return result;
+        }
+        internal static DesktopWindow BindInbox(IntPtr h,int index) {
+            uint pid;
+            GetWindowThreadProcessId(h,out pid);
+            return new DesktopWindow(h,index,NativeControls.Identify(h,(int)pid));
+        }
         // Only a direct floating request can name a new process. Reject
         // ambiguous apps before inspecting a target or changing foreground.
         internal static IntPtr ResolveNamed(string name,uint input,out string identity) {
@@ -93,16 +131,21 @@ namespace Flow
             return name.ToString();
         }
         internal bool Valid() {
+            return SameWindow() && title.Length < 1024 && Title() == title;
+        }
+        bool SameWindow() {
             uint actual;
             return GetProp(Handle, marker) == (IntPtr)1 && IsWindowVisible(Handle) && !IsIconic(Handle)
-                && GetWindowThreadProcessId(Handle, out actual) == thread && actual == pid
-                && title.Length < 1024 && Title() == title;
+                && GetWindowThreadProcessId(Handle, out actual) == thread && actual == pid;
         }
         internal bool Current() {
+            return CurrentIdentity() && Valid();
+        }
+        internal bool CurrentIdentity() {
             uint owner;
             IntPtr foreground = GetForegroundWindow();
             return GetAncestor(foreground, 2) == Handle && GetWindowThreadProcessId(foreground, out owner) != 0
-                && owner == pid && Valid();
+                && owner == pid && SameWindow();
         }
         internal void Activate() {
             if (Valid() && !Current()) SetForegroundWindow(Handle);

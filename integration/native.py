@@ -188,11 +188,13 @@ def stage(dest):
     shutil.copyfile("src/hex/profile.rs", dest / "src/flow_profile.rs")
     if sys.platform == "win32":
         import workspace
+        import windows_recovery
         import windows_usage
 
         windows(dest)
         workspace.stage(dest)
         windows_usage.stage(dest)
+        windows_recovery.stage(dest)
     elif sys.platform == "linux":
         import linux
 

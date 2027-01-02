@@ -34,6 +34,14 @@ Assert-Routine ((@('focus 1')*33) -join ' then ') (@('focus 1')*33)
 # Only direct, complete, scoped clauses can introduce an app. No process
 # discovery runs in this test, and provider output remains numeric only.
 $type=$asm.GetType('Flow.ComputerPane',$true)
+$inbox=$type.GetMethod('ParseInbox',[Reflection.BindingFlags]'NonPublic,Static')
+foreach($text in 'Open Calculator','Compute 125 times 8','Clear calc values','Open Notes','Maximize Notes','Where do I create a new note?','Click it'){
+    if(!$inbox.Invoke($null,@($text))){throw "Missing desktop operation for $text"}
+}
+foreach($text in 'Do not clear calc values','Open Notes?','Click it?','Click it twice','Compute 1 / 0','Open Notes then delete a file','Open calculator.exe /x','Run calc'){
+    if($inbox.Invoke($null,@($text))){throw "Unexpected desktop authorization for $text"}
+}
+'PASS bounded Windows inbox app requests and rejection of out-of-scope effects'
 $flags=[Reflection.BindingFlags]'NonPublic,Static'
 $split=$type.GetMethod('Clauses',$flags)
 $named=$type.GetMethod('NamedTarget',$flags)

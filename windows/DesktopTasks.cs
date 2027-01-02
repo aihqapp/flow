@@ -49,6 +49,7 @@ namespace Flow
             if (desktopTimer != null) { desktopTimer.Stop(); desktopTimer = null; }
         }
         void ClearDesktop() {
+            ClearAppConversation();
             InvalidateDesktop();
             lastWorkflow = null;
             lastVerified = null;
@@ -124,7 +125,7 @@ namespace Flow
         }
 
         // Do not block the dispatcher or queue work behind a stalled provider.
-        void OnWindow<T>(DesktopWindow window, Func<Func<bool>, T> work, Action<T> done, bool writing=false, uint? workflowInput=null) {
+        void OnWindow<T>(DesktopWindow window, Func<Func<bool>, T> work, Action<T> done, bool writing=false, uint? workflowInput=null, bool newTab=false) {
             InvalidateDesktop(false);
             if (!VisibleSession() || !window.Valid()) { DesktopEnd(Lost); return; }
             if (Volatile.Read(ref desktopBusy) != 0) { DesktopEnd("Waiting for the previous app to respond."); return; }
@@ -154,11 +155,14 @@ namespace Flow
                 status.Text = "Working in " + window;
                 string failed = writing ? "Effect unconfirmed. Check the app before continuing."
                     : "Unavailable, protected or changed target. Review the window again.";
+                // A new tab may change the caption. NoteActions checks the
+                // original tab and caption until dispatch, then the new tab.
+                Func<bool> current = () => newTab ? window.CurrentIdentity() : window.Current();
                 Tick(delegate {
-                    if (!window.Current() || watch.ElapsedMilliseconds >= 10000) DesktopEnd(failed);
+                    if (!current() || watch.ElapsedMilliseconds >= 10000) DesktopEnd(failed);
                 });
                 desktopJobs.Add(delegate {
-                    Func<bool> active = () => stamp == generation && !locked && watch.ElapsedMilliseconds < 10000 && window.Current()
+                    Func<bool> active = () => stamp == generation && !locked && watch.ElapsedMilliseconds < 10000 && current()
                         && inputStamp.HasValue && (!workflowInput.HasValue || workflowInput == inputStamp) && inputStamp == DesktopWindow.LastInput();
                     string error = null;
                     T result = default(T);
@@ -172,7 +176,7 @@ namespace Flow
                     Dispatcher.BeginInvoke(new Action(delegate {
                         if (generation != stamp || !VisibleSession()) return;
                         InvalidateDesktop(false);
-                        if (error != null || !window.Current()) { DesktopEnd(error ?? failed); return; }
+                        if (error != null || !current()) { DesktopEnd(error ?? failed); return; }
                         done(result);
                     }));
                 });
@@ -236,6 +240,7 @@ namespace Flow
             if (command.Length > 4096) { DesktopClarify("Use at most 4,096 characters."); return; }
             var correction = IsFloating ? Correction(command) : null;
             var workflow = correction ?? command;
+            if (IsFloating && AppConversation(workflow)) return;
             var window = windows.SelectedItem as DesktopWindow;
             string namedOperation;
             if (window == null && !(IsFloating && !workflow.Contains("?") &&

@@ -1,0 +1,142 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace Flow {
+    public sealed partial class ComputerPane {
+        enum InboxOp { Calculator, Compute, Clear, Notes, Maximize, Point, Click }
+        sealed class InboxStep {
+            internal InboxOp Op;
+            internal string Expression;
+            internal bool Notes { get { return Op>=InboxOp.Notes; } }
+        }
+        readonly Queue<string> appEffects=new Queue<string>();
+        DesktopWindow noteTarget, calculationTarget;
+        NoteActions notePointer;
+        void ClearNotePointer() {
+            if(notePointer!=null) notePointer.Dispose();
+            notePointer=null;
+        }
+        void ClearAppConversation() {
+            ClearNotePointer();
+            noteTarget=calculationTarget=null;
+            appEffects.Clear();
+        }
+        static InboxStep ParseInbox(string line) {
+            if(line.Contains("?") && !Instruction(line.Trim(),@"\Awhere [^?]+\?\z").Success) return null;
+            string text=Regex.Replace(line.Trim(),@"^(?:please\s+)?","",RegexOptions.IgnoreCase).TrimEnd('.','?','!');
+            if(Instruction(text,@"\A(?:open|launch|show) (?:the )?calc(?:ulator)?\z").Success) return new InboxStep {Op=InboxOp.Calculator};
+            if(Instruction(text,@"\Aclear (?:the )?calc(?:ulator)?(?: values?| display)?\z").Success) return new InboxStep {Op=InboxOp.Clear};
+            if(Instruction(text,@"\A(?:open|launch) (?:the )?(?:notes|notepad)(?: app)?\z").Success) return new InboxStep {Op=InboxOp.Notes};
+            if(Instruction(text,@"\Amaximi[sz]e (?:the )?(?:notes|notepad)(?: window)?\z").Success) return new InboxStep {Op=InboxOp.Maximize};
+            if(Instruction(text,@"\A(?:where (?:can I |do I |should I |to |is (?:the )?)|(?:show me |point to )(?:where to |the )?)(?:create |add |start |open )?(?:a )?new (?:note|tab)(?: button)?(?: in (?:notes|notepad))?\z").Success)
+                return new InboxStep {Op=InboxOp.Point};
+            if(Instruction(text,@"\A(?:click|press) (?:it|that|that button)\z").Success) return new InboxStep {Op=InboxOp.Click};
+            var expr=Instruction(text,@"\A(?:calculate|compute|work out) (.+?)(?: (?:in|using) (?:the )?calculator)?\z");
+            if(expr.Success && CalculatorActions.CanParse(expr.Groups[1].Value))
+                return new InboxStep {Op=InboxOp.Compute,Expression=expr.Groups[1].Value};
+            return null;
+        }
+        bool AppConversation(string command) {
+            if(Instruction(command.Trim(),@"\A(?:what (?:was done|did you do|have you done)|recap)(?: so far)?[?.!]*\z").Success && appEffects.Count>0) {
+                ClearNotePointer();
+                Reply("Verified app actions: "+String.Join(" ",appEffects));
+                return true;
+            }
+            var steps=Regex.Split(command.Trim(),@"(?:,?\s+(?:and then|then|and)\s+|,\s+)",RegexOptions.IgnoreCase,TimeSpan.FromMilliseconds(100))
+                .Select(ParseInbox).ToArray();
+            if(steps.Length>MaxSteps || steps.Any(s=>s==null)) { ClearNotePointer(); return false; }
+            if(steps.Any(s=>s.Op==InboxOp.Click) && (steps.Length!=1 || notePointer==null)) {
+                DesktopClarify("Ask where to create a note first, then say “click it”.");return true;
+            }
+            if(steps[0].Op!=InboxOp.Click) ClearNotePointer();
+            if(steps.Length>1 && steps.Any(s=>s.Op==InboxOp.Point)) {
+                DesktopClarify("Ask me to point to the button in a separate step.");return true;
+            }
+            Silence();
+            response.Clear();
+            var stamp=DesktopWindow.LastInput();
+            if(!stamp.HasValue) { DesktopEnd("Cannot verify input.");return true; }
+            RunWithSpeechInterruption(()=>RunInbox(steps,0,stamp.Value,new List<string>()));
+            return true;
+        }
+        void RunInbox(InboxStep[] steps,int index,uint stamp,List<string> results) {
+            if(!VisibleSession() || DesktopWindow.LastInput()!=stamp) { DesktopEnd("Input changed. Workflow stopped.");return; }
+            if(index==steps.Length) {
+                DesktopEnd("Workflow complete");
+                Reply(String.Join(" ",results));
+                return;
+            }
+            var step=steps[index];
+            var existing=step.Notes?noteTarget:calculationTarget;
+            if(existing!=null && !existing.Valid()) {
+                ClearNotePointer();
+                if(step.Notes) noteTarget=null; else calculationTarget=null;
+                DesktopEnd(Lost);return;
+            }
+            Action<IntPtr> bind=h=>{
+                var target=windows.Items.Cast<DesktopWindow>().FirstOrDefault(w=>w.Handle==h && w.Valid());
+                if(target==null) {
+                    target=DesktopWindow.BindInbox(h,windows.Items.Count+1);
+                    windows.Items.Add(target);
+                }
+                if(step.Notes) noteTarget=target; else calculationTarget=target;
+                ExecuteInbox(target,steps,index,stamp,results);
+            };
+            if(existing!=null) { ExecuteInbox(existing,steps,index,stamp,results);return; }
+            if(windows.Items.Count>=8) { DesktopEnd("Clear windows before adding more.");return; }
+            try {
+                var candidate=DesktopWindow.FindInbox(step.Notes);
+                if(candidate!=IntPtr.Zero && step.Op!=InboxOp.Notes) { bind(candidate);return; }
+                if(step.Notes && step.Op!=InboxOp.Notes || step.Op==InboxOp.Clear) { DesktopEnd("Open the app first.");return; }
+                InvalidateDesktop();
+                Change(Stage.Working,step.Notes?"Opening Notepad…":"Opening Calculator…");
+                if(DesktopWindow.LastInput()!=stamp) { DesktopEnd("Input changed. Workflow stopped.");return; }
+                using(Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,step.Notes?"notepad.exe":"calc.exe")) {UseShellExecute=false})) {}
+                var timer=Stopwatch.StartNew();
+                Tick(delegate {
+                    if(!VisibleSession() || DesktopWindow.LastInput()!=stamp || timer.ElapsedMilliseconds>8500) { DesktopEnd(Lost);return; }
+                    var current=DesktopWindow.GetForegroundWindow();
+                    try {
+                        if(current!=IntPtr.Zero && DesktopWindow.InboxApp(current,step.Notes)) bind(current);
+                    } catch(Exception) { DesktopEnd(Lost); }
+                });
+            } catch(Exception) { DesktopEnd("Select one available Windows app window."); }
+        }
+        void ExecuteInbox(DesktopWindow target,InboxStep[] steps,int index,uint stamp,List<string> results) {
+            var step=steps[index];
+            var pointer=notePointer;
+            bool click=step.Op==InboxOp.Click;
+            if(click) notePointer=null;
+            OnWindow(target,active=>{
+                if(!active() || !DesktopWindow.InboxApp(target.Handle,step.Notes)) throw new InvalidOperationException();
+                switch(step.Op) {
+                    case InboxOp.Compute:
+                    case InboxOp.Clear:
+                        bool unchanged;
+                        string value=CalculatorActions.Run(target.Handle,step.Expression,()=>!active(),out unchanged);
+                        if(unchanged) return "Calculator was already clear.";
+                        return step.Op==InboxOp.Clear?"Cleared Calculator to "+value+".":"Result is "+value+".";
+                    case InboxOp.Maximize: return ResizeWindow(target.Handle,true,active)+" Notepad.";
+                    case InboxOp.Point:
+                        var mark=NoteActions.Point(target,active);
+                        Dispatcher.Invoke(new Action(delegate { if(active()) notePointer=mark; else mark.Dispose(); }));
+                        return "The arrow points to New tab in Notepad.";
+                    case InboxOp.Click: return pointer.Click(active);
+                    default: return step.Notes?"Opened Notepad.":"Opened Calculator.";
+                }
+            },message=>{
+                if(click && !target.Valid()) noteTarget=null;
+                windows.SelectedItem=target;
+                RememberNavigation(target);
+                results.Add(message);
+                if(appEffects.Count>=MaxSteps) appEffects.Dequeue();
+                appEffects.Enqueue(message);
+                RunInbox(steps,index+1,stamp,results);
+            },true,stamp,click);
+        }
+    }
+}
