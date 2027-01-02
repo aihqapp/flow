@@ -74,6 +74,11 @@ impl PreviewPrivacy {
 /// Match Home's four daily groups and five short excerpts per group.
 /// Never include cancelled drafts, raw source, OCR, apps or recordings.
 pub(super) fn recent() -> color_eyre::Result<()> {
+    if std::env::var_os("FLOW_DATA_DIR").is_some()
+        && std::env::var_os("FLOW_ENGINE_DIR").is_none_or(|path| path.is_empty())
+    {
+        color_eyre::eyre::bail!("An isolated workspace requires an isolated voice profile.");
+    }
     let root = crate::app_paths::support_dir()?;
     let retention = settings(&root)?.history_retention;
     let now = crate::desktop::events::now_ms();

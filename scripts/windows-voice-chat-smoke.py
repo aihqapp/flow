@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 
 def main(folder: Path, expected: str):
@@ -29,23 +30,39 @@ def main(folder: Path, expected: str):
     if state.get("device") != "Audio fixture" or state["state"] != "listening":
         raise RuntimeError("The host did not report synthetic input")
     # The watcher must never return a transcription or leave the mic occupied.
-    for cancel in (True, False):
+    for cancel in ("early", "armed", "none"):
         start = time.monotonic()
         with subprocess.Popen(
             [folder / "flow.exe", "desktop"], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8",
         ) as proc:
             proc.stdin.write('{"op":"watchspeech"}\n')
-            if cancel:
+            if cancel == "early":
                 proc.stdin.write('{"op":"cancel"}\n')
             proc.stdin.flush()
+            prefix = []
             try:
+                if cancel == "armed":
+                    with ThreadPoolExecutor(max_workers=1) as reader:
+                        try:
+                            prefix.append(json.loads(reader.submit(proc.stdout.readline).result(10)))
+                            if prefix != [{"event": "ready"}]:
+                                raise RuntimeError("Watcher did not arm")
+                            proc.stdin.write('{"op":"cancel"}\n')
+                            proc.stdin.flush()
+                        except BaseException:
+                            proc.kill()
+                            raise
                 proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 raise
-            events = [json.loads(line) for line in proc.stdout]
-            sequence = ["cancelled"] if cancel else ["ready", "speech", "closed"]
+            events = prefix + [json.loads(line) for line in proc.stdout]
+            sequence = {
+                "early": ["cancelled"],
+                "armed": ["ready", "cancelled"],
+                "none": ["ready", "speech", "closed"],
+            }[cancel]
             if proc.returncode or events != [{"event": name} for name in sequence]:
                 raise RuntimeError("Unexpected speech interruption events")
             status = subprocess.run(

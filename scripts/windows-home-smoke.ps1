@@ -58,7 +58,7 @@ if($decode.Invoke($null,@($private.Replace('true','false'))).Items.Count){throw 
 $hostPath=(Resolve-Path -LiteralPath "$Layout/FlowVoice.exe").Path
 $base=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $dir=Join-Path $base ("Flow home "+[guid]::NewGuid())
-function Read-HomeReport([string]$command) {
+function Read-HomeReport([string]$command,[switch]$MissingEngine) {
     $start=[Diagnostics.ProcessStartInfo]::new($hostPath,$command)
     $start.UseShellExecute=$false
     $start.CreateNoWindow=$true
@@ -67,11 +67,21 @@ function Read-HomeReport([string]$command) {
     $start.StandardOutputEncoding=[Text.Encoding]::UTF8
     $start.EnvironmentVariables['FLOW_ENGINE_DIR']="$dir/engine"
     $start.EnvironmentVariables['FLOW_DATA_DIR']="$dir/data"
+    if($MissingEngine) {
+        $start.EnvironmentVariables.Remove('FLOW_ENGINE_DIR')
+        $start.EnvironmentVariables['APPDATA']="$dir/roaming"
+        $start.EnvironmentVariables['LOCALAPPDATA']="$dir/local"
+    }
     $p=[Diagnostics.Process]::Start($start)
     try {
         $reply=$p.StandardOutput.ReadToEndAsync()
         $p.BeginErrorReadLine()
-        if(!$p.WaitForExit(10000) -or $p.ExitCode -ne 0){throw 'Home report unavailable'}
+        if(!$p.WaitForExit(10000)){throw 'Home report timed out'}
+        if($MissingEngine) {
+            if(!$p.ExitCode -or $reply.Result){throw 'Isolated preview fell back to default profile'}
+            return
+        }
+        if($p.ExitCode -ne 0){throw 'Home report unavailable'}
         $reply.Result
     } finally {
         if(!$p.HasExited){$p.Kill();$p.WaitForExit()}
@@ -80,6 +90,7 @@ function Read-HomeReport([string]$command) {
 }
 try {
     $null=New-Item -ItemType Directory -Path $dir
+    Read-HomeReport 'flow-recent' -MissingEngine
     $empty=Read-HomeReport 'flow-recent'
     if($decode.Invoke($null,@($empty)).Items.Count -or !(Test-Path "$dir/engine")){throw 'Expected empty profile'}
     $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
