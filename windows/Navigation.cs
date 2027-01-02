@@ -22,7 +22,8 @@ namespace Flow {
         bool compact=Kit.Load("CompactSidebar")=="on";
         Button compactButton;
         int navigation;
-        bool switching;
+        bool switching,closeAfterSwitch;
+        readonly VoiceSurface voiceSurface=new VoiceSurface();
         static readonly string[] nativePanes={"settings","models","history","meetings","output","labs","whats-new","modes"};
 
         // The bundled client talks to the existing owner-only host pipe. Never
@@ -39,22 +40,35 @@ namespace Flow {
             int turn=++window.navigation;
             if(window.view.Content==window.ask) window.ask.Stop();
             if(window.view.Content==window.computer) window.computer.Stop();
-            bool opened=await Task.Run(delegate {
-                try {
-                    var psi=new ProcessStartInfo(Bridge.Sibling("FlowVoice.exe"),"window show "+pane+" --json") {
-                        UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true
-                    };
-                    using (var p=Process.Start(psi)) {
-                        p.BeginOutputReadLine(); p.BeginErrorReadLine();
-                        if (!p.WaitForExit(12000)) { p.Kill(); return false; }
-                        return p.ExitCode==0;
-                    }
-                } catch(Exception) { return false; }
-            });
-            window.switching=false;
-            if(turn!=window.navigation || !window.IsVisible) return;
-            if(opened) window.WindowState=WindowState.Minimized;
-            else Kit.ShowError("This screen is unavailable. Check that Flow Voice is running and the feature is allowed.");
+            try {
+                int id=await Task.Run(()=>VoiceSurface.ShowPane(pane));
+                if(turn!=window.navigation || !window.IsVisible) return;
+                var surface=window.voiceSurface;
+                if(!surface.Attached(id)) {
+                    var hwnd=await Task.Run(()=>VoiceSurface.FindPanel(id));
+                    if(turn!=window.navigation || !window.IsVisible) return;
+                    window.view.Content=surface;
+                    window.UpdateLayout();
+                    surface.Attach(hwnd,id);
+                }
+                window.ArmStop(false);
+                window.search.Clear();
+                window.SelectRoute(pane);
+                window.Title="Flow "+(pane=="settings"?"General":pane=="whats-new"?"What's new":Char.ToUpperInvariant(pane[0])+pane.Substring(1));
+                window.Activate();
+            } catch(Exception) {
+                if(!window.IsVisible) return;
+                if(window.view.Content==window.voiceSurface && !window.voiceSurface.Connected) {
+                    window.voiceSurface.Release();
+                    window.view.Content=window.home;
+                    window.SelectRoute("home");
+                    window.Title="Flow Home";
+                }
+                Kit.ShowError("This screen is unavailable. Check that Flow Voice is running and the feature is allowed.");
+            } finally {
+                window.switching=false;
+                if(window.closeAfterSwitch) { window.closeAfterSwitch=false; window.Close(); }
+            }
         }
         void AddRoute(string id,string label,string symbol,Action route) {
             var glyph=Kit.Label(symbol,16);

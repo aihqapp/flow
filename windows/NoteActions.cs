@@ -92,26 +92,41 @@ namespace Flow {
                     "The marked Notepad control changed. Ask where to create a note again.");
                 Require(active() && target.Current() && WindowUnchanged() && Volatile.Read(ref disposed) == 0,
                     "The marked Notepad control changed before it could be used.");
-                before.Invoke.Invoke();
-                var clock = Stopwatch.StartNew();
-                while (active() && target.CurrentIdentity() && clock.ElapsedMilliseconds < 2200) {
-                    try {
-                        var after = Observe(target, active, true, false, true);
-                        if (after.Tabs.Length == tabs.Length + 1 && !tabs.Contains(after.Selected) &&
-                            tabs.All(id => after.Tabs.Contains(id)) && after.Tabs.Contains(after.Selected) &&
-                            Empty(after.Editor) && active() && target.CurrentIdentity())
-                            return "I created a blank tab in Notepad.";
-                    } catch (ElementNotAvailableException) {
-                        // The tab strip can be rebuilt while the new tab becomes selected.
-                    } catch (InvalidOperationException) {
-                        // Read back again without dispatching another action.
-                    }
-                    Thread.Sleep(60);
-                }
-                throw new InvalidOperationException("I couldn't verify that Notepad created a blank tab.");
+                InvokeAndVerify(target, before, active);
+                return "I created a blank tab in Notepad.";
             } finally {
                 Dispose();
             }
+        }
+
+        internal static void CreateBlank(DesktopWindow target, Func<bool> active) {
+            var before = Observe(target, active, false, true, false);
+            InvokeAndVerify(target, before, active);
+        }
+
+        static void InvokeAndVerify(DesktopWindow target, Observation before, Func<bool> active) {
+            Require(active() && target.Current(), "The Notepad window moved or lost focus.");
+            before.Invoke.Invoke();
+            var clock = Stopwatch.StartNew();
+            while (active() && target.CurrentIdentity() && clock.ElapsedMilliseconds < 2200) {
+                try {
+                    var after = Observe(target, active, true, false, true);
+                    if (NewSelectedTab(before.Tabs, after.Tabs, after.Selected) &&
+                        active() && target.CurrentIdentity() && Empty(after.Editor) && active() && target.CurrentIdentity())
+                        return;
+                } catch (ElementNotAvailableException) {
+                    // The tab strip can be rebuilt while the new tab becomes selected.
+                } catch (InvalidOperationException) {
+                    // Read back again without dispatching another action.
+                }
+                Thread.Sleep(60);
+            }
+            throw new InvalidOperationException("I couldn't verify that Notepad created a blank tab.");
+        }
+
+        static bool NewSelectedTab(string[] before, string[] after, string selected) {
+            return after.Length == before.Length + 1 && !before.Contains(selected) &&
+                before.All(id => after.Contains(id)) && after.Contains(selected);
         }
 
         static Observation Observe(DesktopWindow target, Func<bool> active, bool identityOnly, bool findButton, bool findEditor) {

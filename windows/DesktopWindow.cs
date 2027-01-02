@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -67,6 +68,59 @@ namespace Flow
                 return true;
             },IntPtr.Zero)) throw new InvalidOperationException();
             return result;
+        }
+        // The System32 shim can fall back to classic Notepad during
+        // package startup. Activate the exact app whose controls we verify.
+        [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IApplicationActivationManager {
+            void ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string appId,
+                [MarshalAs(UnmanagedType.LPWStr)] string arguments, uint options, out uint process);
+        }
+        internal static uint LaunchNotepad() {
+            var cls=Type.GetTypeFromCLSID(new Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C"),true);
+            var manager=(IApplicationActivationManager)Activator.CreateInstance(cls);
+            try {
+                uint process;
+                manager.ActivateApplication("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",null,0,out process);
+                if(process==0) throw new InvalidOperationException();
+                return process;
+            } finally { Marshal.ReleaseComObject(manager); }
+        }
+        internal static Dictionary<IntPtr,uint> NotepadWindows() {
+            var windows=new Dictionary<IntPtr,uint>();
+            if(!EnumWindows((h,p)=>{
+                uint id;
+                if(IsWindowVisible(h) && InboxApp(h,true) && GetWindowThreadProcessId(h,out id)!=0)
+                    windows[h]=id;
+                return true;
+            },IntPtr.Zero)) throw new InvalidOperationException();
+            return windows;
+        }
+        internal static IntPtr ActivatedNotepad(Dictionary<IntPtr,uint> before,uint activation) {
+            IntPtr root=GetAncestor(GetForegroundWindow(),2);
+            var current=NotepadWindows();
+            uint owner;
+            if(!current.TryGetValue(root,out owner) || IsIconic(root)) return IntPtr.Zero;
+            int added=0;
+            foreach(var h in current.Keys) if(!before.ContainsKey(h)) added++;
+            // Notepad may relay activation to an existing packaged process.
+            // A relay must produce exactly one new foreground window in that process.
+            if(before.ContainsKey(root))
+                return added==0 && current.Count==1 && owner==activation && before[root]==owner ? root : IntPtr.Zero;
+            if(added!=1) return IntPtr.Zero;
+            if(owner==activation) return root;
+            foreach(var prior in before) {
+                uint live;
+                if(prior.Value==owner && current.TryGetValue(prior.Key,out live) && live==owner) return root;
+            }
+            return IntPtr.Zero;
+        }
+        internal static string InboxIdentity(IntPtr h) {
+            uint pid;
+            if(GetWindowThreadProcessId(h,out pid)==0) return null;
+            try { return NativeControls.Identify(h,(int)pid); }
+            catch(InvalidOperationException) { return null; }
+            catch(ArgumentException) { return null; }
         }
         internal static DesktopWindow BindInbox(IntPtr h,int index) {
             uint pid;

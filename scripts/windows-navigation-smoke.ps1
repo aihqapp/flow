@@ -18,6 +18,28 @@ $env:APPDATA="$qa\AppData\Roaming"
 $env:LOCALAPPDATA="$qa\AppData\Local"
 $env:HEX_AUDIO_FIXTURE=(Resolve-Path "$PSScriptRoot/../upstream/hex/tests/fixtures/vocabulary/audio/distractor-01.wav").Path
 if((Get-FileHash -LiteralPath $env:HEX_AUDIO_FIXTURE).Hash -ne '2888a2220be34810571c7bc7bb0d379281ec12864d6b07ec91cf197a55d78533'){throw 'Unexpected fixture'}
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class SettingsChild {
+    delegate bool Callback(IntPtr h,IntPtr arg);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent,Callback cb,IntPtr data);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h,out Rect r);
+    struct Rect {public int left,top,right,bottom;}
+    public static IntPtr Find(IntPtr parent,int host) {
+        IntPtr result=IntPtr.Zero;
+        EnumChildWindows(parent,(h,a)=>{
+            int pid;Rect r;
+            if(GetWindowThreadProcessId(h,out pid)!=0 && pid==host && IsWindowVisible(h) &&
+               GetClientRect(h,out r) && r.right>400 && r.bottom>300) result=h;
+            return result==IntPtr.Zero;
+        },IntPtr.Zero);
+        return result;
+    }
+}
+'@
 function Read-HostReport([string]$arguments) {
     $psi=[Diagnostics.ProcessStartInfo]::new($exe,$arguments)
     $psi.UseShellExecute=$false
@@ -83,18 +105,21 @@ try {
         } "saved $style"
     }
     'PASS Home, local preview handoff and four saved writing styles'
+    $frame=$ws.MainWindowHandle
     foreach($label in 'General','Output','History','Meetings','Labs',"What's new"){
         Invoke-Action $label
         Await-State {
+            $ws.Refresh()
             $hostProcess.Refresh()
-            $hostProcess.MainWindowHandle -and $hostProcess.Responding -and
-                $w.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Current.WindowVisualState -eq 'Minimized'
+            $ws.MainWindowHandle -eq $frame -and $ws.MainWindowTitle -eq "Flow $label" -and
+                $hostProcess.Responding -and [SettingsChild]::Find($frame,$hostProcess.Id) -ne [IntPtr]::Zero -and
+                $w.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Current.WindowVisualState -eq 'Normal'
         } $label
         $signal=Start-Process $workspace -ArgumentList home -PassThru
         if(!$signal.WaitForExit(6000) -or $signal.ExitCode){throw 'Return signal failed'}
         Await-State {
             $ws.Refresh()
-            $ws.MainWindowTitle -eq 'Flow Home' -and
+            $ws.MainWindowTitle -eq 'Flow Home' -and [SettingsChild]::Find($frame,$hostProcess.Id) -eq [IntPtr]::Zero -and
                 $w.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Current.WindowVisualState -eq 'Normal'
         } 'return to original workspace'
         "PASS $label and return"

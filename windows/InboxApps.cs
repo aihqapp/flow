@@ -94,19 +94,31 @@ namespace Flow {
             if(existing!=null) { ExecuteInbox(existing,steps,index,stamp,results);return; }
             if(windows.Items.Count>=8) { DesktopEnd("Clear windows before adding more.");return; }
             try {
-                var candidate=DesktopWindow.FindInbox(step.Notes);
-                if(candidate!=IntPtr.Zero && !(step.Notes && step.Op==InboxOp.Open)) { bind(candidate);return; }
+                bool launchingNote=step.Notes && step.Op==InboxOp.Open;
+                var candidate=launchingNote?IntPtr.Zero:DesktopWindow.FindInbox(step.Notes);
+                if(candidate!=IntPtr.Zero) { bind(candidate);return; }
                 if(step.Op!=InboxOp.Open && step.Op!=InboxOp.Compute) { DesktopEnd("Open the app first.");return; }
                 InvalidateDesktop();
                 Change(Stage.Working,step.Notes?"Opening Notepad…":"Opening Calculator…");
                 if(DesktopWindow.LastInput()!=stamp) { DesktopEnd("Input changed. Workflow stopped.");return; }
-                using(Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,step.Notes?"notepad.exe":"calc.exe")) {UseShellExecute=false})) {}
+                var prior=step.Notes?DesktopWindow.NotepadWindows():null;
+                uint activation=0;
+                if(step.Notes) activation=DesktopWindow.LaunchNotepad();
+                else using(Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"calc.exe")) {UseShellExecute=false})) {}
                 var timer=Stopwatch.StartNew();
+                var stable=Stopwatch.StartNew();
+                string previous=null;
                 Tick(delegate {
                     if(!VisibleSession() || DesktopWindow.LastInput()!=stamp || timer.ElapsedMilliseconds>8500) { DesktopEnd(Lost);return; }
-                    var current=DesktopWindow.GetForegroundWindow();
+                    var current=step.Notes?DesktopWindow.ActivatedNotepad(prior,activation):DesktopWindow.GetForegroundWindow();
+                    if(step.Notes) {
+                        // Startup can foreground Notepad before the restored caption is ready.
+                        string identity=current==IntPtr.Zero?null:DesktopWindow.InboxIdentity(current);
+                        if(identity!=previous) { previous=identity;stable.Restart(); }
+                        if(identity==null || stable.ElapsedMilliseconds<650) return;
+                    }
                     try {
-                        if(current!=IntPtr.Zero && DesktopWindow.InboxApp(current,step.Notes)) bind(current);
+                        if(current!=IntPtr.Zero && (step.Notes || DesktopWindow.InboxApp(current,false))) bind(current);
                     } catch(Exception) { DesktopEnd(Lost); }
                 });
             } catch(Exception) { DesktopEnd("Select one available Windows app window."); }
@@ -115,6 +127,7 @@ namespace Flow {
             var step=steps[index];
             var pointer=notePointer;
             bool click=step.Op==InboxOp.Click;
+            bool openNote=step.Notes && step.Op==InboxOp.Open;
             if((click || step.Op==InboxOp.Point) && !target.Current() && !DesktopWindow.ComposerInFront()) {
                 ClearNotePointer();
                 DesktopEnd("Bring the intended window to the front first.");return;
@@ -137,10 +150,13 @@ namespace Flow {
                         Dispatcher.Invoke(new Action(delegate { if(active()) notePointer=mark; else mark.Dispose(); }));
                         return "The arrow points to New tab in Notepad.";
                     case InboxOp.Click: return pointer.Click(active);
-                    default: return step.Notes?"Opened Notepad.":"Opened Calculator.";
+                    default:
+                        if(!openNote) return "Opened Calculator.";
+                        NoteActions.CreateBlank(target,active);
+                        return "Opened a blank tab in Notepad.";
                 }
             },message=>{
-                if(click && !target.Valid()) {
+                if((click || openNote) && !target.Valid()) {
                     int slot=windows.Items.IndexOf(target);
                     try {
                         if(slot<0 || !target.CurrentIdentity() || !DesktopWindow.InboxApp(target.Handle,true))
@@ -159,7 +175,7 @@ namespace Flow {
                 if(appEffects.Count>=MaxSteps) appEffects.Dequeue();
                 appEffects.Enqueue(message);
                 RunInbox(steps,index+1,stamp,results);
-            },true,stamp,click);
+            },true,stamp,click || openNote);
         }
     }
 }

@@ -253,6 +253,10 @@ jobs:
           ./scripts/windows-workflow-smoke.ps1 target/0.1.0.1/expanded
       - name: Check Windows Calculator grammar without launching apps
         run: ./scripts/windows-calculator-smoke.ps1
+      - name: Check selection of a new Notepad tab after session restoration
+        run: pwsh -NoProfile -STA -File scripts/windows-notes-offline.ps1 target/0.1.0.1/expanded/FlowWorkspace.exe
+      - name: Check embedded voice settings and return to the original workspace
+        run: pwsh -NoProfile -STA -File scripts/windows-navigation-smoke.ps1 target/0.1.0.1/expanded
       - name: Check Calculator grammar under Windows PowerShell 5.1
         shell: powershell
         run: ./scripts/windows-calculator-smoke.ps1

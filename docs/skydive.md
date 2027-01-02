@@ -80,6 +80,15 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**Windows 0.1.33, 2 January 2027.** On a disposable profile the System32
+Notepad launcher opened classic Notepad. Flow rejected it. The new route
+activates packaged Notepad directly and waits for stable window identity.
+A typed floating command computed 125 times 8 in Calculator, cleared
+Calculator and opened a verified new blank tab in packaged Notepad. The
+new test window had two blank tabs. A separate existing window was left
+open. The extracted package passed. A fully stopped Notepad restoring
+synthetic nonblank tabs and physical voice interruption still need testing.
+
 **Windows 0.1.31 workspace.** The Computer Use entry now leads into a
 floating mark, status, Stop and expandable composer. In a disposable
 desktop session, named and unpinned app switches, an interrupted task,

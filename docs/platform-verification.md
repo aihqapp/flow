@@ -9,23 +9,23 @@ and the [floating session](skydive.md#current-checkpoint) remain separate.
 PASS covers only the named exercise. FAIL includes missing implementations.
 BLOCKED needs a resource or authorization. NOT TESTED makes no claim.
 
-### Windows 0.1.31 and 0.1.32 workspace
+### Windows 0.1.33 workspace
 
 After onboarding, a normal Windows launch opens Home. A hidden launch
 keeps the voice host in the tray. Ctrl+K filters workspace screens.
 Choose a theme or compact navigation at the bottom of the sidebar.
 The theme applies on the next workspace launch. General, Output, History,
-Meetings, Labs and What's new use the bundled native voice window. Select
-Home, Ask, Computer Use, Writing styles, Transforms or Scratchpad there to
-return to the workspace. Google sync runs while the workspace stays open.
+Meetings, Labs and What's new appear inside the workspace. The bundled
+voice process still owns those controls. The sidebar stays available and
+the host validates the requested pane before opening it. Google sync runs while the workspace stays open.
 
 Scratchpad holds up to five temporary drafts in memory. Closing the window
 discards them after confirmation. Transforms previews four formats locally.
 AI previews require review and an explicit send to the named provider.
 Writing styles uses the existing settings bridge for global styles and
 opens native rules for app-specific editing. The native modes editor
-requires its Lab. The Windows workspace and native settings still have
-distinct window lifetimes and appearance controls.
+requires its Lab. Embedded settings follow the workspace theme. The standalone host
+keeps its own appearance preference.
 
 Run `pwsh -NoProfile -STA -File scripts/windows-shell-smoke.ps1 <layout>`
 for isolated light and dark navigation, draft retention, transform results
@@ -39,6 +39,14 @@ opens Home through the host, sends a sample preview to Transforms, verifies
 four style changes through settings readback and checks the return to the
 same workspace from six native screens. Version 0.1.32 displays Windows
 key names for portable shortcuts. The bindings themselves are unchanged.
+
+For a disposable Windows session, start Calculator closed and use "Open
+Calculator and compute 125 times 8 then clear calculator then open Notes".
+Check the result, cleared display, selected new blank tab and preservation
+of restored tabs. Repeat after exiting Notepad with synthetic saved tabs.
+Run `scripts/windows-notes-offline.ps1 <layout>/FlowWorkspace.exe` to test
+the tab identity checks independently. A new window in a running Notepad
+session does not establish a cold process start.
 
 ### Windows 0.1.30 additions
 

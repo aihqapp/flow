@@ -47,6 +47,10 @@ try {
             if($w.Current.ProcessId -ne $p.Id){throw 'Unexpected window owner'}
             Find-Item 'Search settings'
         } 'sidebar'
+        Invoke-ItemButton 'Use compact sidebar'
+        Wait-For {(Find-Item 'Use regular sidebar') -and (Find-Item 'Labs') -and (Find-Item "What's new")} 'compact navigation'
+        Invoke-ItemButton 'Use regular sidebar'
+        Wait-For {Find-Item 'Use compact sidebar'} 'regular navigation'
         $filter=Text-Value 'Search settings'
         $filter.SetValue('scratch')
         Wait-For {$other=Find-Item 'Computer Use'; !(Find-Item Scratchpad).Current.IsOffscreen -and (!$other -or $other.Current.IsOffscreen)} 'filtered navigation'

@@ -76,7 +76,10 @@ namespace Flow {
                 HwndSource.FromHwnd(handle).AddHook(OnMessage);
             };
             Closing += delegate(object sender,System.ComponentModel.CancelEventArgs e) {
+                if(switching) { closeAfterSwitch=true; e.Cancel=true; return; }
                 if(!scratch.ConfirmClose(this)) { e.Cancel=true; return; }
+                ++navigation;
+                voiceSurface.Release();
                 ArmStop(false);
             };
             StateChanged += delegate { computer.VisibilityChanged(); };
@@ -100,6 +103,7 @@ namespace Flow {
             if(view.Content==computer && !control) computer.Stop();
             if(view.Content==ask && !chat) ask.Stop();
             ++navigation;
+            voiceSurface.Release();
             if(mode=="writing") { view.Content=writing; Title="Flow Writing styles"; }
             else if(mode=="scratch") { view.Content=scratch; Title="Flow Scratchpad"; }
             else if(mode=="transforms") { view.Content=transforms; Title="Flow Transforms"; }
