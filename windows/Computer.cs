@@ -93,6 +93,7 @@ namespace Flow
             Silence();
         }
         bool speaking;
+        InterruptibleSpeech replyPlayback;
         bool Native { get { return mode.SelectedIndex == 1; } }
 
         static CheckBox Option(string title)
@@ -148,8 +149,8 @@ namespace Flow
             submit = Kit.Btn("Send", SendInput, true);
             read.Unchecked += delegate {
                 if (!speaking) return;
-                Silence();
-                ListenAgain(true);
+                if (replyPlayback != null) EndPlayback(() => ListenAgain(true));
+                else { Silence(); ListenAgain(true); }
             };
             panel.IsVisibleChanged += delegate { VisibilityChanged(); };
             handsFree.Checked += delegate {
@@ -157,6 +158,8 @@ namespace Flow
                 if (recording != null || !VisibleSession() ||
                     MessageBox.Show(owner, "Flow will keep listening between turns, including when another app is in front. " +
                         "Speech is automatically submitted as instructions or answers. In AI browser mode your selected planner can receive these words. " +
+                        "Flow monitors local microphone levels during replies. Keep speaking briefly after playback pauses to interrupt. " +
+                        "Echo or short sounds can briefly pause playback. " +
                         "During a floating Windows apps workflow, Flow uses local microphone levels to stop work when you start speaking. " +
                         "Flow discards the interruption. After a short silence it listens automatically for a fresh correction. " +
                         "Wait for Listening before speaking again. If the microphone becomes unavailable the workflow stops. " +
@@ -174,7 +177,7 @@ namespace Flow
                 voiceConsent = false;
                 if (watchingSpeech && CanInterrupt()) InterruptWorkflow();
                 else StopSpeechWatch();
-                if (recording != null) Silence();
+                if (recording != null || replyPlayback != null) Silence();
             };
             Add(new WrapPanel { Children = { submit, speak, handsFree, read } }, Dock.Bottom);
             input.MinHeight = 50;
@@ -183,7 +186,7 @@ namespace Flow
             input.TextChanged += delegate {
                 // A typed correction takes ownership of the draft. Invalidate
                 // the audio callback before it can append or submit anything.
-                if (input.Text.Length != 0 && (speaking || watchingSpeech || waitingForQuiet || afterSpeechWatch != null ||
+                if (input.Text.Length != 0 && (speaking || replyPlayback != null || watchingSpeech || waitingForQuiet || afterSpeechWatch != null ||
                     (voiceConsent && recording != null)))
                     Silence();
             };
@@ -274,12 +277,28 @@ namespace Flow
             submit.Content = next == Stage.Paused ? "Replan" : "Send";
         }
 
+        void EndPlayback(Action resume = null)
+        {
+            int stamp = ++audio;
+            var current = replyPlayback;
+            speaking = false;
+            interruptionStatus.Text = "";
+            speak.Content = "Talk";
+            current.Cancel(delegate {
+                if (current != replyPlayback) return;
+                replyPlayback = null;
+                if (stamp == audio && resume != null && VisibleSession() && voiceConsent &&
+                    handsFree.IsChecked == true && input.Text.Length == 0) resume();
+            });
+        }
+
         void Silence()
         {
             audio++;
             afterSpeechWatch = null;
             StopSpeechWatch();
-            if (speaking) { Voice.Stop(); speak.Content = "Talk"; }
+            if (replyPlayback != null) EndPlayback();
+            else if (speaking) { Voice.Stop(); speak.Content = "Talk"; }
             speaking = false;
             if (recording != null) {
                 recording.Cancel();
@@ -441,6 +460,31 @@ namespace Flow
             int current = ++audio;
             speaking = true;
             speak.Content = "Talk instead";
+            if (voiceConsent && handsFree.IsChecked == true && VisibleSession()) {
+                Action finish = delegate {
+                    replyPlayback = null;
+                    speaking = false;
+                    speak.Content = "Talk";
+                    interruptionStatus.Text = "";
+                };
+                replyPlayback = new InterruptibleSpeech(text,
+                    () => audio == current && speaking && voiceConsent && handsFree.IsChecked == true &&
+                        read.IsChecked == true && VisibleSession() && input.Text.Length == 0 && recording == null,
+                    message => { if (current == audio) interruptionStatus.Text = message; },
+                    interrupted => {
+                        if (current != audio) return;
+                        finish();
+                        ListenAgain(!interrupted);
+                    },
+                    message => {
+                        if (current != audio) return;
+                        finish();
+                        handsFree.IsChecked = false;
+                        status.Text = message;
+                    }, null);
+                replyPlayback.Start();
+                return;
+            }
             Voice.Speak(text, delegate {
                 if (audio != current) return;
                 speaking = false;
@@ -479,6 +523,10 @@ namespace Flow
         {
             if (!VisibleSession()) return;
             if (recording != null) { recording.Finish(); return; }
+            if (replyPlayback != null) {
+                EndPlayback(() => Talk(true));
+                return;
+            }
             afterPlayback |= speaking;
             Silence();
             if (speechWatch != null) {

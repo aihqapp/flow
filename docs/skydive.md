@@ -80,6 +80,16 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**Windows 0.1.28 development build.** The floating workspace resolved a
+request to inspect controls in an unpinned WinForms app, switch to a WPF
+app, inspect its controls and return to the first app. Both sets of
+controls and the final foreground window were checked. The playback
+fixture used the Windows synthesizer and a generated microphone WAV.
+A sustained voice paused the reply, confirmed interruption after output
+paused and released capture after silence. A short pulse paused and
+resumed the same utterance. Next test a real speaker, room echo, headset
+and a person correcting an active Calculator-to-Notes conversation.
+
 **Windows 0.1.27 development build.** On 2 January the user chose
 automatic listening after interruption while Hands-free remains enabled.
 A generated WAV interrupted a running focus sequence between disposable

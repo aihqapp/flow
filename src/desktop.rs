@@ -161,6 +161,11 @@ enum Request {
     },
     #[cfg(windows)]
     WatchSpeech,
+    #[cfg(windows)]
+    WatchPlayback {
+        #[serde(default, rename = "echoFloorDb")]
+        echo_floor_db: Option<i32>,
+    },
     Interruption {
         pcm: String,
     },
@@ -462,7 +467,9 @@ fn handle(request: Request) -> Result<Value> {
         }
         Request::Tasks { query } => history::query(query),
         #[cfg(windows)]
-        Request::WatchSpeech => speech::watch(),
+        Request::WatchSpeech => speech::watch(false, None),
+        #[cfg(windows)]
+        Request::WatchPlayback { echo_floor_db } => speech::watch(true, echo_floor_db),
         Request::Listen => listen::run(),
         Request::BrowserSession => browser::run("List tabs", "offline"),
         Request::Browser { text, provider } => browser::run(words(&text)?, &provider),

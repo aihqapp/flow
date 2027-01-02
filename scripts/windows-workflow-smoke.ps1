@@ -31,23 +31,46 @@ Assert-Routine 'Focus window 1' @()
 Assert-Routine ((@('focus 1')*33) -join ' then ') (@('focus 1')*33)
 'PASS exact routine authorization, negation, ambiguity, count, order and scope'
 
-# Only direct, complete focus clauses can introduce an app. No process
+# Only direct, complete, scoped clauses can introduce an app. No process
 # discovery runs in this test, and provider output remains numeric only.
 $type=$asm.GetType('Flow.ComputerPane',$true)
 $flags=[Reflection.BindingFlags]'NonPublic,Static'
 $split=$type.GetMethod('Clauses',$flags)
-$named=$type.GetMethod('NamedFocus',$flags)
+$named=$type.GetMethod('NamedTarget',$flags)
+function Named-App([string]$Line,[string]$Operation) {
+    $argsForName=@($Line,$null)
+    $app=$named.Invoke($null,$argsForName)
+    if ($app -and $Operation -and $argsForName[1] -ne $Operation) {
+        throw "Unexpected operation for $Line"
+    }
+    $app
+}
 $goal='Switch to app FixtureDraft, then list controls in it then switch to app FixtureMessage then list controls in it and then go back.'
 $parts=$split.Invoke($null,@($goal))
 if ($parts.Length -ne 5 -or $parts[4] -ne 'go back' -or
-    $named.Invoke($null,@($parts[0])) -cne 'FixtureDraft' -or
-    $named.Invoke($null,@($parts[2])) -cne 'FixtureMessage') { throw 'Named sequence was parsed incorrectly' }
+    (Named-App $parts[0] 'focus') -cne 'FixtureDraft' -or
+    (Named-App $parts[2] 'focus') -cne 'FixtureMessage') { throw 'Named sequence was parsed incorrectly' }
+$natural='Inspect the controls in FixtureDraft, switch to FixtureMessage and inspect its controls, then return to FixtureDraft.'
+$parts=$split.Invoke($null,@($natural))
+if ($parts.Length -ne 4 -or (Named-App $parts[0] 'list controls in') -cne 'FixtureDraft' -or
+    (Named-App $parts[1] 'focus') -cne 'FixtureMessage' -or $parts[2] -ne 'inspect its controls' -or
+    $parts[3] -ne 'return to FixtureDraft') { throw 'Natural inspection sequence was parsed incorrectly' }
+if ((Named-App 'Maximise FixtureDraft' 'maximize') -cne 'FixtureDraft') {
+    throw 'Geometry request did not resolve a named app'
+}
 foreach($line in 'Do not switch to app Draft','Switch to app Draft if open','Focus app Draft?',
-    'Focus app Draft and Message','Focus app C:\Draft','Focus app Draft.exe','Read app Draft','Focus app *') {
-    if($named.Invoke($null,@($line))){ throw 'Ambiguous name expanded workflow scope' }
+    'Focus app Draft and Message','Focus app C:\Draft','Focus app Draft.exe','Read app Draft','Focus app *',
+    'Inspect the controls in Draft or Message','Do not inspect controls in Draft','Inspect its controls',
+    'Switch to the other app','Inspect controls in it','Inspect controls in Draft unless hidden') {
+    if(Named-App $line){ throw 'Ambiguous name expanded workflow scope' }
 }
 Assert-Routine $goal @('focus 1','focus 2','focus 1')
-'PASS named focus boundaries, cross-app sequence and provider isolation'
+Assert-Routine $natural @('focus 1','focus 2','focus 1')
+$negated=$split.Invoke($null,@('Inspect controls in FixtureDraft, then do not switch to FixtureMessage.'))
+if ($negated.Length -ne 2 -or !(Named-App $negated[0] 'list controls in') -or (Named-App $negated[1])) {
+    throw 'A negated clause was lost or converted into an affirmative operation'
+}
+'PASS named inspection and geometry boundaries, cross-app sequences and provider isolation'
 
 # Resolve an in-plan number without adding it to the selected scope.
 $instanceFlags=[Reflection.BindingFlags]'NonPublic,Instance'
@@ -93,7 +116,7 @@ foreach ($line in 'Do not switch to app FixtureDraft','If ready, switch to app F
 }
 foreach ($line in 'Actually, do not switch to app FixtureDraft','Wait, switch to app FixtureDraft if open') {
     $replacement=$correction.Invoke($null,@($line))
-    if ($named.Invoke($null,@($replacement))) { throw "Correction expanded an ambiguous request: $line" }
+    if (Named-App $replacement) { throw "Correction expanded an ambiguous request: $line" }
 }
 $namedTargets=[Array]::CreateInstance($windowType,2)
 $namedTargets[0]=$provisional
@@ -108,7 +131,7 @@ foreach ($line in 'Show controls in app FixtureMessage','Return to FixtureMessag
         throw "Named follow-up did not resolve the unique selected window: $line"
     }
 }
-if ($named.Invoke($null,@('Return to app Missing'))) { throw 'Returning to an app expanded workflow scope' }
+if (Named-App 'Return to app Missing') { throw 'Returning to an app expanded workflow scope' }
 $appName.SetValue($provisional,'FixtureMessage')
 if ($local.Invoke($pane,@('Show controls in app FixtureMessage',$null,$null,$namedTargets,$null))) {
     throw 'Two matching apps resolved a named follow-up'

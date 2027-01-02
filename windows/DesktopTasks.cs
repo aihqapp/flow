@@ -237,7 +237,9 @@ namespace Flow
             var correction = IsFloating ? Correction(command) : null;
             var workflow = correction ?? command;
             var window = windows.SelectedItem as DesktopWindow;
-            if (window == null && !(IsFloating && NamedFocus(Clauses(workflow)[0])!=null)) {
+            string namedOperation;
+            if (window == null && !(IsFloating && !workflow.Contains("?") &&
+                NamedTarget(Clauses(workflow)[0], out namedOperation) != null)) {
                 DesktopClarify("Add a window first."); return;
             }
             Silence();

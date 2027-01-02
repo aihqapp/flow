@@ -68,6 +68,34 @@ takeover signal in the shared controller. Do not rely on unattended input. Windo
 Vulkan, Windows ARM64 uses CPU decoding. Linux input depends on the compositor,
 portal and clipboard support. The unified product has no computer-plans flag.
 
+## Windows 0.1.28
+
+Ask and Computer Use can interrupt spoken replies when the user enables
+Hands-free. For Computer Use select Read aloud as well. The microphone
+meter pauses speech on sustained sound. Keep speaking briefly while
+playback is paused. Flow checks for sound continuing after the pause,
+discards the interruption and listens for a new instruction after quiet.
+If sound disappears, Flow treats it as possible echo, adjusts the onset
+threshold for that reply and resumes. Stop, opt-out or type to cancel.
+Manual Read last and ordinary Voice chat do not arm this meter.
+This is an acoustic heuristic. Loud background noise can interrupt it.
+Testing with physical speakers and headphones remains necessary.
+
+For an isolated host with a synthetic WAV, run
+`scripts/windows-playback-smoke.ps1 -Layout LAYOUT -HostPid PID -Case interrupt`
+in Windows PowerShell. The test speaks an audible phrase. Use 16 kHz mono
+PCM with 1.3 seconds of leading silence, sustained speech, then at least
+six seconds of silence. Use a 230 ms pulse for echo and silent input for
+quiet, pause and cancel. No real provider is required. Never use a personal
+profile or microphone for these fixtures.
+
+In the floating Windows apps pane, try “Inspect the controls in
+FixtureDraft, switch to FixtureMessage and inspect its controls, then
+return to FixtureDraft.” This runs locally without prior pinning when the
+eligible apps are unique. The new name resolution covers focus, control
+listing, maximize and restore. It does not grant access to field values,
+authorize transfers or permit arbitrary provider commands.
+
 ## Windows 0.1.27
 
 With Hands-free enabled, speak to interrupt an active floating Windows

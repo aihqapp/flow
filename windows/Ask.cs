@@ -38,6 +38,8 @@ namespace Flow
         string repo = "", key = "", provider = "", chat, thread, prompt, spoken;
         bool changing, listening, automatic, busy, restored, internalDraft, started, paused;
         int generation, remaining;
+        int playbackGeneration;
+        InterruptibleSpeech interruptibleSpeech;
         Session current;
         Window host;
         Section preview;
@@ -119,9 +121,13 @@ namespace Flow
             cancel = Kit.Btn("Cancel", Stop);
             playback = Kit.Btn("Read last", delegate { Speak(false); });
             pause = Kit.Btn("Pause", delegate {
-                if (paused) Voice.Resume(); else Voice.Pause();
                 paused = !paused;
                 pause.Content = paused ? "Resume" : "Pause";
+                if (interruptibleSpeech != null) {
+                    if (paused) interruptibleSpeech.Pause(); else interruptibleSpeech.Resume();
+                } else {
+                    if (paused) Voice.Pause(); else Voice.Resume();
+                }
             });
             pause.IsEnabled = false;
             voiceChat.ToolTip = "Detect pauses, speak the reply and listen again. Each draft waits for Send.";
@@ -149,12 +155,15 @@ namespace Flow
             project.TextChanged += delegate { annotation = null; trust.IsChecked = false; Update(); };
             name.TextChanged += delegate { annotation = null; trust.IsChecked = false; Update(); };
             trust.Checked += delegate { Update(); };
-            trust.Unchecked += delegate { Update(); };
+            trust.Unchecked += delegate {
+                if (automatic) Stop();
+                Update();
+            };
             grill.Checked += delegate { decisions.SelectedIndex = -1; Update(); };
             grill.Unchecked += delegate { decisions.SelectedIndex = -1; Update(); };
             decisions.SelectionChanged += delegate { Update(); };
             draft.TextChanged += delegate {
-                if (!internalDraft && automatic) Disarm();
+                if (!internalDraft && automatic) EndSpeech();
                 Update();
             };
             providers.SelectionChanged += delegate {
@@ -693,12 +702,27 @@ namespace Flow
             log.Document.Blocks.Add(lastReply.Content);
         }
 
-        void StopPlayback()
+        void ResetPlayback()
         {
             if (lastReply != null) lastReply.Highlight(-1);
-            if (pause.IsEnabled) Voice.Stop();
             paused = pause.IsEnabled = false;
             pause.Content = "Pause";
+        }
+
+        void StopPlayback(Action afterRelease = null)
+        {
+            int token = ++playbackGeneration;
+            var speech = interruptibleSpeech;
+            if (speech == null && pause.IsEnabled) Voice.Stop();
+            ResetPlayback();
+            if (speech == null) {
+                if (afterRelease != null) afterRelease();
+                return;
+            }
+            speech.Cancel(delegate {
+                if (interruptibleSpeech == speech) interruptibleSpeech = null;
+                if (token == playbackGeneration && afterRelease != null) afterRelease();
+            });
         }
 
         void EndSpeech()
@@ -709,24 +733,60 @@ namespace Flow
 
         void Speak(bool loop)
         {
-            StopPlayback();
+            StopPlayback(delegate { StartPlayback(loop); });
+        }
+
+        void StartPlayback(bool loop)
+        {
             if (String.IsNullOrEmpty(spoken)) { Disarm(); return; }
             var reading = lastReply;
-            pause.IsEnabled = true;
             int token = generation;
+            int playbackToken = playbackGeneration;
+            Func<bool> currentPlayback = delegate { return token == generation && playbackToken == playbackGeneration; };
+            if (automatic) {
+                Func<bool> allowed = delegate { return currentPlayback() && HandsActive(); };
+                if (!allowed()) { Disarm(); return; }
+                pause.IsEnabled = true;
+                status.Text = "Hands-free · Reading reply…";
+                interruptibleSpeech = new InterruptibleSpeech(spoken, allowed,
+                    delegate(string message) { if (allowed()) status.Text = message; },
+                    delegate(bool interrupted) {
+                        if (!currentPlayback()) return;
+                        interruptibleSpeech = null;
+                        ResetPlayback();
+                        if (allowed()) Record(!interrupted);
+                        else Disarm();
+                    },
+                    delegate(string error) {
+                        if (!currentPlayback()) return;
+                        interruptibleSpeech = null;
+                        ResetPlayback();
+                        Disarm();
+                        status.Text = error;
+                    },
+                    delegate(int position) { if (allowed()) reading.Highlight(position); });
+                interruptibleSpeech.Start();
+                return;
+            }
+            pause.IsEnabled = true;
             Voice.Speak(spoken, delegate {
-                reading.Highlight(-1);
-                if (token != generation) return;
-                pause.IsEnabled = false;
-                if (loop && (automatic || voiceChat.IsChecked == true) && Active()) Record(true);
+                if (!currentPlayback()) return;
+                ResetPlayback();
+                if (loop && voiceChat.IsChecked == true && Active()) Record(true);
                 else Disarm();
-            }, reading.Highlight);
+            }, delegate(int position) { if (currentPlayback()) reading.Highlight(position); });
+        }
+
+        bool HandsActive()
+        {
+            return automatic && Active() && trust.IsChecked == true && draft.Text.Length == 0;
         }
 
         void StartHands()
         {
             string message = "Flow will listen and send spoken questions to " + provider + " after a 4-second preview. " +
-                "Replies play aloud, then listening resumes. Cancel or switch windows to stop.\n\n" + notice.Text +
+                "During replies, Flow uses your microphone to detect when you speak. Speaking stops playback. " +
+                "After you pause, Flow starts a fresh recording for your follow-up. Cancel or switch windows to stop.\n\n" + notice.Text +
                 "\n\nTrusted checkout: " + repo;
             if (MessageBox.Show(host, message, "Start hands-free conversation?", MessageBoxButton.YesNo,
                 MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes || !Active()) return;
@@ -745,7 +805,14 @@ namespace Flow
             }
             timer.Stop();
             afterPlayback |= pause.IsEnabled && (automatic || voiceChat.IsChecked == true);
-            StopPlayback();
+            bool wasAutomatic = automatic;
+            StopPlayback(delegate {
+                if (Active() && (!wasAutomatic || (automatic && trust.IsChecked == true))) StartRecording(afterPlayback);
+            });
+        }
+
+        void StartRecording(bool afterPlayback)
+        {
             busy = listening = true;
             status.Text = automatic ? "Hands-free · Listening…" : "Listening… Finish to review your question.";
             Update();

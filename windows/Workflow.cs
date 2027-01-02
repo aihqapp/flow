@@ -24,6 +24,8 @@ namespace Flow {
             navigationWindow = window;
         }
         const int MaxSteps = 32;
+        const string WindowVerbs = @"focus|switch to|go back to|return to|maximize|maximise|restore|read|(?:inspect|list|show) (?:the )?controls in|do the same in|do the same with";
+        const string ClauseStart = @"(?:now\b|please\b|focus\b|switch\b|go\b|return\b|maximi[sz]e\b|restore\b|read\b|inspect\b|list\b|show\b|do the same\b)";
         sealed class Step {
             internal string Verb, Label, Destination, NamedApp;
             internal DesktopWindow Window, To;
@@ -51,8 +53,8 @@ namespace Flow {
             }
             return step;
         }
-        // Resolve names only against the user's selected windows. Neither
-        // titles nor the remembered operation are sent to a provider.
+        // Resolve references against the selected windows and earlier targets
+        // in this plan. Titles and remembered operations stay local.
         DesktopWindow Referent(string name, DesktopWindow previous, DesktopWindow[] selected) {
             name = name.Trim();
             string key = name.ToLowerInvariant();
@@ -76,12 +78,31 @@ namespace Flow {
         }
         static string[] Clauses(string command) {
             return System.Text.RegularExpressions.Regex.Split(command.Trim().TrimEnd('.', '?', '!'),
-                @",?\s+(?:and )?then\s+|\r?\n",System.Text.RegularExpressions.RegexOptions.IgnoreCase |
+                @",?\s+(?:and )?then\s+|,\s+(?=" + ClauseStart + @")|\s+and\s+(?=" + ClauseStart + @")|\r?\n",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase |
                 System.Text.RegularExpressions.RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100));
         }
-        static string NamedFocus(string line) {
-            var match=Instruction(line.Trim(),@"\A(?:now,? )?(?:please )?(?:switch to|focus) app ([\p{L}\p{N}_-]{1,80})\z");
-            return match.Success && !NativeControls.Sensitive(match.Groups[1].Value) ? match.Groups[1].Value : null;
+        static System.Text.RegularExpressions.Match WindowClause(string line) {
+            return Instruction(line.Trim(), @"\A(?:now,? )?(?:please )?(?:(" + WindowVerbs +
+                @") (.+)|((?:inspect|list|show)) its controls)\z");
+        }
+        static string NamedTarget(string line, out string verb) {
+            verb = null;
+            var match = WindowClause(line);
+            if (!match.Success || !match.Groups[2].Success || NativeControls.Sensitive(line)) return null;
+            if (Instruction(match.Groups[1].Value, @"\A(?:return to|go back to)\z").Success) return null;
+            verb = WindowOperation(match.Groups[1].Value);
+            if (verb != "focus" && verb != "list controls in" && verb != "maximize" && verb != "restore") return null;
+            var name = Instruction(match.Groups[2].Value, @"\A(?:app )?([\p{L}_][\p{L}\p{N}_-]{0,79})\z");
+            if (!name.Success || Instruction(name.Groups[1].Value,
+                @"\A(?:it|there|back|one|two|three|four|five|six|seven|eight|not|never|no)\z").Success) return null;
+            return name.Groups[1].Value;
+        }
+        static string WindowOperation(string text) {
+            var verb = text.ToLowerInvariant();
+            if (verb == "switch to" || verb == "go back to" || verb == "return to") return "focus";
+            if (verb == "maximise") return "maximize";
+            return verb.EndsWith("controls in", StringComparison.Ordinal) ? "list controls in" : verb;
         }
         bool CanRepeatForCorrection() {
             return lastVerified != null && lastVerified.To == null &&
@@ -104,17 +125,16 @@ namespace Flow {
                 if(back==null || !back.Valid() || !selected.Contains(back)) return null;
                 return new Step {Window=back,Verb="focus"};
             }
-            var match = Instruction(line.Trim(), @"\A(?:now,? )?(?:please )?(focus|switch to|go back to|return to|maximize|maximise|restore|read|list controls in|show controls in|do the same in|do the same with) (.+)\z");
+            var match = WindowClause(line);
             if (!match.Success) return null;
-            var target = Referent(match.Groups[2].Value, previous == null ? navigation : previous.Window,selected);
+            var target = Referent(match.Groups[3].Success ? "it" : match.Groups[2].Value,
+                previous == null ? navigation : previous.Window,selected);
             if (target == null) return null;
-            string verb = match.Groups[1].Value.ToLowerInvariant();
+            string verb = match.Groups[3].Success ? "list controls in" : WindowOperation(match.Groups[1].Value);
             if (verb.StartsWith("do the same",StringComparison.Ordinal)) {
                 if (previous == null || !previous.Window.Valid() || previous.To != null) return null;
                 return new Step { Window=target, Verb=previous.Verb, Label=previous.Label };
             }
-            if (verb == "switch to" || verb == "go back to" || verb == "return to") verb = "focus";
-            if (verb == "maximise") verb = "maximize";
             return new Step { Window=target, Verb=verb };
         }
         bool TryWorkflow(string command, bool correction) {
@@ -160,24 +180,32 @@ namespace Flow {
             var stamp=DesktopWindow.LastInput();
             try {
                 foreach (string line in lines) {
-                    // Only a direct, affirmative focus request can expand scope.
-                    // Do not change focus until every clause has resolved.
-                    string app=IsFloating && !question ? NamedFocus(line) : null;
-                    Step next;
-                    if(app==null) next=LocalStep(line,previous,back,selected.ToArray(),navigation);
-                    else {
+                    // Resolve every clause before changing focus. Ground new targets
+                    // in a uniquely named, visible process window.
+                    Step next = LocalStep(line,previous,back,selected.ToArray(),navigation);
+                    string verb = null;
+                    string app = IsFloating && !question ? NamedTarget(line, out verb) : null;
+                    bool explicitDiscovery = Instruction(line.Trim(),
+                        @"\A(?:now,? )?(?:please )?(?:switch to|focus) app ").Success;
+                    if (app != null && (next == null || explicitDiscovery)) {
+                        var matches = selected.Where(w => String.Equals(w.AppName, app, StringComparison.OrdinalIgnoreCase)).ToArray();
+                        if (matches.Length > 1)
+                            throw new InvalidOperationException();
                         if(!stamp.HasValue) throw new InvalidOperationException();
                         string identity;
                         var handle=DesktopWindow.ResolveNamed(app,stamp.Value,out identity);
                         var target=selected.FirstOrDefault(w=>w.Handle==handle);
+                        if (matches.Length == 1 && matches[0] != target) throw new InvalidOperationException();
                         if(target==null) {
                             if(selected.Count>=8) throw new InvalidOperationException();
                             target=new DesktopWindow(handle,selected.Count+1,identity);
                             pending.Add(target);
                             selected.Add(target);
                         }
-                        next=new Step {Verb="focus",Window=target,NamedApp=app};
+                        next=new Step {Verb=verb,Window=target,NamedApp=app};
                     }
+                    if (next != null && next.NamedApp == null && pending.Contains(next.Window))
+                        next.NamedApp = next.Window.AppName;
                     if (next != null && navigation != next.Window) {
                         back = navigation;
                         navigation = next.Window;
@@ -186,6 +214,9 @@ namespace Flow {
                     steps.Add(next);
                     if(next==null) break;
                 }
+                if (steps.All(s => s != null) && steps.Any(s => s.NamedApp != null &&
+                    (!stamp.HasValue || !s.Window.StillNamed(s.NamedApp, stamp.Value))))
+                    throw new InvalidOperationException();
             } catch(Exception) {
                 foreach (var w in pending) w.Dispose();
                 if(!stamp.HasValue || stamp!=DesktopWindow.LastInput() || !VisibleSession())
@@ -320,7 +351,10 @@ namespace Flow {
             bool direct = IsFloating && !review;
             uint? initialInput = direct ? workflowInput ?? DesktopWindow.LastInput() : null;
             Action run = delegate {
-                if (!valid()) { DesktopEnd(Lost); return; }
+                if (!valid() || steps.Any(s => s.NamedApp != null &&
+                    (!initialInput.HasValue || !s.Window.StillNamed(s.NamedApp, initialInput.Value)))) {
+                    DesktopEnd(Lost); return;
+                }
                 response.Clear();
                 input.Clear();
                 lastWorkflow = null;
@@ -359,7 +393,7 @@ namespace Flow {
             }, result => {
                 if (stamp != DesktopWindow.LastInput()) { DesktopEnd("Input changed. Workflow stopped."); return; }
                 if (provisionalWindows.Contains(w)) {
-                    if (step.Verb != "focus" || !w.Current() || !w.StillNamed(step.NamedApp, stamp.Value)) {
+                    if (!w.Current() || !w.StillNamed(step.NamedApp, stamp.Value)) {
                         DesktopEnd(Lost); return;
                     }
                     windows.Items.Add(w);

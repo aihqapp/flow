@@ -386,6 +386,21 @@ class Demo {
     'PASS correction returned to the selected app and resolved it'
     Press-Control Stop
     Wait-Until { Find-Control Stopped } 'stop multi-app task'
+    Focus-Fixture $p
+    Set-Field 'Computer instruction' 'Inspect the controls in FixtureDraft, switch to FixtureMessage and inspect its controls, then return to FixtureDraft.'
+    $send=Find-Control Send
+    $send.SetFocus()
+    if(!$send.Current.HasKeyboardFocus -or [DesktopFixture]::GetForegroundWindow() -ne $p.MainWindowHandle){throw 'Lost inspection focus'}
+    Set-Content "$qa/running" 'yes'
+    [System.Windows.Forms.SendKeys]::SendWait(' ')
+    Wait-Until { Find-Control 'Workflow complete' } 'unpinned named inspections'
+    Remove-Item -LiteralPath "$qa/running"
+    $inspections=Read-Result
+    if(!$inspections.Contains('Edit · Draft') -or !$inspections.Contains('Edit · Message') -or
+        [DesktopFixture]::GetForegroundWindow() -ne $children[0].MainWindowHandle){throw 'Inspections did not reach both applications and return'}
+    Press-Control Stop
+    Wait-Until { Find-Control Stopped } 'stop inspection'
+    'PASS unpinned cross-app inspection, contextual follow-up and verified return'
     'PASS named multi-app sequence, contextual inspection and return'
 } finally {
     if ($p -and !$p.HasExited) {
