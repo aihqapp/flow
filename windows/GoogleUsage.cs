@@ -63,7 +63,7 @@ namespace Flow {
             long since=Convert.ToInt64(Bridge.Get(state,"usageSince"));
             long id=Convert.ToInt64(Bridge.Get(state,"usageId"));
             if(floor>since) { since=floor; id=0; }
-            var delta=HostReport(String.Format(CultureInfo.InvariantCulture,"flow-usage {0} {1}",since,id));
+            var delta=HostReport(String.Format(CultureInfo.InvariantCulture,"flow-usage {0} {1}",since,id),null,true);
             AddUsage(state,delta);
         }
         static Map Sum(Map a,Map b) {

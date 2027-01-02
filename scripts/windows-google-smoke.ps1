@@ -20,6 +20,16 @@ if (!$grant.Invoke($null,@($active,'account-a','first')) -or
     $grant.Invoke($null,@($revoked,'account-a','first')) -or
     $grant.Invoke($null,@($null,'account-a','first'))) { throw 'Stale consent or wrong account' }
 'PASS shared sync grant, replacement, pause, sign-out and account isolation'
+$defer=$asm.GetType('Flow.GooglePane',$true).GetMethod('CanDefer',$static)
+$outage=[Activator]::CreateInstance($asm.GetType('Flow.GoogleSync+PreflightUnavailable',$true),$true)
+if (!$defer.Invoke($null,@($outage,$true,'first',$false)) -or
+    $defer.Invoke($null,@($outage,$false,'first',$false)) -or
+    $defer.Invoke($null,@($outage,$true,$null,$false)) -or
+    $defer.Invoke($null,@($outage,$true,'first',$true)) -or
+    $defer.Invoke($null,@([Exception]::new('uncertain exchange'),$true,'first',$false))) {
+    throw 'Only authorized preflight outages can defer sync'
+}
+'PASS voice host restart defers only an authorized preflight'
 $callback = $drive.GetMethod('Callback',$static)
 $address = '127.0.0.1:45120'
 $header = "GET /?state=s&code=one%2Btwo HTTP/1.1`r`nHost: $address`r`n`r`n"

@@ -37,6 +37,10 @@ namespace Flow {
         sealed class SyncBusy : SyncError {
             internal SyncBusy() : base("Another Flow window is syncing. Try again later.") {}
         }
+        static bool CanDefer(Exception error,bool write,string token,bool cancelled) {
+            return write && !cancelled && !String.IsNullOrEmpty(token) &&
+                (error is SyncBusy || error is GoogleSync.PreflightUnavailable);
+        }
         static string LockName { get { return @"Global\FlowGoogleSync-"+WindowsIdentity.GetCurrent().User.Value; } }
         static void Exclusive(Action action) {
             using(var mutex=new Mutex(false,LockName)) {
@@ -189,9 +193,9 @@ namespace Flow {
             } catch(Exception e) {
                 // No exchange started, so there is no write to replay. Retry
                 // only an existing grant. Run checks it again under the mutex.
-                if(e is SyncBusy && write && generation!=null && !stop.IsCancellationRequested) {
+                if(CanDefer(e,write,generation,stop.IsCancellationRequested)) {
                     deferred=true;
-                    status.Text="Another Flow window is syncing. Retrying shortly…";
+                    status.Text=e is SyncBusy ? "Another Flow window is syncing. Retrying shortly…" : e.Message;
                     return;
                 }
                 deferred=false;
@@ -248,7 +252,7 @@ namespace Flow {
             } else if(!CurrentGrant(Load(ResumeKey),key,generation)) {
                 throw new SyncError("Sync authorization changed in another workspace. Check the connection again.");
             }
-            var plan=new GoogleSync(GoogleSync.Settings());
+            var plan=new GoogleSync(GoogleSync.ReadBeforeExchange());
             var state=Load(key)??new Map {{"device",Guid.NewGuid().ToString().ToUpperInvariant()},{"baseline",new Map()}};
             plan.MigrateStyles=!state.ContainsKey("nativeStylesMigrated");
             plan.CarryStyles((Map)state["baseline"]);

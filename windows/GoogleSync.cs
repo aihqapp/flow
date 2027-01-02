@@ -326,7 +326,15 @@ namespace Flow {
         internal static Map Settings(Map patch=null) {
             return HostReport(patch==null ? "settings list --json" : "settings apply - --json",patch);
         }
-        static Map HostReport(string command,Map patch=null) {
+        // Only a failed preflight read is safe to retry. Exchange also reads
+        // settings, including after a write whose outcome may be uncertain.
+        internal sealed class PreflightUnavailable : SyncError {
+            internal PreflightUnavailable() : base("Waiting for Flow Voice. Retrying sync shortly…") {}
+        }
+        internal static Map ReadBeforeExchange() {
+            return HostReport("settings list --json",null,true);
+        }
+        static Map HostReport(string command,Map patch=null,bool preflight=false) {
             using(var child=new Process()) {
                 child.StartInfo=new ProcessStartInfo(Bridge.Sibling("FlowVoice.exe"),command) {
                     CreateNoWindow=true,UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true,
@@ -340,8 +348,15 @@ namespace Flow {
                     child.StandardInput.BaseStream.Write(bytes,0,bytes.Length);
                 }
                 child.StandardInput.Close();
-                if(!child.WaitForExit(15000)) { child.Kill(); throw new SyncError("Flow Voice did not respond. Check settings before retrying."); }
-                if(child.ExitCode!=0) throw new SyncError("Settings unavailable. Start Flow Voice and check its settings.");
+                if(!child.WaitForExit(15000)) {
+                    child.Kill();
+                    if(preflight) throw new PreflightUnavailable();
+                    throw new SyncError("Flow Voice did not respond. Check settings before retrying.");
+                }
+                if(child.ExitCode!=0) {
+                    if(preflight) throw new PreflightUnavailable();
+                    throw new SyncError("Settings unavailable. Start Flow Voice and check its settings.");
+                }
                 return GoogleDrive.Read(output.Result);
             }
         }
