@@ -1,8 +1,9 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Web.Script.Serialization;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
@@ -13,7 +14,7 @@ using Forms = System.Windows.Forms;
 
 namespace Flow
 {
-    public sealed class AskPane : Grid
+    public sealed partial class AskPane : Grid
     {
         readonly TextBox project = Kit.Field("Path to a trusted Git checkout");
         readonly TextBox name = Kit.Field("Optional chat name");
@@ -44,6 +45,7 @@ namespace Flow
         Window host;
         Section preview;
         FormattedReply lastReply;
+        FormattedReply playingReply;
         readonly System.Text.StringBuilder pending = new System.Text.StringBuilder();
         readonly DispatcherTimer redraw = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
 
@@ -67,54 +69,32 @@ namespace Flow
 
         public AskPane()
         {
-            var layout = new DockPanel();
-            Children.Add(layout);
-            DockPanel.SetDock(options, Dock.Top);
-            layout.Children.Add(options);
-            var folder = new DockPanel();
-            var choose = Kit.Btn("Browse", Choose);
-            var refresh = Kit.Btn("Open", Open);
-            DockPanel.SetDock(refresh, Dock.Right);
-            DockPanel.SetDock(choose, Dock.Right);
-            folder.Children.Add(refresh);
-            folder.Children.Add(choose);
-            folder.Children.Add(project);
-            options.Children.Add(folder);
             name.Width = 145;
             name.MaxLength = 64;
             name.ToolTip = "Leave blank for one question. To save, enter a lowercase name using letters, numbers, - or _.";
             remove = Kit.Btn("Delete", Delete);
-            options.Children.Add(Line(Kit.Label("Provider"), providers, chats, name, remove));
             configure = Kit.Btn("Model settings", ModelSettings);
-            options.Children.Add(Line(configure, effective));
             providers.ToolTip = "Changes Flow's default CLI. Use the original provider to continue a saved chat.";
             chats.ToolTip = "Saved conversations for this checkout";
-            System.Windows.Automation.AutomationProperties.SetName(providers, "AI provider");
-            System.Windows.Automation.AutomationProperties.SetName(chats, "Saved conversations");
-            System.Windows.Automation.AutomationProperties.SetName(decisions, "Interview decisions");
-            options.Children.Add(notice);
-            notice.TextWrapping = TextWrapping.Wrap;
+            AutomationProperties.SetName(providers, "AI provider");
+            AutomationProperties.SetName(chats, "Saved conversations");
+            AutomationProperties.SetName(decisions, "Interview decisions");
 
-            var bottom = new StackPanel();
-            DockPanel.SetDock(bottom, Dock.Bottom);
-            layout.Children.Add(bottom);
             status.TextWrapping = TextWrapping.Wrap;
-            bottom.Children.Add(status);
-            interview = Line(clarify, decisions, Kit.Btn("Revisit", Revisit), Kit.Btn("Wrap up", delegate { Ask("wrap"); }));
-            bottom.Children.Add(interview);
-            draft.MinHeight = 68;
-            draft.MaxHeight = 115;
+            interview = Line(clarify, decisions, Kit.Btn("Revisit", Revisit), Kit.Btn("Wrap up", delegate {
+                if (draft.Text.Length > 0) return;
+                draft.Text = "Wrap up";
+                wrapPrepared = true;
+                status.Text = "Send to get a plan for review.";
+                draft.Focus();
+                Update();
+            }));
+            draft.MinHeight = 56;
+            draft.MaxHeight = 98;
             draft.AcceptsReturn = true;
             draft.TextWrapping = TextWrapping.Wrap;
             draft.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-            draft.PreviewKeyDown += delegate(object sender, KeyEventArgs e) {
-                if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control) {
-                    e.Handled = true;
-                    if (send.IsEnabled) Ask(null);
-                }
-            };
-            bottom.Children.Add(draft);
-            send = Kit.Btn("Send", delegate { Ask(null); }, true);
+            send = Kit.Btn("Send", SubmitDraft, true);
             send.ToolTip = "Ctrl + Enter";
             record = Kit.Btn("Speak", delegate { Record(); });
             hands = Kit.Btn("Hands-free", StartHands);
@@ -128,12 +108,18 @@ namespace Flow
                 } else {
                     if (paused) Voice.Pause(); else Voice.Resume();
                 }
+                UpdatePlaybackLayout();
             });
             pause.IsEnabled = false;
             voiceChat.ToolTip = "Detect pauses, speak the reply and listen again. Each draft waits for Send.";
-            voiceChat.Checked += delegate { Update(); };
+            voiceChat.Checked += delegate {
+                Update();
+                if (voiceMenu.IsOpen) {
+                    voiceMenu.IsOpen = false;
+                    if (draft.Text.Length == 0 && record.IsEnabled) Record();
+                }
+            };
             voiceChat.Unchecked += delegate { Update(); };
-            bottom.Children.Add(Line(trust, grill, voiceChat, aloud, playback, pause, Kit.Btn("Stop audio", EndSpeech)));
             attach = Kit.Btn("Attach PNG", delegate {
                 trust.IsChecked = false;
                 if (annotation != null) annotation = null;
@@ -141,16 +127,15 @@ namespace Flow
                 Update();
             });
             attach.ToolTip = "For named Codex chats. Attach a locally edited PNG up to 1 MiB.";
-            bottom.Children.Add(Line(send, record, hands, attach, cancel));
             log.IsReadOnly = true;
             log.IsUndoEnabled = false;
             redraw.Tick += delegate { RenderPreview(); };
             log.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-            log.Document.PagePadding = new Thickness(12);
+            log.Document.PagePadding = new Thickness(0);
             log.Document.FontFamily = new FontFamily("Segoe UI");
             log.Document.FontSize = 15;
             log.Document.Blocks.Clear();
-            layout.Children.Add(log);
+            BuildLayout();
             project.Text = Kit.Load("askRepo");
             project.TextChanged += delegate { annotation = null; trust.IsChecked = false; Update(); };
             name.TextChanged += delegate { annotation = null; trust.IsChecked = false; Update(); };
@@ -160,9 +145,14 @@ namespace Flow
                 Update();
             };
             grill.Checked += delegate { decisions.SelectedIndex = -1; Update(); };
-            grill.Unchecked += delegate { decisions.SelectedIndex = -1; Update(); };
+            grill.Unchecked += delegate {
+                if (wrapPrepared) draft.Clear();
+                decisions.SelectedIndex = -1;
+                Update();
+            };
             decisions.SelectionChanged += delegate { Update(); };
             draft.TextChanged += delegate {
+                if (draft.Text != "Wrap up") wrapPrepared = false;
                 if (!internalDraft && automatic) EndSpeech();
                 Update();
             };
@@ -234,9 +224,11 @@ namespace Flow
             playback.IsEnabled = ready && !String.IsNullOrEmpty(spoken);
             notice.Text = !valid ? "Open a Git checkout to load chats." :
                 linked && owners[chat] != provider ? "Select " + owners[chat] + " to continue this conversation." :
-                !linked && name.Text.Trim() == "" ? "One question. Enter a chat name to save and continue. The CLI can read this project." :
-                provider == "codex" ? "Flow links to the local Codex session. Codex can read this project." :
-                "Flow saves this chat locally and sends recent exchanges to " + provider + ". The CLI can read this project.";
+                provider == "" ? "Choose an installed AI provider." :
+                !linked && name.Text.Trim() == "" ? "Enter a chat name to save and continue. The CLI can run commands and edit files if allowed." :
+                provider == "codex" ? "Flow links to the local Codex session. Codex can run commands and edit files if allowed." :
+                "Flow saves this chat locally and sends recent exchanges to " + ProviderLabel() + ". The CLI can run commands and edit files if allowed.";
+            UpdateLayout(ready, valid, linked);
         }
 
         void Disarm()
@@ -330,8 +322,9 @@ namespace Flow
             if (pending.Length == 0) return;
             if (preview != null) log.Document.Blocks.Remove(preview);
             preview = FormattedReply.Render(pending.ToString()).Content;
-            preview.Foreground = Brushes.DimGray;
+            preview.Foreground = Kit.Muted;
             log.Document.Blocks.Add(preview);
+            UpdateConversationLayout();
             log.ScrollToEnd();
         }
 
@@ -341,6 +334,9 @@ namespace Flow
             pending.Clear();
             if (preview != null) log.Document.Blocks.Remove(preview);
             preview = null;
+            if (pendingQuestion != null) log.Document.Blocks.Remove(pendingQuestion);
+            pendingQuestion = null;
+            UpdateConversationLayout();
         }
 
         static object[] Items(object data, string property)
@@ -474,7 +470,7 @@ namespace Flow
                     changing = true;
                     owners.Clear();
                     chats.Items.Clear();
-                    chats.Items.Add(new ComboBoxItem { Content = "New question or chat" });
+                    chats.Items.Add(new ComboBoxItem { Content = "New conversation" });
                     foreach (string id in Items(data, "names")) {
                         object summary = Bridge.Get(Bridge.Get(data, "summaries"), id);
                         string owner = summary == null ? "codex" : Bridge.Text(summary, "provider");
@@ -524,8 +520,10 @@ namespace Flow
             chat = thread = spoken = prompt = null;
             lastReply = null;
             restored = false;
+            wrapPrepared = false;
             name.Clear();
             log.Document.Blocks.Clear();
+            turns = 0;
             grill.IsChecked = clarify.IsChecked = false;
             answers.Clear();
             decisions.Items.Clear();
@@ -538,7 +536,14 @@ namespace Flow
             ResetChat();
             chat = item.DataContext as string;
             thread = item.Tag as string;
-            if (thread == null) { chat = null; restored = true; RestoreDraft(); Update(); return; }
+            if (thread == null) {
+                chat = null;
+                restored = true;
+                RestoreDraft();
+                status.Text = "Ready";
+                Update();
+                return;
+            }
             History(0);
         }
 
@@ -567,6 +572,11 @@ namespace Flow
             });
         }
 
+        void SubmitDraft()
+        {
+            Ask(wrapPrepared ? "wrap" : null);
+        }
+
         void Revisit()
         {
             int i = decisions.SelectedIndex;
@@ -584,7 +594,6 @@ namespace Flow
                 status.Text = "Review your provider and trust this checkout before sending.";
                 return;
             }
-            if (action == "wrap" && draft.Text.Length > 0) { status.Text = "Send or clear your draft first."; return; }
             string text = action == "wrap" ? "Wrap up" : draft.Text.Trim();
             string id = chat ?? (name.Text.Trim() == "" ? null : name.Text.Trim());
             if (annotation != null && (automatic || id == null || provider != "codex" || grill.IsChecked == true)) {
@@ -612,6 +621,8 @@ namespace Flow
             if (!automatic) trust.IsChecked = false;
             StopPlayback();
             status.Text = "Asking " + provider + "…";
+            pendingQuestion = QuestionBubble(text);
+            log.Document.Blocks.Add(pendingQuestion);
             Request(new { op = "ask", repo, key, conversation = id, expected = thread, provider, text,
                           localChat = id != null && provider != "codex", trust = true, progress = true,
                           streamSpeech = true, grill = step, annotation }, "answer", delegate(Map result) {
@@ -627,6 +638,7 @@ namespace Flow
                     if (chat == null) {
                         // Previous one-off questions are not part of the new linked thread.
                         log.Document.Blocks.Clear();
+                        turns = 0;
                         changing = true;
                         chat = id;
                         thread = returned;
@@ -697,16 +709,20 @@ namespace Flow
             }
             lastReply = FormattedReply.Render(answer);
             spoken = lastReply.Speech;
-            log.Document.Blocks.Add(new Paragraph(new Bold(new Run("You   " + question))) {
-                Foreground = Brushes.DarkSlateBlue, Margin = new Thickness(0,14,0,6) });
+            log.Document.Blocks.Add(QuestionBubble(question));
+            AddReplyHeading(lastReply, answer, action == "wrap");
             log.Document.Blocks.Add(lastReply.Content);
+            turns++;
+            UpdateConversationLayout();
         }
 
         void ResetPlayback()
         {
-            if (lastReply != null) lastReply.Highlight(-1);
+            if (playingReply != null) playingReply.Highlight(-1);
+            playingReply = null;
             paused = pause.IsEnabled = false;
             pause.Content = "Pause";
+            UpdatePlaybackLayout();
         }
 
         void StopPlayback(Action afterRelease = null)
@@ -731,24 +747,25 @@ namespace Flow
             Disarm();
         }
 
-        void Speak(bool loop)
+        void Speak(bool loop, FormattedReply reply = null)
         {
-            StopPlayback(delegate { StartPlayback(loop); });
+            StopPlayback(delegate { StartPlayback(loop, reply ?? lastReply); });
         }
 
-        void StartPlayback(bool loop)
+        void StartPlayback(bool loop, FormattedReply reading)
         {
-            if (String.IsNullOrEmpty(spoken)) { Disarm(); return; }
-            var reading = lastReply;
+            if (reading == null || String.IsNullOrEmpty(reading.Speech)) { Disarm(); return; }
             int token = generation;
             int playbackToken = playbackGeneration;
             Func<bool> currentPlayback = delegate { return token == generation && playbackToken == playbackGeneration; };
             if (automatic) {
                 Func<bool> allowed = delegate { return currentPlayback() && HandsActive(); };
                 if (!allowed()) { Disarm(); return; }
+                playingReply = reading;
                 pause.IsEnabled = true;
+                UpdatePlaybackLayout();
                 status.Text = "Hands-free · Reading reply…";
-                interruptibleSpeech = new InterruptibleSpeech(spoken, allowed,
+                interruptibleSpeech = new InterruptibleSpeech(reading.Speech, allowed,
                     delegate(string message) { if (allowed()) status.Text = message; },
                     delegate(bool interrupted) {
                         if (!currentPlayback()) return;
@@ -768,8 +785,10 @@ namespace Flow
                 interruptibleSpeech.Start();
                 return;
             }
+            playingReply = reading;
             pause.IsEnabled = true;
-            Voice.Speak(spoken, delegate {
+            UpdatePlaybackLayout();
+            Voice.Speak(reading.Speech, delegate {
                 if (!currentPlayback()) return;
                 ResetPlayback();
                 if (loop && voiceChat.IsChecked == true && Active()) Record(true);
@@ -784,6 +803,7 @@ namespace Flow
 
         void StartHands()
         {
+            voiceMenu.IsOpen = false;
             string message = "Flow will listen and send spoken questions to " + provider + " after a 4-second preview. " +
                 "During replies, Flow uses your microphone to detect when you speak. Speaking stops playback. " +
                 "After you pause, Flow starts a fresh recording for your follow-up. Cancel or switch windows to stop.\n\n" + notice.Text +

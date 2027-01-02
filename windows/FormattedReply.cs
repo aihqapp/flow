@@ -167,7 +167,7 @@ namespace Flow
                 if (cells.Length > rules.Length) break;
                 i = row;
                 bool header = row == start;
-                var tr = new TableRow { Background = header ? Rail : Brushes.White,
+                var tr = new TableRow { Background = header ? Rail : Kit.Paper,
                     FontWeight = header ? FontWeights.SemiBold : FontWeights.Normal };
                 group.Rows.Add(tr);
                 var spoken = new List<string>();

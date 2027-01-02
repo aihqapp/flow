@@ -80,6 +80,12 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**Windows 0.1.31 workspace.** The Computer Use entry now leads into a
+floating mark, status, Stop and expandable composer. In a disposable
+desktop session, named and unpinned app switches, an interrupted task,
+verified return, plan review, and stale destination rejection passed.
+The physical spoken session below and unseen-workflow acceptance remain open.
+
 **Windows 0.1.30 development build, 2 January.** One typed session in the
 floating workspace opened Windows Calculator, computed 125 × 8, read back
 1,000, cleared it to zero and opened Notepad as the Windows notes app.

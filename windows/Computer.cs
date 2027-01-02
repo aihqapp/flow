@@ -39,7 +39,7 @@ namespace Flow
     public sealed partial class ComputerPane : Grid
     {
         enum Stage { Idle, Working, Consent, Review, Question, Paused }
-        readonly DockPanel panel = new DockPanel { Margin = new Thickness(14) };
+        readonly DockPanel panel = new DockPanel();
         readonly ComboBox mode = new ComboBox { MinWidth = 175, Padding = new Thickness(7, 4, 7, 4) };
         readonly TextBlock status = Kit.Label("", 14, true);
         readonly TextBlock guide = Kit.Label("", 13);
@@ -52,14 +52,17 @@ namespace Flow
         public void EmergencyStop() { Cancel(); }
         readonly TextBox response = new TextBox {
             IsReadOnly = true, TextWrapping = TextWrapping.Wrap, BorderThickness = new Thickness(0),
-            FontSize = 15, Padding = new Thickness(12), VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+            FontSize = 15, Padding = new Thickness(0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto
         };
-        readonly TextBox input = Kit.Field("Computer instruction", true);
+        readonly TextBox input = new TextBox {
+            AcceptsReturn = true, VerticalContentAlignment = VerticalAlignment.Top,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, TextWrapping = TextWrapping.Wrap
+        };
         readonly CheckBox pin = Option("Pin");
         readonly CheckBox handsFree = Option("Hands-free");
         readonly CheckBox read = Option("Read aloud");
         readonly WrapPanel decisions = new WrapPanel();
-        readonly Button start, speak, submit;
+        readonly Button start, speak, submit, stop;
         Window floating;
         Session helper, recording, speechWatch;
         bool watchingSpeech, speechWatchReady, waitingForQuiet;
@@ -110,11 +113,8 @@ namespace Flow
 
         public ComputerPane()
         {
-            Children.Add(panel);
             start = Kit.Btn("Start on desktop", Float, true);
-            Button stop = Kit.Btn("Stop", Cancel);
-            stop.Foreground = Brushes.Firebrick;
-            pin.Visibility = Visibility.Collapsed;
+            stop = Kit.Btn("Stop", Cancel);
             pin.IsChecked = Kit.Load("computerPin") != "off";
             RoutedEventHandler changePin = delegate {
                 bool on = pin.IsChecked == true;
@@ -130,18 +130,6 @@ namespace Flow
             AutomationProperties.SetName(mode, "Computer Use mode");
             mode.SelectedIndex = 0;
             mode.SelectionChanged += delegate { input.Clear(); Instructions(); };
-            Add(new WrapPanel { Children = { mode, start, pin, stop } }, Dock.Top);
-            shortcut.TextWrapping = TextWrapping.Wrap;
-            Add(shortcut, Dock.Top);
-            BuildDesktopBar();
-            guide.TextWrapping = TextWrapping.Wrap;
-            guide.Margin = new Thickness(0, 8, 0, 8);
-            Add(guide, Dock.Top);
-            status.TextWrapping = TextWrapping.Wrap;
-            status.Margin = new Thickness(0, 4, 0, 6);
-            Add(status, Dock.Top);
-            interruptionStatus.TextWrapping = TextWrapping.Wrap;
-            Add(interruptionStatus, Dock.Top);
             speak = Kit.Btn("Talk", delegate {
                 if (CanInterrupt()) InterruptWorkflow();
                 else Talk(false);
@@ -179,10 +167,6 @@ namespace Flow
                 else StopSpeechWatch();
                 if (recording != null || replyPlayback != null) Silence();
             };
-            Add(new WrapPanel { Children = { submit, speak, handsFree, read } }, Dock.Bottom);
-            input.MinHeight = 50;
-            input.MaxHeight = 85;
-            input.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
             input.TextChanged += delegate {
                 // A typed correction takes ownership of the draft. Invalidate
                 // the audio callback before it can append or submit anything.
@@ -196,10 +180,7 @@ namespace Flow
                     SendInput();
                 }
             };
-            Add(input, Dock.Bottom);
-            Add(decisions, Dock.Bottom);
-            AutomationProperties.SetName(response, "Computer Use results and action review");
-            panel.Children.Add(response);
+            BuildPresentation();
             panel.PreviewKeyDown += (s, e) => {
                 if (e.Key == Key.Escape) { e.Handled = true; Cancel(); }
             };
@@ -218,7 +199,9 @@ namespace Flow
                 : "Plan in a temporary browser with your configured CLI. Review the destination before sharing the request and page observations.";
             response.Clear();
             ClearDesktop();
-            desktopBar.Visibility = Apps ? Visibility.Visible : Visibility.Collapsed;
+            ClearRequest();
+            toolsOpen.IsChecked = Apps && !IsFloating;
+            UpdatePresentation();
             Change(Stage.Idle, "Ready for a reviewed task");
         }
 
@@ -227,24 +210,29 @@ namespace Flow
         {
             if (floating != null) { floating.Activate(); return; }
             movingPanel = true;
-            Children.Remove(panel);
-            start.Visibility = Visibility.Collapsed;
-            pin.Visibility = Visibility.Visible;
+            var workspace = Window.GetWindow(this);
+            Children.Remove(surface);
             Rect work = SystemParameters.WorkArea;
             floating = new Window {
-                Title = "Flow · Computer Use · Reviewed tasks", Content = panel, Background = Brushes.WhiteSmoke,
-                Width = 440, Height = Math.Min(Apps ? 740 : 530, work.Height), MinWidth = 390, MinHeight = 395,
-                Left = Math.Max(work.Left, work.Right - 460), Top = Math.Max(work.Top, work.Bottom - (Apps ? 760 : 550)),
-                Topmost = pin.IsChecked == true, ShowActivated = false
+                Title = "Flow · Computer Use · Reviewed tasks", Content = surface,
+                Background = Brushes.Transparent, WindowStyle = WindowStyle.None,
+                AllowsTransparency = true, ResizeMode = ResizeMode.NoResize,
+                SizeToContent = SizeToContent.WidthAndHeight, MaxHeight = Math.Max(1, work.Height - 42),
+                Left = Math.Max(work.Left, work.Left + (work.Width - 426) / 2), Top = work.Top + 42,
+                Topmost = pin.IsChecked == true, ShowActivated = false,
+                FontFamily = new FontFamily("Segoe UI"), FontSize = 14
             };
-            var workspace = Window.GetWindow(this);
+            toolsOpen.IsChecked = false;
+            compact = false;
+            UpdatePresentation();
             floating.StateChanged += delegate { VisibilityChanged(); };
             floating.Closed += delegate {
                 floating.Content = null;
                 floating = null;
-                pin.Visibility = Visibility.Collapsed;
-                start.Visibility = Visibility.Visible;
-                Children.Add(panel);
+                compact = false;
+                toolsOpen.IsChecked = Apps;
+                Children.Add(surface);
+                UpdatePresentation();
                 if (workspace != null && workspace.IsLoaded) workspace.Show();
                 Cancel();
             };
@@ -275,6 +263,7 @@ namespace Flow
             speak.IsEnabled = editable || CanInterrupt();
             speak.Content = CanInterrupt() ? "Interrupt" : recording == null ? "Talk" : "Finish voice";
             submit.Content = next == Stage.Paused ? "Replan" : "Send";
+            UpdatePresentation();
         }
 
         void EndPlayback(Action resume = null, string pendingDraft = null)
@@ -426,6 +415,7 @@ namespace Flow
         void Cancel()
         {
             ClearDesktop();
+            ClearRequest();
             Silence();
             voiceConsent = false;
             handsFree.IsChecked = false;
@@ -574,6 +564,7 @@ namespace Flow
                 Cancel();
                 return;
             }
+            ShowRequest(text);
             if (Apps) { DesktopCommand(text); return; }
             if (stage == Stage.Question) { Answer(text); return; }
             if (stage == Stage.Paused) {

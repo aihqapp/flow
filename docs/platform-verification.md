@@ -9,6 +9,29 @@ and the [floating session](skydive.md#current-checkpoint) remain separate.
 PASS covers only the named exercise. FAIL includes missing implementations.
 BLOCKED needs a resource or authorization. NOT TESTED makes no claim.
 
+### Windows 0.1.31 workspace
+
+After onboarding, a normal Windows launch opens Home. A hidden launch
+keeps the voice host in the tray. Ctrl+K filters workspace screens.
+Choose a theme or compact navigation at the bottom of the sidebar.
+The theme applies on the next workspace launch. General, Output, History,
+Meetings, Labs and What's new use the bundled native voice window. Select
+Home, Ask, Computer Use, Writing styles, Transforms or Scratchpad there to
+return to the workspace. Google sync runs while the workspace stays open.
+
+Scratchpad holds up to five temporary drafts in memory. Closing the window
+discards them after confirmation. Transforms previews four formats locally.
+AI previews require review and an explicit send to the named provider.
+Writing styles uses the existing settings bridge for global styles and
+opens native rules for app-specific editing. The native modes editor
+requires its Lab. The Windows workspace and native settings still have
+distinct window lifetimes and appearance controls.
+
+Run `pwsh -NoProfile -STA -File scripts/windows-shell-smoke.ps1 <layout>`
+for isolated light and dark navigation, draft retention, transform results
+and account isolation. Also run the workspace and desktop fixtures. A
+visible route alone does not verify a permission or a completed edit.
+
 ### Windows 0.1.30 additions
 
 In the floating Windows apps conversation try “Open Calculator and compute

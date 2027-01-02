@@ -7,7 +7,7 @@ namespace Flow {
     // Drive prompts are untrusted. Review both inputs and the destination
     // before sending. A preview never changes another application.
     internal static class TransformPreview {
-        internal static void Show(Window owner,string instructions) {
+        internal static void Show(Window owner,string instructions,string draft=null) {
             var panel=new StackPanel { Margin=new Thickness(18) };
             var window=new Window { Title="Transform preview", Owner=owner,
                 Width=600,Height=640,MinWidth=420,MinHeight=360,
@@ -16,6 +16,7 @@ namespace Flow {
             var prompt=Kit.Field("Instructions",true);
             prompt.Text=instructions; prompt.Height=88;
             var input=Kit.Field("Text to transform",true); input.Height=110;
+            if (draft != null) input.Text = draft;
             var output=Kit.Field("Transform result",true); output.Height=130; output.IsReadOnly=true;
             var status=Kit.Label("Checking the selected AI provider…");
             string provider=null;

@@ -11,9 +11,10 @@ using System.Windows.Interop;
 using System.Runtime.InteropServices;
 
 namespace Flow {
-    public sealed class Workspace : Window {
+    public sealed partial class Workspace : Window {
         [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint key);
         [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hwnd, int id);
+        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
         const int StopId = 0x464c, HotKeyMessage = 0x0312;
         const uint CtrlShiftNoRepeat = 0x4006, F11 = 0x7a;
         IntPtr handle;
@@ -38,33 +39,38 @@ namespace Flow {
         readonly GooglePane google = new GooglePane();
         readonly ScrollViewer syncView = new ScrollViewer { VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
         readonly HomePane home;
-        readonly Button homeTab, askTab, computerTab, googleTab;
         Workspace() {
             syncView.Content=google;
             home=new HomePane(google);
-            Width=1060; Height=800; MinWidth=760; MinHeight=570;
-            MaxHeight=SystemParameters.WorkArea.Height;
+            home.ViewHistory=transforms.ViewHistory=()=>ShowVoicePane("history");
+            Width=Math.Min(1170,SystemParameters.WorkArea.Width);
+            Height=Math.Min(840,SystemParameters.WorkArea.Height);
+            MinWidth=Math.Min(960,Width); MinHeight=Math.Min(620,Height);
             WindowStartupLocation=WindowStartupLocation.CenterScreen;
             FontFamily=new FontFamily("Segoe UI"); FontSize=14;
-            Background=Kit.Color("#FAFAFA"); Foreground=Kit.Color("#202728");
-            var root = new DockPanel { Margin=new Thickness(20,12,20,16) };
-            askTab=Kit.Btn("Ask",()=>Open("ask"));
-            homeTab=Kit.Btn("Home",()=>Open("home"));
-            computerTab=Kit.Btn("Computer Use",()=>Open("computer"));
-            googleTab=Kit.Btn("Google sync",()=>Open("google"));
-            var nav=Kit.Row(Kit.Label("Flow   ",22,true),homeTab,askTab,computerTab,googleTab);
-            Loaded+=delegate { google.Resume(); };
-            nav.Margin = new Thickness(0,0,0,12);
-            DockPanel.SetDock(nav,Dock.Top);
-            root.Children.Add(nav);
-            root.Children.Add(view);
+            Background=Kit.Rail; Foreground=Kit.Ink;
+            UseLayoutRounding=true;
+            var root=new DockPanel();
+            var sidebar=Sidebar();
+            DockPanel.SetDock(sidebar,Dock.Left);
+            root.Children.Add(sidebar);
+            root.Children.Add(new Border {Child=view,CornerRadius=new CornerRadius(10),Background=Kit.Paper,
+                BorderThickness=new Thickness(1),BorderBrush=Kit.Edge,Margin=new Thickness(0,7,7,7),Padding=new Thickness(12)});
             Content=root;
+            Loaded+=delegate {google.Resume();};
             // Keep the hook on the main HWND even while the floating editor owns the panel.
             SourceInitialized += delegate {
                 handle = new WindowInteropHelper(this).Handle;
+                if (Kit.Dark) {
+                    int dark = 1;
+                    DwmSetWindowAttribute(handle,20,ref dark,sizeof(int));
+                }
                 HwndSource.FromHwnd(handle).AddHook(OnMessage);
             };
-            Closing += delegate { ArmStop(false); };
+            Closing += delegate(object sender,System.ComponentModel.CancelEventArgs e) {
+                if(!scratch.ConfirmClose(this)) { e.Cancel=true; return; }
+                ArmStop(false);
+            };
             StateChanged += delegate { computer.VisibilityChanged(); };
             SystemEvents.SessionSwitch += OnSessionSwitch;
             Closed += delegate {
@@ -84,15 +90,13 @@ namespace Flow {
             Title=chat?"Flow Ask":settings?"Flow Google sync":control?"Flow Computer Use":"Flow Home";
             if(view.Content==computer && !control) computer.Stop();
             if(view.Content==ask && !chat) ask.Stop();
-            view.Content=chat?(object)ask:settings?(object)syncView:control?(object)computer:home;
-            homeTab.FontWeight=mode=="home"?FontWeights.Bold:FontWeights.Normal;
-            homeTab.Background=mode=="home"?Kit.Color("#D7EEE8"):Brushes.White;
-            askTab.FontWeight=chat?FontWeights.Bold:FontWeights.Normal;
-            computerTab.FontWeight=control?FontWeights.Bold:FontWeights.Normal;
-            googleTab.FontWeight=settings?FontWeights.Bold:FontWeights.Normal;
-            askTab.Background=chat?Kit.Color("#D7EEE8"):Brushes.White;
-            computerTab.Background=control?Kit.Color("#D7EEE8"):Brushes.White;
-            googleTab.Background=settings?Kit.Color("#D7EEE8"):Brushes.White;
+            ++navigation;
+            if(mode=="writing") { view.Content=writing; Title="Flow Writing styles"; }
+            else if(mode=="scratch") { view.Content=scratch; Title="Flow Scratchpad"; }
+            else if(mode=="transforms") { view.Content=transforms; Title="Flow Transforms"; }
+            else view.Content=chat?(object)ask:settings?(object)syncView:control?(object)computer:home;
+            search.Clear();
+            SelectRoute(control?"computer":mode);
             if (WindowState==WindowState.Minimized) WindowState=WindowState.Normal;
             Show(); Activate();
             ArmStop(control);
@@ -100,7 +104,7 @@ namespace Flow {
         }
         [STAThread]
         public static int Main(string[] args) {
-            string[] modes={"ask","computer","float","google","home"};
+            string[] modes={"ask","computer","float","google","home","scratch","writing","transforms"};
             int index=args.Length==1 ? Array.IndexOf(modes,args[0]) : -1;
             if(index<0) return 2;
             string identity=WindowsIdentity.GetCurrent().User.Value+"|"+AppDomain.CurrentDomain.BaseDirectory+"|"+Environment.GetEnvironmentVariable("FLOW_DATA_DIR");
@@ -110,6 +114,7 @@ namespace Flow {
             using(var mutex=new Mutex(false,name,out first)) {
                 if (!first) { signals[index].Set(); return 0; }
                 var app=new Application { ShutdownMode=ShutdownMode.OnMainWindowClose };
+                Kit.Install(app);
                 var window=new Workspace();
                 app.MainWindow=window;
                 var timer=new System.Windows.Threading.DispatcherTimer { Interval=TimeSpan.FromMilliseconds(250) };

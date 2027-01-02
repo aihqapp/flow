@@ -8,9 +8,9 @@ using System.Windows.Media;
 using Microsoft.Win32;
 
 namespace Flow {
-    public static class Kit {
+    public static partial class Kit {
         const string Preferences = @"HKEY_CURRENT_USER\Software\aihqapp\Flow Workspace";
-        static bool IsFixture { get { return !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("FLOW_DATA_DIR")); } }
+        static bool IsFixture { get { return !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("FLOW_DATA_DIR")) || !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("FLOW_ENGINE_DIR")); } }
         public static string Load(string key) {
             if (IsFixture) return "";
             try {
@@ -25,11 +25,11 @@ namespace Flow {
             } catch (Exception) { ShowError("Could not save this preference."); }
         }
         public static void ShowError(string message) { MessageBox.Show(message,"Flow",MessageBoxButton.OK,MessageBoxImage.Warning); }
-        public static Brush Color(string hex) { return (Brush)new BrushConverter().ConvertFromString(hex); }
+        public static Brush Color(string hex) { return ThemeBrush(hex); }
         public static Button Btn(string label, Action click, bool primary=false) {
             var b = new Button { Content=label, Padding=new Thickness(13,6,13,6), Margin=new Thickness(3),
-                Background=primary ? Color("#155E54") : Brushes.White, Foreground=primary ? Brushes.White : Color("#202728"),
-                BorderBrush=primary ? Color("#155E54") : Color("#D5DADB"), MinHeight=32 };
+                Background=primary ? Accent : Paper, Foreground=primary ? Brushes.White : Color("#202728"),
+                BorderBrush=primary ? Accent : Color("#D5DADB"), MinHeight=32 };
             b.Click += delegate { click(); };
             return b;
         }
@@ -39,13 +39,13 @@ namespace Flow {
         }
         public static TextBox Field(string hint,bool multi=false) {
             var box = new TextBox { ToolTip=hint, Margin=new Thickness(3), Padding=new Thickness(7,5,7,5),
-                BorderBrush=Color("#CFD6D6"), AcceptsReturn=multi, VerticalContentAlignment=multi?VerticalAlignment.Top:VerticalAlignment.Center,
+                Foreground=Ink,CaretBrush=Ink,BorderBrush=Color("#CFD6D6"), AcceptsReturn=multi, VerticalContentAlignment=multi?VerticalAlignment.Top:VerticalAlignment.Center,
                 VerticalScrollBarVisibility=multi?ScrollBarVisibility.Auto:ScrollBarVisibility.Hidden,
                 TextWrapping=multi?TextWrapping.Wrap:TextWrapping.NoWrap };
             Brush placeholder = new VisualBrush(new TextBlock {
-                Text=hint, Foreground=Color("#616A6B"), Margin=new Thickness(9,6,5,5), Background=Brushes.White
+                Text=hint, Foreground=Color("#616A6B"), Margin=new Thickness(9,6,5,5), Background=Paper
             }) { Stretch=Stretch.None, AlignmentX=AlignmentX.Left, AlignmentY=multi?AlignmentY.Top:AlignmentY.Center };
-            Action update = delegate { box.Background=box.Text.Length==0 && !box.IsKeyboardFocused ? placeholder : Brushes.White; };
+            Action update = delegate { box.Background=box.Text.Length==0 && !box.IsKeyboardFocused ? placeholder : Paper; };
             box.TextChanged += delegate { update(); };
             box.IsKeyboardFocusedChanged += delegate { update(); };
             update();

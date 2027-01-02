@@ -1,0 +1,186 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+
+namespace Flow {
+    public sealed partial class Workspace {
+        readonly Dictionary<string,Button> destinations=new Dictionary<string,Button>();
+        readonly Dictionary<string,Action> routes=new Dictionary<string,Action>();
+        readonly TextBox search=Kit.Field("Search settings");
+        readonly StackPanel mainList=new StackPanel(), footer=new StackPanel();
+        readonly TextBlock noResults=Kit.Label("No matching screens",12);
+        readonly ScratchpadPane scratch=new ScratchpadPane();
+        readonly WritingPane writing=new WritingPane();
+        readonly TransformsPane transforms=new TransformsPane();
+        bool compact=Kit.Load("CompactSidebar")=="on";
+        Button compactButton;
+        int navigation;
+        static readonly string[] nativePanes={"settings","models","history","meetings","output","labs","whats-new","modes"};
+
+        // The bundled client talks to the existing owner-only host pipe. Never
+        // fall back to a global executable or accept a free-form argument.
+        internal static async void ShowVoicePane(string pane) {
+            var window=Application.Current.MainWindow as Workspace;
+            if (window==null || !nativePanes.Contains(pane)) return;
+            if (!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("FLOW_DATA_DIR")) &&
+                String.IsNullOrEmpty(Environment.GetEnvironmentVariable("FLOW_ENGINE_DIR"))) {
+                Kit.ShowError("Voice settings need a matching test voice host."); return;
+            }
+            if (window.computer.IsFloating) { window.computer.Float(); return; }
+            int turn=++window.navigation;
+            if(window.view.Content==window.ask) window.ask.Stop();
+            if(window.view.Content==window.computer) window.computer.Stop();
+            bool opened=await Task.Run(delegate {
+                try {
+                    var psi=new ProcessStartInfo(Bridge.Sibling("FlowVoice.exe"),"window show "+pane+" --json") {
+                        UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true
+                    };
+                    using (var p=Process.Start(psi)) {
+                        p.BeginOutputReadLine(); p.BeginErrorReadLine();
+                        if (!p.WaitForExit(12000)) { p.Kill(); return false; }
+                        return p.ExitCode==0;
+                    }
+                } catch(Exception) { return false; }
+            });
+            if(turn!=window.navigation || !window.IsVisible) return;
+            if(opened) window.WindowState=WindowState.Minimized;
+            else Kit.ShowError("Could not open this screen. Check that Flow Voice is running and try again.");
+        }
+        void AddRoute(string id,string label,string symbol,Action route) {
+            var glyph=Kit.Label(symbol,16);
+            glyph.FontFamily=new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+            glyph.Margin=new Thickness(0,0,9,0);
+            glyph.Width=19;
+            glyph.Foreground=Kit.Muted;
+            var name=Kit.Label(label,14);
+            name.Margin=new Thickness(0);
+            var button=Kit.Btn(label,route);
+            button.Content=Kit.Row(glyph,name);
+            AutomationProperties.SetName(button,label);
+            button.HorizontalContentAlignment=HorizontalAlignment.Left;
+            button.Padding=new Thickness(10,6,6,6);
+            button.Margin=new Thickness(0,1,0,1);
+            button.MinHeight=34;
+            button.Background=button.BorderBrush=Brushes.Transparent;
+            button.Tag=id;
+            routes.Add(id,route);
+            destinations.Add(id,button);
+            mainList.Children.Add(button);
+        }
+        void SelectRoute(string mode) {
+            foreach(var item in destinations) {
+                bool selected=mode==item.Key;
+                var b=item.Value;
+                b.Background=selected?Kit.Selected:Brushes.Transparent;
+                b.FontWeight=selected?FontWeights.SemiBold:FontWeights.Normal;
+                ((TextBlock)((StackPanel)b.Content).Children[0]).Foreground=selected?Kit.Highlight:Kit.Muted;
+                AutomationProperties.SetItemStatus(b,selected?"Selected":"");
+            }
+        }
+        void ArrangeSidebar() {
+            foreach(var key in new[]{"labs","whats-new"}) {
+                var b=destinations[key];
+                mainList.Children.Remove(b);
+                footer.Children.Remove(b);
+                (compact?footer:mainList).Children.Add(b);
+            }
+            foreach(var b in destinations.Values) b.MinHeight=compact?27:33;
+            compactButton.ToolTip=compact?"Use regular sidebar":"Use compact sidebar";
+            AutomationProperties.SetName(compactButton,(string)compactButton.ToolTip);
+        }
+        void FilterRoutes() {
+            string text=search.Text.Trim();
+            foreach(var b in destinations.Values)
+                b.Visibility=AutomationProperties.GetName(b).IndexOf(text,StringComparison.CurrentCultureIgnoreCase)>=0
+                    ?Visibility.Visible:Visibility.Collapsed;
+            noResults.Visibility=destinations.Values.Any(b=>b.Visibility==Visibility.Visible)?Visibility.Collapsed:Visibility.Visible;
+        }
+        FrameworkElement Sidebar() {
+            var rail=new DockPanel {Width=202,Margin=new Thickness(9,18,9,12)};
+            var shell=new Border{Background=Kit.Rail,Child=rail};
+            search.Margin=new Thickness(0,0,0,9);
+            search.FontSize=13;
+            search.MaxLength=64;
+            search.MinHeight=33;
+            search.Padding=new Thickness(9,6,9,6);
+            search.ToolTip="Search screens (Ctrl + K)";
+            search.TextChanged+=delegate {FilterRoutes();};
+            search.KeyDown+=delegate(object sender,KeyEventArgs e) {
+                if(e.Key==Key.Escape) { search.Clear(); e.Handled=true; }
+                if(e.Key!=Key.Enter) return;
+                var visible=destinations.Values.Where(b=>b.Visibility==Visibility.Visible).ToArray();
+                if(visible.Length==1) {search.Clear(); routes[(string)visible[0].Tag]();}
+                e.Handled=true;
+            };
+            PreviewKeyDown+=delegate(object sender,KeyEventArgs e) {
+                if(e.Key==Key.K && Keyboard.Modifiers==ModifierKeys.Control) {
+                    search.Focus();search.SelectAll();e.Handled=true;
+                }
+            };
+            DockPanel.SetDock(search,Dock.Top);
+            rail.Children.Add(search);
+            AddRoute("home","Home","\uE80F",()=>Open("home"));
+            AddRoute("ask","Ask","\uE945",()=>Open("ask"));
+            AddRoute("computer","Computer Use","\uE962",()=>Open("computer"));
+            AddRoute("settings","General","\uE713",()=>ShowVoicePane("settings"));
+            AddRoute("output","Output","\uE8D2",()=>ShowVoicePane("output"));
+            AddRoute("writing","Writing styles","\uE8D3",()=>Open("writing"));
+            AddRoute("transforms","Transforms","\uE771",()=>Open("transforms"));
+            AddRoute("scratch","Scratchpad","\uE70B",()=>Open("scratch"));
+            AddRoute("history","History","\uE81C",()=>ShowVoicePane("history"));
+            AddRoute("meetings","Meetings","\uE716",()=>ShowVoicePane("meetings"));
+            AddRoute("google","Google sync","\uE895",()=>Open("google"));
+            AddRoute("labs","Labs","\uE9D9",()=>ShowVoicePane("labs"));
+            AddRoute("whats-new","What's new","\uE8F1",()=>ShowVoicePane("whats-new"));
+            var lower=new StackPanel();
+            lower.Children.Add(footer);
+            var tools=new DockPanel {Margin=new Thickness(0,8,0,0)};
+            compactButton=Kit.Btn("\uE700",delegate {compact=!compact;Kit.Save("CompactSidebar",compact?"on":"off");ArrangeSidebar();});
+            compactButton.FontFamily=new FontFamily("Segoe MDL2 Assets");
+            compactButton.Padding=new Thickness(7,3,7,3);
+            var theme=Kit.Btn("\uE793",Appearance);
+            theme.FontFamily=compactButton.FontFamily;
+            theme.Padding=compactButton.Padding;
+            theme.ToolTip="Workspace appearance";
+            AutomationProperties.SetName(theme,"Workspace appearance");
+            foreach(var b in new[]{compactButton,theme}) {
+                b.Background=b.BorderBrush=Brushes.Transparent;
+                DockPanel.SetDock(b,Dock.Right);
+                tools.Children.Add(b);
+            }
+            var product=Kit.Label("Flow Voice",12,true);
+            var version=String.IsNullOrEmpty(Environment.GetEnvironmentVariable("FLOW_DATA_DIR")) ? Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\aihqapp\Flow Voice\Installer","Version",null) as string : null;
+            if(String.IsNullOrEmpty(Environment.GetEnvironmentVariable("FLOW_DATA_DIR")) && !String.IsNullOrEmpty(version))
+                product.Text+=" v"+version;
+            product.Foreground=Kit.Muted;
+            tools.Children.Add(product);
+            lower.Children.Add(tools);
+            DockPanel.SetDock(lower,Dock.Bottom);
+            rail.Children.Add(lower);
+            mainList.Children.Insert(0,noResults);
+            noResults.Visibility=Visibility.Collapsed;
+            rail.Children.Add(new ScrollViewer{Content=mainList,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+            ArrangeSidebar();
+            return shell;
+        }
+        void Appearance() {
+            var menu=new ContextMenu();
+            foreach(string option in new[]{"System","Light","Dark"}) {
+                var item=new MenuItem{Header=option,IsChecked=(Kit.Load("WorkspaceAppearance")==""?"system":Kit.Load("WorkspaceAppearance"))==option.ToLowerInvariant()};
+                item.Click+=delegate {
+                    Kit.Save("WorkspaceAppearance",option.ToLowerInvariant());
+                    MessageBox.Show(this,"The workspace appearance will change the next time you open it.","Flow Voice");
+                };
+                menu.Items.Add(item);
+            }
+            menu.IsOpen=true;
+        }
+    }
+}

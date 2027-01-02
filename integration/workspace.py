@@ -34,13 +34,25 @@ def voice(dest: Path) -> None:
 _WINDOWS = r'''
 #[derive(Clone, Copy)]
 pub(crate) enum Workspace {
+    Home,
     Ask,
     Computer,
     Float,
+    Writing,
+    Transforms,
+    Scratch,
     Google,
 }
 
 impl Workspace {
+    fn welcome() -> bool {
+        // A custom engine must never accidentally open the regular workspace.
+        (std::env::var_os("FLOW_ENGINE_DIR").is_none()
+            || std::env::var_os("FLOW_DATA_DIR").is_some_and(|v| !v.is_empty()))
+            && crate::desktop::onboarding::completion_recorded()
+            && Self::Home.launch().is_ok()
+    }
+
     fn launch(self) -> std::io::Result<()> {
         use std::os::windows::fs::MetadataExt;
         use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
@@ -51,9 +63,13 @@ impl Workspace {
             return Err(std::io::Error::other("Invalid Flow workspace executable"));
         }
         let mode = match self {
+            Self::Home => "home",
             Self::Ask => "ask",
             Self::Computer => "computer",
             Self::Float => "float",
+            Self::Writing => "writing",
+            Self::Transforms => "transforms",
+            Self::Scratch => "scratch",
             Self::Google => "google",
         };
         // The workspace owns its window lifetime independently of the voice tray.
@@ -87,6 +103,7 @@ fn flow_menu(view: &TrayView) -> Vec<rune::TrayItem> {
     use rune::TrayItem;
 
     let mut items = vec![
+        TrayItem::action("flow-home", "Home"),
         TrayItem::action("flow-ask", "Flow Ask"),
         TrayItem::action("flow-computer", "Computer Use"),
         TrayItem::action("flow-float", "Start on desktop"),
@@ -105,26 +122,55 @@ def stage(dest: Path) -> None:
     if not (src / "flow_profile.rs").is_file():
         raise ValueError("Expected a staged Flow host")
 
+    import windows_navigation
+
     voice(dest)
+    windows_navigation.stage(dest)
     sidebar = src / "rune_ui/sidebar.rs"
     host = src / "windows/rune.rs"
     changes = {}
     for path, marker, count, replacement in [
-        (sidebar, '    let nav = lists::source_list(col().key("nav"))', 1, '''    use crate::windows::rune::Workspace;
+        (sidebar, """    let nav = lists::source_list(col().key("nav"))
+        .children(
+            labs::main_panes(ui)
+                .into_iter()
+                .map(|pane| pane_slot(ui, p, pane)),
+        )""", 1, '''    use crate::windows::rune::Workspace;
+    static HOME_ICON: Icon = Icon {
+        name: "flow-home",
+        view: 24.0,
+        body: r#"<path d="M3 10L12 2 21 10V21H15V14H9V21H3Z" fill="none" stroke="currentColor" stroke-width="2"/>"#,
+    };
     let nav = lists::source_list(col().key("nav"))
-        .child(nav_slot(p, "nav-ask", &icons::SPARKLES, "Flow Ask", false, |_, _| {
+        .child(nav_slot(p, "nav-home", &HOME_ICON, "Home", false, |_, _| {
+            Workspace::Home.open();
+        }))
+        .child(nav_slot(p, "nav-ask", &icons::SPARKLES, "Ask", false, |_, _| {
             Workspace::Ask.open();
         }))
         .child(nav_slot(p, "nav-computer", &icons::HAND, "Computer Use", false, |_, _| {
             Workspace::Computer.open();
         }))
-        .child(nav_slot(p, "nav-google", &icons::SPARKLES, "Google sync", false, |_, _| {
+        .children(labs::main_panes(ui).into_iter().flat_map(|pane| {
+            let mut slots = vec![pane_slot(ui, p, pane)];
+            if pane == Pane::Output {
+                slots.push(nav_slot(p, "nav-writing", &MODES_ICON, "Writing styles", false,
+                    |_, _| Workspace::Writing.open()));
+                slots.push(nav_slot(p, "nav-transforms", &icons::SPARKLES, "Transforms", false,
+                    |_, _| Workspace::Transforms.open()));
+                slots.push(nav_slot(p, "nav-scratch", &icons::PLAIN_BOOK, "Scratchpad", false,
+                    |_, _| Workspace::Scratch.open()));
+            }
+            slots
+        }))
+        .child(nav_slot(p, "nav-google", &icons::REFRESH, "Google sync", false, |_, _| {
             Workspace::Google.open();
         }))'''),
         # Both tray creation and subsequent recording/model updates rebuild the menu.
         (host, "view.menu()", 2, "flow_menu(&view)"),
         (host, "fn create_tray(", 1, _WINDOWS + "fn create_tray("),
-        (host, "        rune::TrayEvent::Menu(id) => match TrayCommand::from_id(&id) {", 1, '''        rune::TrayEvent::Menu(id) if id == "flow-ask" => Workspace::Ask.open(),
+        (host, "        rune::TrayEvent::Menu(id) => match TrayCommand::from_id(&id) {", 1, '''        rune::TrayEvent::Menu(id) if id == "flow-home" => Workspace::Home.open(),
+        rune::TrayEvent::Menu(id) if id == "flow-ask" => Workspace::Ask.open(),
         rune::TrayEvent::Menu(id) if id == "flow-computer" => Workspace::Computer.open(),
         rune::TrayEvent::Menu(id) if id == "flow-float" => Workspace::Float.open(),
         rune::TrayEvent::Menu(id) if id == "flow-google" => Workspace::Google.open(),
