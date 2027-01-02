@@ -9,6 +9,7 @@ namespace Flow {
     internal sealed class InterruptibleSpeech {
         readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
         readonly string text;
+        internal string VoiceName { private get; set; }
         readonly Func<bool> allowed;
         readonly Action<string> status, failed;
         readonly Action<bool> done;
@@ -78,6 +79,7 @@ namespace Flow {
             try {
                 if (voice != null) { voice.Resume(); return; }
                 var active = voice = new SpeechSynthesizer();
+                Voice.SelectInstalledVoice(active, VoiceName);
                 if (progress != null) active.SpeakProgress += (s,e) => {
                     int position = e.CharacterPosition;
                     ui.BeginInvoke(new Action(delegate {

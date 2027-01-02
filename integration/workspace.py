@@ -35,6 +35,8 @@ _WINDOWS = r'''
 #[derive(Clone, Copy)]
 pub(crate) enum Workspace {
     Home,
+    Provider,
+    ReplyVoice,
     Ask,
     Computer,
     Float,
@@ -70,6 +72,8 @@ impl Workspace {
         }
         let mode = match self {
             Self::Home => "home",
+            Self::Provider => "provider",
+            Self::ReplyVoice => "reply-voice",
             Self::Ask => "ask",
             Self::Computer => "computer",
             Self::Float => "float",

@@ -140,11 +140,21 @@ namespace Flow {
                 }
             }, reason => { if (!received) error(reason ?? "Recording ended."); });
         }
-        public static void Speak(string text, Action done = null, Action<int> progress = null) {
+        internal static void SelectInstalledVoice(SpeechSynthesizer speech, string name) {
+            if (String.IsNullOrEmpty(name)) return;
+            foreach (var installed in speech.GetInstalledVoices()) {
+                if (installed.Enabled && installed.VoiceInfo.Name == name) {
+                    speech.SelectVoice(name);
+                    return;
+                }
+            }
+        }
+        public static void Speak(string text, Action done = null, Action<int> progress = null, string voice = null) {
             Stop();
             var ui = Dispatcher.CurrentDispatcher;
             try {
                 var active = speaker = new SpeechSynthesizer();
+                SelectInstalledVoice(active, voice);
                 if (progress != null) active.SpeakProgress += (s,e) => {
                     int position = e.CharacterPosition;
                     ui.BeginInvoke(new Action(delegate { if (active == speaker) progress(position); }));

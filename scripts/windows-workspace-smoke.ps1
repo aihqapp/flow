@@ -13,6 +13,15 @@ function Wait-Until($Condition,$Label) {
         Start-Sleep -Milliseconds 100
     }
 }
+function Find-FloatingComputer {
+    $name = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::NameProperty,'Flow · Computer Use · Reviewed tasks')
+    $process = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ProcessIdProperty,$p.Id)
+    $condition = [Windows.Automation.AndCondition]::new($name,$process)
+    [Windows.Automation.AutomationElement]::RootElement.FindFirst(
+        [Windows.Automation.TreeScope]::Children,$condition)
+}
 function Find-Control($Name) {
     $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Name)
     $w.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
@@ -159,12 +168,15 @@ public static class StopFixture {
     if (![StopFixture]::RegisterHotKey(0, 7, 6, 0x7a)) { throw 'Test needs Ctrl+Shift+F11 free' }
     try {
         Press-Control 'Computer Use'
-        Wait-Until { Find-Control 'Ready for a reviewed task' } 'Computer Use'
+        Wait-Until { Find-Control 'Start on desktop' } 'Computer Use'
+        Press-Control 'Task editor'
+        Wait-Until { Find-Control 'Ready for a reviewed task' } 'task editor'
         Wait-Until { Find-Control 'Global stop unavailable · Use Stop or focus Flow and press Esc' } 'shortcut conflict'
         Press-Control Ask
         Wait-Until { Find-Control 'Saved conversations' } 'back to Ask'
     } finally { [void][StopFixture]::UnregisterHotKey(0, 7) }
     Press-Control 'Computer Use'
+    if (Find-Control 'Task editor') { Press-Control 'Task editor' }
     Wait-Until { Find-Control 'Stop anywhere · Ctrl+Shift+F11' } 'global stop registration'
     Wait-Until { Find-Control 'Stopped' } 'task stopped on pane switch'
     # The server cannot see a request before explicit approval. Exercise
@@ -173,9 +185,9 @@ public static class StopFixture {
     $listener.Start()
     try {
         $url = "http://127.0.0.1:$($listener.LocalEndpoint.Port)/fixture"
-        function Start-BrowserReview($phase) {
+        function Start-BrowserReview($phase, $taskUrl = $url) {
             $elapsed = [Diagnostics.Stopwatch]::StartNew()
-            Set-Field 'Computer instruction' "Open $url then read page"
+            Set-Field 'Computer instruction' "Open $taskUrl then read page"
             Press-Control Send
             Wait-Until {
                 if (Find-Control 'Task failed') {
@@ -207,9 +219,17 @@ public static class StopFixture {
         Press-Control Stop
         Wait-Until { Find-Control 'Stopped' } 'browser cancellation'
         Press-Control 'Start on desktop'
-        Wait-Until { $p.Refresh(); $p.MainWindowTitle -like '*Reviewed tasks*' } 'floating window'
-        $w = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-        Start-BrowserReview 'floating stop'
+        Wait-Until { Find-Control 'Show on desktop' } 'active workspace'
+        Wait-Until { Find-FloatingComputer } 'floating window'
+        $w = Find-FloatingComputer
+        $longUrl = "$url/" + ('synthetic-segment/' * 55)
+        Start-BrowserReview 'floating stop' $longUrl
+        $request = Find-Control 'Submitted instruction'
+        $requestScroll = $request.GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
+        if (!$requestScroll.Current.VerticallyScrollable) { throw 'Long instruction did not scroll inline' }
+        $requestScroll.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll,100)
+        Wait-Until { $requestScroll.Current.VerticalScrollPercent -eq 100 } 'end of submitted instruction'
+        if (!(Find-Control 'Approve once').Current.IsEnabled) { throw 'Instruction scroll hid the review action' }
         # Deliver WM_HOTKEY only to the disposable workspace. No system-wide input.
         if (![StopFixture]::PostMessage($main, 0x312, 0x464c, 0x7a0006)) { throw 'Stop message failed' }
         Wait-Until { Find-Control 'Stopped' } 'floating emergency stop'
@@ -267,8 +287,9 @@ public static class StopFixture {
             Press-Control Finish
         }
         Wait-Until { Find-Control Finished } 'finish'
-        if (!$p.CloseMainWindow()) { throw 'Could not close floating task' }
-        Wait-Until { $p.Refresh(); $p.MainWindowTitle -eq 'Flow Computer Use' } 'return to editor'
+        Press-Control 'Return to workspace'
+        Wait-Until { !(Find-FloatingComputer) } 'return to editor'
+        $w = [Windows.Automation.AutomationElement]::FromHandle($main)
     } finally { $listener.Stop() }
     'PASS Windows workspace, trust, Unicode, continuation, cancel and Computer Use'
 } finally {
@@ -276,9 +297,10 @@ public static class StopFixture {
         # Closing a floating review returns to the main window. On assertion
         # failure close both windows of this fixture before removing its data.
         $p.Refresh()
-        if ($p.MainWindowTitle -like '*Reviewed tasks*') {
-            $null = $p.CloseMainWindow()
-            Wait-Until { $p.Refresh(); $p.MainWindowTitle -eq 'Flow Computer Use' } 'cleanup of floating review'
+        $overlay = Find-FloatingComputer
+        if ($overlay) {
+            $overlay.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+            Wait-Until { !(Find-FloatingComputer) } 'cleanup of floating review'
         }
         $null = $p.CloseMainWindow()
         if (!$p.WaitForExit(10000)) { throw 'Workspace failed to exit' }

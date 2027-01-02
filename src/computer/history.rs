@@ -346,6 +346,7 @@ pub(crate) enum Query {
         #[serde(default)]
         remember_undo: bool,
         days: u32,
+        expected: Option<Value>,
     },
     List {
         #[serde(default)]
@@ -373,11 +374,21 @@ pub(crate) fn query(query: Query) -> Result<Value> {
             enabled,
             days,
             remember_undo,
-        } => catalog.configure(Settings {
-            enabled,
-            days,
-            remember_undo: enabled && remember_undo,
-        })?,
+            expected,
+        } => {
+            // Compare under the catalog lock. Older clients omit the precondition.
+            if let Some(previous) = expected {
+                ensure!(
+                    previous == json!(catalog.settings),
+                    "Task history preferences changed. Refresh before editing."
+                );
+            }
+            catalog.configure(Settings {
+                enabled,
+                days,
+                remember_undo: enabled && remember_undo,
+            })?;
+        }
         Query::Delete { id } => catalog.delete(Some(&id))?,
         Query::Clear => catalog.delete(None)?,
         Query::List {

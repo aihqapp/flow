@@ -41,7 +41,8 @@ namespace Flow {
         readonly HomePane home;
         Workspace() {
             syncView.Content=google;
-            home=new HomePane(google);
+            home=new HomePane(google,Appearance,()=>Open("google"));
+            home.SetupRequested=()=>ShowSetup(false);
             home.ViewHistory=()=>ShowVoicePane("history");
             transforms.ViewHistory=()=>Open("home");
             home.TransformPreview=text=>{
@@ -51,11 +52,13 @@ namespace Flow {
                 Open("transforms");
                 transforms.OpenDraft(text);
             };
-            Width=Math.Min(1170,SystemParameters.WorkArea.Width);
-            Height=Math.Min(840,SystemParameters.WorkArea.Height);
-            MinWidth=Math.Min(960,Width); MinHeight=Math.Min(620,Height);
+            scratch.OpenTransforms=home.TransformPreview;
+            transforms.OpenProvider=ask.ProviderPicker;
+            Width=Math.Min(996,SystemParameters.WorkArea.Width);
+            Height=Math.Min(799,SystemParameters.WorkArea.Height);
+            MinWidth=Math.Min(820,Width); MinHeight=Math.Min(620,Height);
             WindowStartupLocation=WindowStartupLocation.CenterScreen;
-            FontFamily=new FontFamily("Segoe UI"); FontSize=14;
+            FontFamily=new FontFamily("Segoe UI"); FontSize=13;
             Background=Kit.Rail; Foreground=Kit.Ink;
             UseLayoutRounding=true;
             var root=new DockPanel();
@@ -63,7 +66,7 @@ namespace Flow {
             DockPanel.SetDock(sidebar,Dock.Left);
             root.Children.Add(sidebar);
             root.Children.Add(new Border {Child=view,CornerRadius=new CornerRadius(10),Background=Kit.Paper,
-                BorderThickness=new Thickness(1),BorderBrush=Kit.Edge,Margin=new Thickness(0,7,7,7),Padding=new Thickness(12)});
+                BorderThickness=new Thickness(0),Margin=new Thickness(0,7,7,7),Padding=new Thickness(0)});
             Content=root;
             Loaded+=delegate {google.Resume();};
             // Keep the hook on the main HWND even while the floating editor owns the panel.
@@ -95,8 +98,24 @@ namespace Flow {
             computer.SessionChanged(!resume);
             if (!resume) Dispatcher.BeginInvoke(new Action(ask.Stop));
         }
+        void ShowSetup(bool permissionsOnly) {
+            Setup.Show(this,route=>{
+                if(route=="permissions") ShowSetup(true);
+                else if(Array.IndexOf(nativePanes,route)>=0) ShowVoicePane(route);
+                else if(route=="ask" || route=="computer") Open(route);
+            },permissionsOnly);
+        }
         void Open(string mode) {
             if(switching) return;
+            if(mode=="provider" || mode=="reply-voice") {
+                if(!IsVisible) Open("home");
+                if(WindowState==WindowState.Minimized) WindowState=WindowState.Normal;
+                Activate();
+                Dispatcher.BeginInvoke(new Action(delegate {
+                    if(mode=="provider") ask.ProviderPicker(); else ask.ReplyVoicePicker();
+                }));
+                return;
+            }
             bool chat = mode=="ask", settings=mode=="google", control=mode=="computer"||mode=="float";
             if (control && computer.IsFloating) { computer.Float(); return; }
             Title=chat?"Flow Ask":settings?"Flow Google sync":control?"Flow Computer Use":"Flow Home";
@@ -117,7 +136,8 @@ namespace Flow {
         }
         [STAThread]
         public static int Main(string[] args) {
-            string[] modes={"ask","computer","float","google","home","scratch","writing","transforms"};
+            if (args.Length == 1 && args[0] == "practice") return ComputerPractice.Run();
+            string[] modes={"ask","computer","float","google","home","scratch","writing","transforms","provider","reply-voice"};
             int index=args.Length==1 ? Array.IndexOf(modes,args[0]) : -1;
             if(index<0) return 2;
             string data=Environment.GetEnvironmentVariable("FLOW_DATA_DIR");

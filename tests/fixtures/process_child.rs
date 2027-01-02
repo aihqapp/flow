@@ -20,10 +20,15 @@ fn main() {
             }
             // The leader exits immediately. Only its child keeps stdout open.
             let next = if mode == "inherit" { "dots" } else { "sleep" };
-            Command::new(env::current_exe().unwrap())
-                .arg(next)
-                .spawn()
-                .unwrap();
+            let mut child = Command::new(env::current_exe().unwrap());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                // A detached leader has no console to inherit. Do not start
+                // a separate console host inside the pipe timing interval.
+                child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+            child.arg(next).spawn().unwrap();
             return;
         }
         "sleep" => return thread::sleep(Duration::from_secs(15)),

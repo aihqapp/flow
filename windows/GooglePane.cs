@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using Map = System.Collections.Generic.Dictionary<string,object>;
@@ -28,7 +29,9 @@ namespace Flow {
         readonly CheckBox remember=new CheckBox { Content="Resume sync when I reopen the workspace",Margin=new Thickness(0,12,0,11) };
         bool resumeRequested, closing, deferred;
         readonly TextBlock status=HomePane.HomeText("",13), account=HomePane.HomeText("Signed out",13);
+        readonly DockPanel identity=new DockPanel { LastChildFill=true, Margin=new Thickness(0,0,0,9) };
         readonly Button login, sync, logout, cancel, check;
+        readonly UIElement preferenceSection;
         readonly TextBlock setup=HomePane.HomeText("Choose the Google Desktop OAuth client JSON used on your other devices. Enable the Drive API for that project and finish sign-in in your browser.",13);
         readonly DispatcherTimer timer=new DispatcherTimer { Interval=TimeSpan.FromSeconds(3) };
         readonly bool isolated=!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("FLOW_DATA_DIR"))
@@ -64,24 +67,32 @@ namespace Flow {
             }
         }
         internal GooglePane() {
-            Margin=new Thickness(28,23,28,25);
+            Margin=new Thickness(22,18,22,18);
             MaxWidth=850;
             HorizontalAlignment=HorizontalAlignment.Stretch;
-            Children.Add(HomePane.Heading("Settings sync with Google",25));
+            var mark=HomePane.Icon("\uE895",20);
+            mark.Margin=new Thickness(0,0,10,0);
+            Children.Add(Kit.Row(mark,HomePane.Heading("Settings sync",20)));
             var intro=HomePane.HomeText("Keep your Flow Voice preferences and usage totals in sync across devices through your private Google Drive app data.");
-            intro.Margin=new Thickness(0,6,0,20);
+            intro.Margin=new Thickness(0,10,0,14);
             Children.Add(intro);
 
-            var connection=Section();
-            var identity=new DockPanel {LastChildFill=true,Margin=new Thickness(0,0,0,9)};
-            var icon=HomePane.Icon("\uE77B",19);
+            var connection=new StackPanel { Margin=new Thickness(0,0,0,14) };
+            Children.Add(connection);
+            var icon=HomePane.Icon("\uE77B",25);
             avatarImage.Visibility=Visibility.Collapsed;
             avatarImage.Clip=new System.Windows.Media.EllipseGeometry(new Point(12,12),12,12);
             AvatarChanged+=image=>icon.Visibility=image==null?Visibility.Visible:Visibility.Collapsed;
-            var avatar=HomePane.Card(new Grid {Children={icon,avatarImage}},new Thickness(9,8,9,8));
-            avatar.Background=Kit.Color("#EAE6FA");
+            var avatar=new Border {
+                Width=42,Height=42,CornerRadius=new CornerRadius(21),
+                BorderBrush=Kit.Edge,BorderThickness=new Thickness(1),
+                Background=Kit.Pair("#F5F5F5","#242424"),
+                Child=new Grid {Children={icon,avatarImage}}
+            };
             avatar.Margin=new Thickness(0,0,10,0);
             DockPanel.SetDock(avatar,Dock.Left);
+            icon.HorizontalAlignment=HorizontalAlignment.Center;
+            icon.VerticalAlignment=VerticalAlignment.Center;
             identity.Children.Add(avatar);
             var name=new StackPanel {VerticalAlignment=VerticalAlignment.Center};
             name.Children.Add(HomePane.Heading("Google account",14));
@@ -93,21 +104,37 @@ namespace Flow {
             connection.Children.Add(setup);
 
             login=Kit.Btn("Sign in with Google",Choose,true);
+            login.ToolTip="Choose a Google Desktop OAuth client JSON and sign in through your browser.";
             check=Kit.Btn("Check Google connection",()=>{ if(linked) Start(null,false); else Choose(); });
             logout=Kit.Btn("Sign out",SignOut);
             cancel=Kit.Btn("Cancel",()=>{ Stop(); });
-            connection.Children.Add(Actions(login,check,logout,cancel));
+            var connectionActions=new DockPanel();
+            DockPanel.SetDock(logout,Dock.Right);
+            logout.Margin=new Thickness(6,3,0,3);
+            connectionActions.Children.Add(logout);
+            connectionActions.Children.Add(Actions(login,check,cancel));
+            connection.Children.Add(connectionActions);
             status.Margin=new Thickness(0,9,0,0);
-            connection.Children.Add(new ScrollViewer { Content=status, VerticalScrollBarVisibility=ScrollBarVisibility.Auto, MaxHeight=120 });
+            var statusVisibility=new Style(typeof(ScrollViewer));
+            var emptyStatus=new DataTrigger { Binding=new Binding("Text") { Source=status }, Value="" };
+            emptyStatus.Setters.Add(new Setter(VisibilityProperty,Visibility.Collapsed));
+            statusVisibility.Triggers.Add(emptyStatus);
+            connection.Children.Add(new ScrollViewer {
+                Content=status, VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+                MaxHeight=120, Style=statusVisibility
+            });
 
+            Children.Add(new Border {Height=1,Background=Kit.Edge,Margin=new Thickness(0,0,0,14)});
             var settings=Section("Optional preference sync");
+            preferenceSection=Children[Children.Count-1];
             settings.Children.Add(HomePane.HomeText("Sign-in and connection checks leave your Drive app data unchanged. Enable sync to exchange settings with your other linked devices.",13));
             settings.Children.Add(remember);
             sync=Kit.Btn("Enable sync",EnableSync,true);
             library=Kit.Btn("Synced prompts and usage",Library);
             settings.Children.Add(Actions(sync,library));
 
-            var privacy=Section("Sync and privacy");
+            var privacy=new StackPanel { Margin=new Thickness(0,2,0,0) };
+            Children.Add(privacy);
             privacy.Children.Add(HomePane.HomeText("Sync includes writing styles, app and site rules, vocabulary, corrections, saved prompts, usage totals and the latest saved reading score. Windows counts completed dictations from retained History.",13));
             var local=HomePane.HomeText("Recordings, transcripts, shortcut keys and credentials stay on this PC. Flow stores your Google sign-in in Windows Credential Manager.",13);
             local.Margin=new Thickness(0,6,0,0);
@@ -192,19 +219,24 @@ namespace Flow {
                 linked=true;
             }
             if(!linked && work==null) ClearIdentity();
-            login.IsEnabled=!isolated&&!linked&&work==null;
-            check.IsEnabled=!isolated&&work==null&&!syncing;
+            RefreshControls(!isolated);
+        }
+        void RefreshControls(bool allowConnection) {
+            login.IsEnabled=allowConnection&&!linked&&work==null;
+            check.IsEnabled=allowConnection&&work==null&&!syncing;
             logout.IsEnabled=linked&&work==null;
             sync.IsEnabled=linked&&verified!=null&&work==null;
             library.IsEnabled=sync.IsEnabled;
             remember.IsEnabled=sync.IsEnabled && !syncing;
             sync.Content=syncing ? "Pause sync" : "Enable sync";
             cancel.IsEnabled=work!=null;
-            setup.Visibility=linked || isolated ? Visibility.Collapsed : Visibility.Visible;
+            setup.Visibility=linked || !allowConnection ? Visibility.Collapsed : Visibility.Visible;
+            identity.Visibility=linked ? Visibility.Visible : Visibility.Collapsed;
             login.Visibility=linked ? Visibility.Collapsed : Visibility.Visible;
             check.Visibility=linked && !syncing ? Visibility.Visible : Visibility.Collapsed;
             logout.Visibility=linked ? Visibility.Visible : Visibility.Collapsed;
             cancel.Visibility=work!=null ? Visibility.Visible : Visibility.Collapsed;
+            preferenceSection.Visibility=linked ? Visibility.Visible : Visibility.Collapsed;
         }
         internal void Stop() {
             timer.Stop();

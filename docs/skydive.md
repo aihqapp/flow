@@ -80,6 +80,15 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**Windows 0.1.36, 2 January 2027.** The workspace launcher stays visible
+during a floating session. On Windows fixtures the compact indicator,
+long request scroll, emergency stop, typed takeover and browser approval
+were exercised. Practice runs in its own bundled process. Selecting an
+inspected control prepares a draft and still requires review before a click.
+The [comparison gallery](windows-ui/README.md) separates live host captures
+from renderer fixtures. Physical microphone interruption and the entire
+control-picker-to-approval path remain open.
+
 **Windows 0.1.33, 2 January 2027.** On a disposable profile the System32
 Notepad launcher opened classic Notepad. Flow rejected it. The new route
 activates packaged Notepad directly and waits for stable window identity.

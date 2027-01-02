@@ -24,7 +24,7 @@ namespace Flow {
         int navigation;
         bool switching,closeAfterSwitch;
         readonly VoiceSurface voiceSurface=new VoiceSurface();
-        static readonly string[] nativePanes={"settings","models","history","meetings","output","labs","whats-new","modes"};
+        static readonly string[] nativePanes={"settings","models","history","meetings","output","labs","whats-new","modes","shortcuts","annotate"};
 
         // The bundled client talks to the existing owner-only host pipe. Never
         // fall back to a global executable or accept a free-form argument.
@@ -76,7 +76,7 @@ namespace Flow {
             glyph.Margin=new Thickness(0,0,9,0);
             glyph.Width=19;
             glyph.Foreground=Kit.Muted;
-            var name=Kit.Label(label,14);
+            var name=Kit.Label(label,13);
             name.Margin=new Thickness(0);
             var button=Kit.Btn(label,route);
             button.Content=Kit.Row(glyph,name);
@@ -95,32 +95,70 @@ namespace Flow {
             foreach(var item in destinations) {
                 bool selected=mode==item.Key;
                 var b=item.Value;
-                b.Background=selected?Kit.Selected:Brushes.Transparent;
+                b.Background=selected?Kit.RowSelection:Brushes.Transparent;
                 b.FontWeight=selected?FontWeights.SemiBold:FontWeights.Normal;
                 ((TextBlock)((StackPanel)b.Content).Children[0]).Foreground=selected?Kit.Highlight:Kit.Muted;
                 AutomationProperties.SetItemStatus(b,selected?"Selected":"");
             }
         }
+        readonly System.Windows.Controls.Primitives.UniformGrid quick =
+            new System.Windows.Controls.Primitives.UniformGrid { Rows=1,Columns=2 };
+        bool shortcutsAvailable, readingRoutes;
+        async void RefreshRoutes() {
+            if(readingRoutes || String.IsNullOrEmpty(Environment.GetEnvironmentVariable("FLOW_DATA_DIR")) !=
+                String.IsNullOrEmpty(Environment.GetEnvironmentVariable("FLOW_ENGINE_DIR"))) return;
+            readingRoutes=true;
+            try {
+                shortcutsAvailable=await Task.Run(()=>{
+                    var flags=new HashSet<string>();
+                    foreach(System.Collections.Generic.Dictionary<string,object> row in (object[])GoogleSync.Settings()["settings"])
+                        if(Object.Equals(Bridge.Get(row,"value"),true)) flags.Add(Bridge.Text(row,"key"));
+                    return flags.Contains("labs.new_settings_window") && flags.Contains("labs.keyboard_shortcuts");
+                });
+                FilterRoutes();
+            } catch(Exception) { shortcutsAvailable=false; FilterRoutes(); }
+            finally { readingRoutes=false; }
+        }
         void ArrangeSidebar() {
-            foreach(var key in new[]{"labs","whats-new"}) {
+            quick.Children.Clear();
+            footer.Children.Clear();
+            footer.Orientation=Orientation.Horizontal;
+            mainList.Children.Remove(quick);
+            foreach(var key in new[]{"ask","computer","labs","whats-new"}) {
                 var b=destinations[key];
                 mainList.Children.Remove(b);
-                footer.Children.Remove(b);
-                (compact?footer:mainList).Children.Add(b);
+                ((StackPanel)b.Content).Children[1].Visibility=compact?Visibility.Collapsed:Visibility.Visible;
+                b.HorizontalContentAlignment=compact?HorizontalAlignment.Center:HorizontalAlignment.Left;
+                b.ToolTip=compact?AutomationProperties.GetName(b):null;
+                if(key=="ask" || key=="computer") {
+                    if(compact) quick.Children.Add(b);
+                    else mainList.Children.Insert(mainList.Children.IndexOf(destinations["settings"]),b);
+                } else if(compact) footer.Children.Add(b);
+                else mainList.Children.Add(b);
             }
-            foreach(var b in destinations.Values) b.MinHeight=compact?27:33;
+            if(compact) mainList.Children.Insert(mainList.Children.IndexOf(destinations["home"]),quick);
             compactButton.ToolTip=compact?"Use regular sidebar":"Use compact sidebar";
             AutomationProperties.SetName(compactButton,(string)compactButton.ToolTip);
+            FilterRoutes();
         }
         void FilterRoutes() {
             string text=search.Text.Trim();
-            foreach(var b in destinations.Values)
-                b.Visibility=AutomationProperties.GetName(b).IndexOf(text,StringComparison.CurrentCultureIgnoreCase)>=0
-                    ?Visibility.Visible:Visibility.Collapsed;
+            foreach(var b in destinations.Values) {
+                string key=(string)b.Tag;
+                string terms=AutomationProperties.GetName(b);
+                if(key=="settings") terms+=" settings microphone input device hotkey provider reply voice";
+                if(key=="google") terms+=" account backup";
+                if(key=="labs") terms+=" experiments recovery";
+                bool show=(key!="shortcuts" || shortcutsAvailable) &&
+                    terms.IndexOf(text,StringComparison.CurrentCultureIgnoreCase)>=0;
+                b.Visibility=show?Visibility.Visible:Visibility.Collapsed;
+            }
+            quick.Visibility=compact && quick.Children.Cast<Button>().Any(b=>b.Visibility==Visibility.Visible)
+                ?Visibility.Visible:Visibility.Collapsed;
             noResults.Visibility=destinations.Values.Any(b=>b.Visibility==Visibility.Visible)?Visibility.Collapsed:Visibility.Visible;
         }
         FrameworkElement Sidebar() {
-            var rail=new DockPanel {Width=202,Margin=new Thickness(9,18,9,12)};
+            var rail=new DockPanel {Width=184,Margin=new Thickness(8,39,8,12)};
             var shell=new Border{Background=Kit.Rail,Child=rail};
             search.Margin=new Thickness(0,0,0,9);
             search.FontSize=13;
@@ -141,18 +179,33 @@ namespace Flow {
                     search.Focus();search.SelectAll();e.Handled=true;
                 }
             };
-            DockPanel.SetDock(search,Dock.Top);
-            rail.Children.Add(search);
+            var box=new Grid();
+            box.Children.Add(search);
+            var hint=Kit.Label("Ctrl K",11);
+            hint.Foreground=Kit.Muted;
+            hint.HorizontalAlignment=HorizontalAlignment.Right;
+            hint.Margin=new Thickness(0,9,10,10);
+            hint.IsHitTestVisible=false;
+            box.Children.Add(hint);
+            Action updateHint=()=>hint.Visibility=search.Text.Length==0 && !search.IsKeyboardFocused
+                ?Visibility.Visible:Visibility.Collapsed;
+            search.TextChanged+=delegate {updateHint();};
+            search.IsKeyboardFocusedChanged+=delegate {updateHint();};
+            DockPanel.SetDock(box,Dock.Top);
+            rail.Children.Add(box);
             AddRoute("home","Home","\uE80F",()=>Open("home"));
             AddRoute("ask","Ask","\uE945",()=>Open("ask"));
             AddRoute("computer","Computer Use","\uE962",()=>Open("computer"));
             AddRoute("settings","General","\uE713",()=>ShowVoicePane("settings"));
+            AddRoute("shortcuts","Shortcuts","\uE765",()=>ShowVoicePane("shortcuts"));
+            Activated+=delegate {RefreshRoutes();};
             AddRoute("output","Output","\uE8D2",()=>ShowVoicePane("output"));
             AddRoute("writing","Writing styles","\uE8D3",()=>Open("writing"));
             AddRoute("transforms","Transforms","\uE771",()=>Open("transforms"));
             AddRoute("scratch","Scratchpad","\uE70B",()=>Open("scratch"));
             AddRoute("history","History","\uE81C",()=>ShowVoicePane("history"));
             AddRoute("meetings","Meetings","\uE716",()=>ShowVoicePane("meetings"));
+            AddRoute("annotate","Annotate","\uE70F",()=>ShowVoicePane("annotate"));
             AddRoute("google","Google sync","\uE895",()=>Open("google"));
             AddRoute("labs","Labs","\uE9D9",()=>ShowVoicePane("labs"));
             AddRoute("whats-new","What's new","\uE8F1",()=>ShowVoicePane("whats-new"));

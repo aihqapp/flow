@@ -85,13 +85,14 @@ namespace Flow {
         readonly Button refresh;
         AccuracyWindow test;
         internal Action ViewHistory;
-        internal Action<string> TransformPreview { set { recent.TransformPreview=value; } }
+        internal Action<string> TransformPreview { get { return recent.TransformPreview; } set { recent.TransformPreview=value; } }
 
-        internal HomePane(GooglePane google) {
+        internal Action SetupRequested;
+        internal HomePane(GooglePane google,Action appearance,Action sync) {
             this.google=google;
             VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
             HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled;
-            var panel=new StackPanel {Margin=new Thickness(28,21,28,25)};
+            var panel=new StackPanel {Margin=new Thickness(16,10,16,20)};
             Content=panel;
 
             var history=Kit.Btn("View History",()=>{
@@ -99,14 +100,26 @@ namespace Flow {
                 else recent.FocusSearch();
             });
             var header=new DockPanel {LastChildFill=true};
+            foreach(var action in new[]{Kit.Btn("\uE77B",sync),Kit.Btn("\uE706",appearance)}) {
+                action.FontFamily=new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+                action.ToolTip=(string)action.Content=="\uE77B"?"Account and sync":"Appearance";
+                AutomationProperties.SetName(action,(string)action.ToolTip);
+                action.Background=action.BorderBrush=Brushes.Transparent;
+                DockPanel.SetDock(action,Dock.Right);
+                header.Children.Add(action);
+            }
+            var setup=Kit.Btn("Set up",()=>{ if(SetupRequested!=null) SetupRequested(); });
+            AutomationProperties.SetName(setup,"Finish setting up this PC");
+            DockPanel.SetDock(setup,Dock.Right);
+            header.Children.Add(setup);
             DockPanel.SetDock(history,Dock.Right);
             header.Children.Add(history);
-            header.Children.Add(Heading("Home",20));
+            header.Children.Add(Heading("Home",18));
             panel.Children.Add(header);
-            panel.Children.Add(new Border { Height=1, Background=Kit.Color("#E4E2EC"), Margin=new Thickness(0,12,0,22) });
+            panel.Children.Add(new Border { Height=1, Background=Kit.Color("#E4E2EC"), Margin=new Thickness(0,9,0,18) });
 
-            panel.Children.Add(Heading("Welcome back!",30));
-            date.Margin=new Thickness(0,4,0,23);
+            panel.Children.Add(Heading("Welcome back!",26));
+            date.Margin=new Thickness(0,4,0,24);
             panel.Children.Add(date);
 
             columns.ColumnDefinitions.Add(new ColumnDefinition());
@@ -150,14 +163,11 @@ namespace Flow {
                 Margin=new Thickness(0,7,0,0)
             };
             var summary=new StackPanel();
-            var title=Heading("This PC",13);
-            title.Foreground=Kit.Color("#575367");
-            title.Margin=new Thickness(0,0,0,12);
-            summary.Children.Add(title);
+            AutomationProperties.SetName(summary,"This PC");
             summary.Children.Add(local);
             local.Children.Add(HomeText("Updating usage…",13));
             summary.Children.Add(new Border {Height=1,Background=Kit.Color("#E4E2EC"),Margin=new Thickness(0,3,0,9)});
-            var privacySection=new Expander {Header="Privacy",Content=privacy,IsExpanded=true};
+            var privacySection=new Expander {Header="Privacy",Content=privacy,IsExpanded=false};
             summary.Children.Add(privacySection);
             overview.Children.Add(Card(summary,new Thickness(17,15,17,16)));
 
@@ -171,7 +181,7 @@ namespace Flow {
             status.Margin=new Thickness(7,4,0,4);
             update.Children.Add(refresh);
             update.Children.Add(status);
-            panel.Children.Add(update);
+            overview.Children.Add(update);
 
             var lab=new CheckBox {Content="Voice accuracy lab on this PC",Margin=new Thickness(0,0,12,0),
                 IsChecked=Kit.Load("accuracy-lab")=="enabled"};
@@ -200,7 +210,7 @@ namespace Flow {
                 Header="Voice accuracy",Content=labContent,IsExpanded=lab.IsChecked==true
             };
             var labCard=Card(accuracy,new Thickness(15,10,15,10));
-            panel.Children.Add(labCard);
+            overview.Children.Add(labCard);
 
             Loaded+=delegate { Refresh(); timer.Start(); };
             Unloaded+=delegate {
@@ -216,7 +226,7 @@ namespace Flow {
 
         void ArrangeColumns() {
             bool wide=columns.ActualWidth>=575;
-            columns.ColumnDefinitions[1].Width=wide ? new GridLength(235) : new GridLength(0);
+            columns.ColumnDefinitions[1].Width=wide ? new GridLength(224) : new GridLength(0);
             feed.Margin=wide ? new Thickness(0,0,23,0) : new Thickness(0,0,0,14);
             Grid.SetColumn(overview,wide ? 1 : 0);
             Grid.SetRow(overview,wide ? 0 : 1);

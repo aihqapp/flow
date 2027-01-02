@@ -21,8 +21,7 @@ namespace Flow
         readonly TextBox draft = Kit.Field("Ask about this project", true);
         readonly TextBlock status = Kit.Label("Choose a trusted Git checkout.");
         readonly TextBlock notice = Kit.Label("", 12);
-        readonly TextBlock effective = Kit.Label("", 12);
-        readonly Button configure, attach;
+        readonly Button attach;
         string annotation;
         object selectedProvider;
         readonly ComboBox providers = Picker(145), chats = Picker(210), decisions = Picker(195);
@@ -73,7 +72,6 @@ namespace Flow
             name.MaxLength = 64;
             name.ToolTip = "Leave blank for one question. To save, enter a lowercase name using letters, numbers, - or _.";
             remove = Kit.Btn("Delete", Delete);
-            configure = Kit.Btn("Model settings", ModelSettings);
             providers.ToolTip = "Changes Flow's default CLI. Use the original provider to continue a saved chat.";
             chats.ToolTip = "Saved conversations for this checkout";
             AutomationProperties.SetName(providers, "AI provider");
@@ -204,7 +202,6 @@ namespace Flow
             bool valid = key != "" && project.Text.Trim() == repo;
             bool available = valid && restored && provider != "" && (!linked || owners[chat] == provider);
             options.IsEnabled = ready;
-            configure.IsEnabled = selectedProvider != null && provider != "";
             name.IsEnabled = !linked && valid;
             chats.IsEnabled = valid;
             remove.IsEnabled = valid && linked;
@@ -357,7 +354,6 @@ namespace Flow
                 string selected = Bridge.Text(data, "selected");
                 provider = "";
                 selectedProvider = null;
-                effective.Text = "";
                 foreach (object entry in Items(data, "providers")) {
                     string id = Bridge.Text(entry, "id");
                     bool installed = true.Equals(Bridge.Get(entry, "installed"));
@@ -368,10 +364,6 @@ namespace Flow
                         providers.SelectedItem = item;
                         provider = id;
                         selectedProvider = entry;
-                        effective.Text = true.Equals(Bridge.Get(entry, "optionsInvalid"))
-                            ? "Invalid options. Review model settings."
-                            : "Model: " + Effective(entry, "model", "defaultModel") +
-                              "    Reasoning: " + Effective(entry, "effort", "defaultEffort");
                     }
                 }
                 changing = false;
@@ -391,11 +383,7 @@ namespace Flow
         void ModelSettings()
         {
             var entry = selectedProvider;
-            var dialog = new Window {
-                Title = "Flow · " + Bridge.Text(entry, "label"), Owner = host, Width = 455,
-                ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                SizeToContent = SizeToContent.Height, ShowInTaskbar = false
-            };
+            var dialog = AskDialog("Flow · " + Bridge.Text(entry, "label"), 455);
             var box = new StackPanel { Margin = new Thickness(18) };
             dialog.Content = box;
             var models = Picker(380);
@@ -784,7 +772,9 @@ namespace Flow
                         Disarm();
                         status.Text = error;
                     },
-                    delegate(int position) { if (allowed()) reading.Highlight(position); });
+                    delegate(int position) { if (allowed()) reading.Highlight(position); }) {
+                        VoiceName = Kit.Load("askReplyVoice")
+                    };
                 interruptibleSpeech.Start();
                 return;
             }
@@ -796,7 +786,7 @@ namespace Flow
                 ResetPlayback();
                 if (loop && voiceChat.IsChecked == true && Active()) Record(true);
                 else Disarm();
-            }, delegate(int position) { if (currentPlayback()) reading.Highlight(position); });
+            }, delegate(int position) { if (currentPlayback()) reading.Highlight(position); }, Kit.Load("askReplyVoice"));
         }
 
         bool HandsActive()

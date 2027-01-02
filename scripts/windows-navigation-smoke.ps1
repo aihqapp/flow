@@ -106,7 +106,7 @@ try {
     }
     'PASS Home, local preview handoff and four saved writing styles'
     $frame=$ws.MainWindowHandle
-    foreach($label in 'General','Output','History','Meetings','Labs',"What's new"){
+    foreach($label in 'Annotate','General','Output','History','Meetings','Labs','Annotate',"What's new"){
         Invoke-Action $label
         Await-State {
             $ws.Refresh()
@@ -132,6 +132,13 @@ try {
                 $null=Read-HostReport 'quit --json'
             }
         } finally {if(!$hostProcess.WaitForExit(15000)){$hostProcess.Kill();$hostProcess.WaitForExit()}}
+    }
+    # Returning Home starts a usage read. Confirm all short-lived clients of
+    # this disposable installation have exited before releasing the fixture.
+    $drain=[Diagnostics.Stopwatch]::StartNew()
+    while(Get-Process FlowVoice,FlowWorkspace -ErrorAction Ignore | Where-Object {$_.Path -in $exe,$workspace}) {
+        if($drain.Elapsed.TotalSeconds -ge 16){throw 'Bundled settings process still running after teardown'}
+        Start-Sleep -Milliseconds 100
     }
     if((Resolve-Path -LiteralPath $qa).Path -ne $qa -or [IO.Path]::GetDirectoryName($qa) -ne $base.TrimEnd('\')){throw 'Unexpected test root'}
     Remove-Item -LiteralPath $qa -Recurse

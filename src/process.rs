@@ -537,6 +537,17 @@ mod tests {
             capture(probe, Duration::from_secs(3), "probe", 5).unwrap(),
             ""
         );
+        // A direct probe does not warm the descendant launch. Exercise
+        // the exact inherited pipe path before measuring either deadline.
+        #[cfg(windows)]
+        if mode == "inherit" {
+            let mut chain = Command::new(&bin);
+            chain.arg(mode);
+            assert_eq!(
+                capture(chain, Duration::from_secs(3), "chain", 10).unwrap(),
+                ".........."
+            );
+        }
         let mut cmd = Command::new(bin);
         cmd.arg(mode);
         (dir, cmd)
@@ -546,14 +557,16 @@ mod tests {
     fn inherited_stdout_cannot_bypass_either_deadline() {
         #[cfg(windows)]
         let _timing = exclusive_fixture_slot();
+        let (_dir, inherited) = native_fixture("inherit");
         for (progress, expected) in [
             (false, "test timed out due to inactivity"),
             (true, "test timed out"),
         ] {
-            let (_dir, inherited) = native_fixture("inherit");
+            let mut writer = Command::new(inherited.get_program());
+            writer.args(inherited.get_args());
             let mut received = 0;
             let error = capture_active(
-                inherited,
+                writer,
                 Duration::from_millis(200),
                 Duration::from_millis(400),
                 "test",
@@ -564,7 +577,7 @@ mod tests {
                 },
             )
             .unwrap_err();
-            assert_eq!(error.to_string(), expected);
+            assert_eq!(error.to_string(), expected, "received {received} bytes");
             if progress {
                 assert!(received > 1, "missing inherited writer output");
             }

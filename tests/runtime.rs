@@ -509,6 +509,25 @@ fn global_undo_restores_only_a_verified_field_and_redoes_after_new_process() {
 }
 
 #[test]
+fn stale_retention_edit_cannot_restore_consent() {
+    let mut run = Run::start("Read window", "offline", false, false);
+    run.expect("result");
+    run.next(json!({"op":"tasks","query":{"action":"configure","enabled":false,"days":30}}));
+    run.expect("result");
+    run.next(json!({"op":"tasks","query":{
+        "action":"configure","enabled":true,"days":7,"remember_undo":true,
+        "expected":{"enabled":true,"days":30,"remember_undo":true}
+    }}));
+    run.expect("error");
+    run.next(json!({"op":"tasks","query":{"action":"list"}}));
+    let page = run.expect("result");
+    let data: Value = serde_json::from_str(page["text"].as_str().unwrap()).unwrap();
+    assert_eq!(data["settings"]["enabled"], false);
+    assert_eq!(data["settings"]["remember_undo"], false);
+    assert_eq!(data["settings"]["days"], 30);
+}
+
+#[test]
 fn remembered_undo_survives_restart_and_clear_removes_it() {
     let mut run = Run::start("Read window", "offline", false, false);
     run.expect("result");
