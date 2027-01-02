@@ -31,6 +31,10 @@ namespace Flow
         readonly TextBlock introCaption = Kit.Label("", 14);
         readonly TextBlock replyLabel = Kit.Label("Flow", 13, true);
         readonly Border requestCard = new Border();
+        readonly ScrollViewer requestHistory = new ScrollViewer {
+            MaxHeight = 72, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
         readonly Border replyCard = new Border();
         StackPanel intro;
         Button headerMark, returnToWorkspace, startFromWorkspace;
@@ -128,15 +132,17 @@ namespace Flow
             Add(decisions, Dock.Bottom);
 
             request.Margin = new Thickness(0);
-            request.MaxHeight = 72;
-            request.TextTrimming = TextTrimming.CharacterEllipsis;
+            // Keep the full request in this visual tree. A tooltip popup can
+            // outlive its HWND when the conversation moves between windows.
+            request.TextWrapping = TextWrapping.Wrap;
             requestCard.Background = Kit.Selected;
             requestCard.CornerRadius = new CornerRadius(14);
             requestCard.Padding = new Thickness(14, 9, 14, 9);
             requestCard.Margin = new Thickness(34, 0, 0, 10);
             requestCard.HorizontalAlignment = HorizontalAlignment.Right;
             requestCard.MaxWidth = 560;
-            requestCard.Child = request;
+            requestHistory.Content = request;
+            requestCard.Child = requestHistory;
             DockPanel.SetDock(requestCard, Dock.Top);
 
             replyLabel.Foreground = Kit.Highlight;
@@ -209,14 +215,14 @@ namespace Flow
         void ShowRequest(string text)
         {
             request.Text = text;
-            requestCard.ToolTip = text;
+            requestHistory.ScrollToTop();
             UpdatePresentation();
         }
 
         void ClearRequest()
         {
             request.Text = "";
-            requestCard.ToolTip = null;
+            requestHistory.ScrollToTop();
         }
 
         void ToggleComposer()

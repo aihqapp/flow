@@ -8,6 +8,15 @@ $type=$assembly.GetType('Flow.ComputerPane',$true)
 $pane=[Activator]::CreateInstance($type)
 $flags=[Reflection.BindingFlags]'Instance,NonPublic'
 function Get-PaneField([string]$name) { $type.GetField($name,$flags).GetValue($pane) }
+# The card moves between HWNDs. Its full request must remain readable
+# without a popup that can keep tracking the previous presentation source.
+$longRequest='Verify this selection. '*60
+$type.GetMethod('ShowRequest',$flags).Invoke($pane,@($longRequest))
+$card=Get-PaneField requestCard
+if($card.ToolTip -or $card.Child -isnot [Windows.Controls.ScrollViewer] -or
+    $card.Child.Content.Text -cne $longRequest){throw 'Request must be accessible inline'}
+$type.GetMethod('ClearRequest',$flags).Invoke($pane,@())
+if($card.Child.Content.Text){throw 'Cleared request retained'}
 $consent=$type.GetField('voiceConsent',$flags)
 $command=$type.GetMethod('VoiceCommand',$flags)
 $change=$type.GetMethod('Change',$flags)
