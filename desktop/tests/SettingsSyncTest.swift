@@ -238,6 +238,7 @@ struct SyncTest {
         {"settings":[
           {"key":"labs.compact_sidebar","kind":"bool","value":true,"available":true,"writable":true},
           {"key":"labs.continuous_dictation","kind":"bool","value":true,"available":true,"writable":true},
+          {"key":"labs.dictation_recovery","kind":"bool","value":true,"available":true,"writable":true},
           {"key":"labs.flow_cli_routes","kind":"bool","value":true,"available":true,"writable":true},
           {"key":"labs.grill_me","kind":"bool","value":true,"available":true,"writable":true},
           {"key":"labs.hands_free_conversation","kind":"bool","value":true,"available":true,"writable":true},

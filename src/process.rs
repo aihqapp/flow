@@ -183,25 +183,49 @@ mod tests {
 
     #[test]
     fn progress_extends_capture_beyond_the_idle_window() -> Result<()> {
-        let mut active = Command::new("/bin/sh");
-        active.args([
-            "-c",
-            "for i in a b c d e; do printf %s $i; sleep 0.08; done",
-        ]);
+        use std::io::Write;
+        use std::sync::mpsc;
+
+        // Start the timed sequence only after capture sees the first byte.
+        // Spawning a separate sleep process for each write can itself exceed
+        // the idle window on a contended macOS runner.
+        let idle = Duration::from_secs(2);
+        let (input, mut writer) = UnixStream::pair()?;
+        let mut active = Command::new("/bin/cat");
+        active.stdin(OwnedFd::from(input));
+        let (started, ready) = mpsc::channel();
+        let expected = b"abcdefghijklmnopqrstuvwxy";
+        let producer = thread::spawn(move || -> Result<()> {
+            writer.write_all(&expected[..1])?;
+            ready.recv_timeout(Duration::from_secs(10))?;
+            for byte in &expected[1..] {
+                thread::sleep(Duration::from_millis(100));
+                writer.write_all(&[*byte])?;
+            }
+            Ok(())
+        });
         let mut observed = Vec::new();
+        let start = Instant::now();
         let output = capture_active(
             active,
-            Duration::from_millis(250),
-            Duration::from_secs(3),
+            idle,
+            Duration::from_secs(15),
             "test",
-            5,
+            expected.len() as u64,
             |bytes| {
+                if observed.is_empty() {
+                    let _ = started.send(());
+                }
                 observed.extend_from_slice(bytes);
                 true
             },
-        )?;
-        assert_eq!(output, "abcde");
-        assert_eq!(observed, b"abcde");
+        );
+        let written = producer.join().unwrap();
+        let output = output?;
+        written?;
+        assert!(start.elapsed() > idle);
+        assert_eq!(output.as_bytes(), expected);
+        assert_eq!(observed, expected);
         Ok(())
     }
 

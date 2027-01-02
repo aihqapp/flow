@@ -1,0 +1,157 @@
+--- a/src/app_settings/labs.rs
++++ b/src/app_settings/labs.rs
+@@ -140,4 +140,6 @@
+     /// Insert each completed phrase during double-tap dictation on macOS.
+     pub continuous_dictation: bool,
++    /// Retry quiet speech and empty dictation results on macOS.
++    pub dictation_recovery: bool,
+     /// Provisional words in the focused text field as a Wayland input-method
+     /// preedit, with the final text committed there (Linux Wayland).
+@@ -764,4 +766,5 @@
+             faster_live_text: false,
+             continuous_dictation: false,
++            dictation_recovery: false,
+             live_typing: false,
+             compositor_shortcuts: false,
+@@ -929,4 +932,16 @@
+     use super::*;
+
++    #[test]
++    fn dictation_recovery_defaults_off_and_round_trips_independently() {
++        let mut labs: LabsSettings = serde_json::from_str(r#"{"live_text":true}"#).unwrap();
++        assert!(!labs.dictation_recovery);
++        labs.dictation_recovery = true;
++        let saved = serde_json::to_string(&labs).unwrap();
++        let restored: LabsSettings = serde_json::from_str(&saved).unwrap();
++        assert!(restored.dictation_recovery);
++        assert!(restored.live_text);
++        assert!(!restored.continuous_dictation);
++    }
++
+     /// An older settings file has no `hud_bottom_gap`, and the struct's
+     /// default supplies the fixed 24 pt.
+--- a/src/control/settings/registry.rs
++++ b/src/control/settings/registry.rs
+@@ -349,4 +349,9 @@
+     ),
+     key(
++        "labs.dictation_recovery",
++        Kind::Bool,
++        "Retry quiet or empty dictations with Parakeet Unified English (macOS)",
++    ),
++    key(
+         "labs.faster_live_text",
+         Kind::Bool,
+--- a/src/desktop/i18n/shortcuts.rs
++++ b/src/desktop/i18n/shortcuts.rs
+@@ -24,4 +24,6 @@
+     ("Continuous dictation", ["Dyktowanie ciągłe", "连续听写", "連続音声入力", "Fortlaufendes Diktat", "Dictado continuo", "Безперервне диктування"]),
+     ("Double-tap your shortcut to insert text at each pause. Cancel leaves inserted text in place.", ["Naciśnij skrót dwa razy, aby wstawiać tekst przy każdej pauzie. Anulowanie nie usuwa już wstawionego tekstu.", "连按两次快捷键，每次停顿时都会插入文字。取消听写会保留已插入的文字。", "ショートカットを2回押すと、話を区切るたびにテキストが挿入されます。キャンセルしても挿入済みのテキストは残ります。", "Drücke das Tastenkürzel zweimal, um bei jeder Pause Text einzufügen. Beim Abbrechen bleibt der eingefügte Text erhalten.", "Pulsa dos veces el atajo para insertar texto en cada pausa. Al cancelar, se conserva el texto ya insertado.", "Натисніть сполучення клавіш двічі, щоб вставляти текст під час кожної паузи. Скасування не видаляє вже вставлений текст."]),
++    ("Dictation recovery", ["Odzyskiwanie dyktowania", "听写恢复", "音声入力の復元", "Diktatwiederherstellung", "Recuperación de dictado", "Відновлення диктування"]),
++    ("Retry quiet or empty dictations with Parakeet Unified English. Recovered text may be incomplete.", ["Ponów rozpoznawanie cichego lub pustego dyktowania przy użyciu modelu Parakeet Unified English. Odzyskany tekst może być niepełny.", "使用 Parakeet Unified English 重试音量过低或没有生成文字的听写。恢复的文字可能不完整。", "音量が小さい場合や結果が空の場合、Parakeet Unified English で音声入力を再処理します。復元したテキストには抜けがある可能性があります。", "Leise oder leere Diktate mit Parakeet Unified English erneut verarbeiten. Der wiederhergestellte Text kann unvollständig sein.", "Vuelve a procesar los dictados en voz baja o sin texto con Parakeet Unified English. El texto recuperado puede estar incompleto.", "Повторно обробляти тихі або порожні диктування за допомогою Parakeet Unified English. Відновлений текст може бути неповним."]),
+     ("Start or stop dictation", ["Rozpocznij lub zatrzymaj dyktowanie", "开始或停止听写", "音声入力の開始または停止", "Diktat starten oder beenden", "Iniciar o detener el dictado", "Почати або зупинити диктування"]),
+     ("Cancel dictation", ["Anuluj dyktowanie", "取消听写", "音声入力をキャンセル", "Diktat abbrechen", "Cancelar dictado", "Скасувати диктування"]),
+@@ -113,4 +115,6 @@
+     ("Continuous dictation", "Dictée continue"),
+     ("Double-tap your shortcut to insert text at each pause. Cancel leaves inserted text in place.", "Appuyez deux fois sur le raccourci pour insérer du texte à chaque pause. L’annulation conserve le texte déjà inséré."),
++    ("Dictation recovery", "Récupération de la dictée"),
++    ("Retry quiet or empty dictations with Parakeet Unified English. Recovered text may be incomplete.", "Réessayer avec Parakeet Unified English si la voix est faible ou si la dictée est vide. Le texte récupéré peut être incomplet."),
+     ("Start or stop dictation", "Démarrer ou arrêter la dictée"),
+     ("Cancel dictation", "Annuler la dictée"),
+@@ -202,4 +206,6 @@
+     ("Continuous dictation", "Ditado contínuo"),
+     ("Double-tap your shortcut to insert text at each pause. Cancel leaves inserted text in place.", "Pressione o atalho duas vezes para inserir texto a cada pausa. Ao cancelar, o texto já inserido é mantido."),
++    ("Dictation recovery", "Recuperação de ditado"),
++    ("Retry quiet or empty dictations with Parakeet Unified English. Recovered text may be incomplete.", "Tente novamente com o Parakeet Unified English se a voz estiver baixa ou o ditado estiver vazio. O texto recuperado pode estar incompleto."),
+     ("Start or stop dictation", "Iniciar ou parar o ditado"),
+     ("Cancel dictation", "Cancelar ditado"),
+@@ -291,4 +297,6 @@
+     ("Continuous dictation", "Непрерывная диктовка"),
+     ("Double-tap your shortcut to insert text at each pause. Cancel leaves inserted text in place.", "Дважды нажмите сочетание клавиш, чтобы вставлять текст при каждой паузе. При отмене уже вставленный текст сохраняется."),
++    ("Dictation recovery", "Восстановление диктовки"),
++    ("Retry quiet or empty dictations with Parakeet Unified English. Recovered text may be incomplete.", "Повторить распознавание тихой или пустой диктовки с помощью Parakeet Unified English. Восстановленный текст может быть неполным."),
+     ("Start or stop dictation", "Начать или остановить диктовку"),
+     ("Cancel dictation", "Отменить диктовку"),
+@@ -380,4 +388,6 @@
+     ("Continuous dictation", "Folyamatos diktálás"),
+     ("Double-tap your shortcut to insert text at each pause. Cancel leaves inserted text in place.", "Nyomd meg kétszer a gyorsbillentyűt, hogy minden szünetben bekerüljön a szöveg. Megszakításkor a már beillesztett szöveg megmarad."),
++    ("Dictation recovery", "Diktálás helyreállítása"),
++    ("Retry quiet or empty dictations with Parakeet Unified English. Recovered text may be incomplete.", "Halk vagy üres diktálás újbóli feldolgozása a Parakeet Unified English modellel. A helyreállított szöveg hiányos lehet."),
+     ("Start or stop dictation", "Diktálás indítása vagy leállítása"),
+     ("Cancel dictation", "Diktálás megszakítása"),
+@@ -469,4 +479,6 @@
+     ("Continuous dictation", "Sürekli dikte"),
+     ("Double-tap your shortcut to insert text at each pause. Cancel leaves inserted text in place.", "Her duraklamada metin eklemek için kısayola iki kez basın. İptal ettiğinizde eklenen metin yerinde kalır."),
++    ("Dictation recovery", "Dikte kurtarma"),
++    ("Retry quiet or empty dictations with Parakeet Unified English. Recovered text may be incomplete.", "Kısık sesli veya boş dikteleri Parakeet Unified English ile yeniden dene. Kurtarılan metin eksik olabilir."),
+     ("Start or stop dictation", "Dikteyi başlat veya durdur"),
+     ("Cancel dictation", "Dikteyi iptal et"),
+--- a/src/labs/card.rs
++++ b/src/labs/card.rs
+@@ -13,4 +13,5 @@
+             Self::FasterLiveText => "Faster live text",
+             Self::ContinuousDictation => "Continuous dictation",
++            Self::DictationRecovery => "Dictation recovery",
+             Self::LiveTyping => "Live typing",
+             Self::CompositorShortcuts => "Compositor shortcuts",
+@@ -161,4 +162,7 @@
+                 "Double-tap your shortcut to insert text at each pause. Cancel leaves inserted text in place."
+             }
++            Self::DictationRecovery => {
++                "Retry quiet or empty dictations with Parakeet Unified English. Recovered text may be incomplete."
++            }
+             Self::FasterLiveText => {
+                 "Show live words sooner, and paste text from the same shorter lookahead, at a little more GPU work"
+--- a/src/labs/description.rs
++++ b/src/labs/description.rs
+@@ -16,4 +16,5 @@
+             }
+             Self::ContinuousDictation => self.summary(),
++            Self::DictationRecovery => self.summary(),
+             Self::FasterLiveText => {
+                 "Show live words sooner, and paste the text from the same shorter lookahead, at a little more GPU work"
+--- a/src/labs/feature.rs
++++ b/src/labs/feature.rs
+@@ -328,4 +328,5 @@
+     KeyboardShortcuts => labs(keyboard_shortcuts), "keyboard-shortcuts", Shortcuts, Dev, EVERY, 20261218;
+     ContinuousDictation => labs(continuous_dictation), "continuous-dictation", Dictation, Everyone, MACOS, 20261228;
++    DictationRecovery => labs(dictation_recovery), "dictation-recovery", Dictation, Everyone, MACOS, 20270101;
+ }
+
+--- a/src/labs/gates.rs
++++ b/src/labs/gates.rs
+@@ -20,4 +20,10 @@
+ pub fn continuous_dictation() -> bool {
+     feature_on(Feature::ContinuousDictation)
++}
++
++/// Retry missed speech only when this Mac has opted in.
++#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
++pub fn dictation_recovery() -> bool {
++    feature_on(Feature::DictationRecovery)
+ }
+
+--- a/src/labs/web.rs
++++ b/src/labs/web.rs
+@@ -21,4 +21,5 @@
+                     | Self::HandsFreeConversation
+                     | Self::ContinuousDictation
++                    | Self::DictationRecovery
+                     | Self::Screenshots
+                     | Self::ScreenRecording
+--- a/src/rune_ui/labs.rs
++++ b/src/rune_ui/labs.rs
+@@ -858,4 +858,5 @@
+             // Only the macOS hotkey capture can insert completed phrases.
+             rows.push(row(Feature::ContinuousDictation, Some(&WAVE)));
++            rows.push(row(Feature::DictationRecovery, Some(&WAVE)));
+             // macOS's menu-bar menu lists them.
+             rows.push(row(Feature::RecentDictations, None));
+--- a/src/rune_ui/labs/keys.rs
++++ b/src/rune_ui/labs/keys.rs
+@@ -16,4 +16,5 @@
+         Feature::FasterLiveText => "lab-faster-live-text",
+         Feature::ContinuousDictation => "lab-continuous-dictation",
++        Feature::DictationRecovery => "lab-dictation-recovery",
+         Feature::LiveTyping => "lab-live-typing",
+         Feature::CompositorShortcuts => "lab-compositor-shortcuts",

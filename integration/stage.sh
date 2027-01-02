@@ -92,3 +92,6 @@ mkdir -p src/transcription/speech_detector
 cp "$root/integration/flow_vad.rs" src/transcription/speech_detector/
 # Pin and Lock are recording controls independent of the Liquid Glass style.
 git apply --whitespace=error "$root/integration/default-pin.patch"
+# Opt-in recovery for ordinary English Parakeet dictation.
+git apply --whitespace=error "$root/integration/recovery-lab.patch" "$root/integration/recovery.patch"
+cp "$root/integration/flow_recovery.rs" src/dictation/

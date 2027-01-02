@@ -400,7 +400,8 @@ struct PortableProfile {
       guard let key = field["key"] as? String, let raw = field["value"] else { continue }
       // Device-only choices stay out of both settings and the other Macs' Lab reminders.
       if ["labs.compact_sidebar", "labs.voice_accuracy", "labs.flow_cli_routes",
-          "labs.continuous_dictation", "labs.grill_me", "labs.hands_free_conversation"].contains(key) { continue }
+          "labs.continuous_dictation", "labs.dictation_recovery", "labs.grill_me",
+          "labs.hands_free_conversation"].contains(key) { continue }
       guard field["available"] as? Bool == true && field["writable"] as? Bool == true else {
         continue
       }
