@@ -16,6 +16,11 @@ def replace(path, before, after):
 
 def windows(dest):
     src = dest / "src"
+    # Capture requests run on the main UI thread. The MSVC default reserve
+    # overflows in unoptimized builds before the first Ask recording starts.
+    anchor = 'println!("cargo:rerun-if-env-changed=VULKAN_SDK");'
+    replace(dest / "build.rs", anchor,
+            anchor + '\n            println!("cargo:rustc-link-arg-bin=hex=/STACK:8388608");')
     # Reuse only the Mac mode schema and processor changes. In particular
     # don't change recording retention or enable the writing style lab.
     recording = Path("integration/recording.patch").read_bytes().replace(b"\r\n", b"\n")

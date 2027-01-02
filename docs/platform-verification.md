@@ -9,6 +9,12 @@ and the [floating session](skydive.md#current-checkpoint) remain separate.
 PASS covers only the named exercise. FAIL includes missing implementations.
 BLOCKED needs a resource or authorization. NOT TESTED makes no claim.
 
+The 0.1.20 x64 development host passed startup and direct transcription
+but overflowed the main thread stack on automatic Ask capture (0xC00000FD).
+With the staged MSVC stack reserve raised to 8 MiB, the same offline WAV
+passed both initial capture and the after-playback follow-up. Packaging
+checks the linked executable's reserve. Physical input remains a separate test.
+
 | Exercise | Windows | macOS | Linux |
 | --- | --- | --- | --- |
 | Locked helper tests and release build | PASS x64 and ARM64 | PASS | PASS x64 |

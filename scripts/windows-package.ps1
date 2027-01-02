@@ -7,6 +7,19 @@ param(
     [version]$Version = "0.1.0.0"
 )
 $ErrorActionPreference = "Stop"
+# Check the actual PE32+ image, since an MSVC default stack can launch and
+# pass status checks but overflow the UI thread on the first Ask capture.
+$reader = [IO.BinaryReader]::new([IO.File]::OpenRead((Resolve-Path -LiteralPath $HostBinary).Path))
+try {
+    $reader.BaseStream.Position = 0x3c
+    $reader.BaseStream.Position = $reader.ReadUInt32()
+    if ($reader.ReadUInt32() -ne 0x4550) { throw "Invalid Windows host" }
+    $reader.BaseStream.Position += 20 # COFF header
+    $optionalHeader = $reader.BaseStream.Position
+    if ($reader.ReadUInt16() -ne 0x20b) { throw "Expected a 64-bit Windows host" }
+    $reader.BaseStream.Position = $optionalHeader + 72 # SizeOfStackReserve
+    if ($reader.ReadUInt64() -lt 8MB) { throw "Rebuild the voice host with the Flow capture stack reserve" }
+} finally { $reader.Dispose() }
 $tool = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/makeappx.exe" |
     Sort-Object FullName -Descending | Select-Object -First 1
 if (!$tool) { throw "Windows SDK MakeAppx is required" }
