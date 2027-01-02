@@ -26,9 +26,13 @@ while IFS= read -r line; do
  *'"cmd":"health"'*) body='"ax_trusted":true,"protocol":2,"interrupt":true' ;;
  *'"cmd":"ax_snapshot"'*)
    frame=0
-   if test -f "$HOME/actions"; then frame=$(($(wc -l < "$HOME/actions"))); fi
+   # Keep the actual dispatch log authoritative, without spawning wc and
+   # cat inside each time-limited observation on Windows.
+   if test -f "$HOME/actions"; then
+     while IFS= read -r action; do frame=$((frame+1)); done < "$HOME/actions"
+   fi
    printf '%s\n' "$frame" >> "$HOME/observations"
-   body=$(cat "$HOME/$frame")
+   IFS= read -r body < "$HOME/$frame"
    ;;
  *'"cmd":"act"'*)
    printf '%s\n' "$line" >> "$HOME/actions"
@@ -143,7 +147,11 @@ fn traced(
             .unwrap()
             .extend(nodes.as_array().unwrap().iter().cloned());
         let message = frame.to_string();
-        fs::write(dir.join(file), &message[1..message.len() - 1]).unwrap();
+        fs::write(
+            dir.join(file),
+            format!("{}\n", &message[1..message.len() - 1]),
+        )
+        .unwrap();
     }
     let ready = exchange(
         dir,

@@ -31,9 +31,13 @@ fn main() {
         "letters" => ("abcde", 80),
         _ => panic!("Unknown fixture"),
     };
-    for letter in text.chars() {
+    // Space the writes, then close stdout immediately. Sleeping after the
+    // final byte measures process teardown as a fifth idle interval.
+    for (index, letter) in text.chars().enumerate() {
+        if index != 0 {
+            thread::sleep(Duration::from_millis(interval));
+        }
         print!("{letter}");
         io::stdout().flush().unwrap();
-        thread::sleep(Duration::from_millis(interval));
     }
 }

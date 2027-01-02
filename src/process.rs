@@ -499,17 +499,20 @@ mod tests {
         let _timing = exclusive_fixture_slot();
         let (_dir, active) = native_fixture("letters");
         let mut observed = Vec::new();
-        let output = capture_active(
-            active,
-            Duration::from_millis(250),
-            Duration::from_secs(3),
-            "test",
-            5,
-            |bytes| {
-                observed.extend_from_slice(bytes);
-                true
-            },
-        )?;
+        let started = Instant::now();
+        let idle = Duration::from_millis(250);
+        let output = capture_active(active, idle, Duration::from_secs(3), "test", 5, |bytes| {
+            observed.extend_from_slice(bytes);
+            true
+        })
+        .with_context(|| {
+            format!(
+                "received {} bytes in {:?}",
+                observed.len(),
+                started.elapsed()
+            )
+        })?;
+        assert!(started.elapsed() > idle);
         assert_eq!(output, "abcde");
         assert_eq!(observed, b"abcde");
         Ok(())
