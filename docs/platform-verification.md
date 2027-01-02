@@ -33,7 +33,7 @@ BLOCKED needs a resource or authorization. NOT TESTED makes no claim.
 | Reviewed browser and native button through installed workspace | PASS x64 fixtures | NOT TESTED | FAIL |
 | Complete floating conversation and general app actions | FAIL | NOT TESTED | FAIL |
 | Live Codex synthetic visual recognition and planning | PASS x64 | NOT TESTED | NOT TESTED |
-| Live two-way Google sync and AI transforms | NOT TESTED | BLOCKED opt-in | BLOCKED opt-in |
+| Live Drive v2 round trip and AI preview | PASS synthetic profiles and text | BLOCKED opt-in | BLOCKED opt-in |
 | Home and usage workspace UI | FAIL | NOT TESTED | FAIL |
 | Reviewed native button, stale approval and sensitive targets | PASS limited Win32 fixture | NOT TESTED | FAIL no controller |
 | Browser helper with disposable local pages | PASS visible Chromium | NOT TESTED | NOT TESTED |
@@ -120,7 +120,14 @@ Keep the mouse and keyboard still during dispatch. Stop clears the list.
   `What did you do?` to recall completed steps. Stop clears that context.
   **Plan with AI** can translate an instruction using Codex after consent.
   It receives no screenshots, control values or window titles from Flow.
-  Plans must fit the same eight-step limit and supported operations.
+  Plans can contain up to 32 operations across eight windows. In the
+  floating interface try `Switch to app Notepad` with a single visible
+  eligible Notepad window. Then try `List controls in it` or
+  `Do the same in the other window` with two windows. `Find control Draft
+  across windows` checks the selected windows and confirms a unique match.
+  Automatic provider-proposed focus and resize sequences must match the
+  complete positive instruction in order, count, operation and target.
+  Other proposals need review. Field replacement has separate consent.
   Unsupported or stale steps halt execution. Windows can deny a foreground
   change. No focus rights or input events are synthesized by the app.
 - **Read window** uses offline Windows OCR on the selected read-only client

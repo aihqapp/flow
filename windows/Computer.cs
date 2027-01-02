@@ -183,7 +183,7 @@ namespace Flow
             handsFree.IsChecked = false;
             guide.Text = Native
                 ? "Use a window containing only standard Win32 buttons. Try “Click Blue then press Green”. Switch to it within three seconds of sending and again after approval."
-                : Apps ? "Add windows in order. Try “List controls in 1 then maximize 2” or “Copy Draft from 1 to Message in 2”. Ask about image previews a still before sharing with Codex. Plan with AI shares just your instruction."
+                : Apps ? "Add windows, or say “Switch to app Notepad” on the floating desktop. Try “List controls in 1”, “Do the same in the other window” or “Find control Draft across windows”. Plan with AI shares just your instruction."
                 : mode.SelectedIndex == 0
                 ? "Use a temporary browser without an AI planner. Try “Open https://example.org then read page”. Follow up with “Show controls”, “Undo last” or “Redo”."
                 : "Plan in a temporary browser with your configured CLI. Review the destination before sharing the request and page observations.";

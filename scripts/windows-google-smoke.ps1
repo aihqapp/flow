@@ -144,7 +144,7 @@ $merge.Invoke($to,@($other,$empty,$records))
 $changes=$hostPatch.Invoke($to,@())
 $modes=$changes['dictation_processing.modes']
 if($modes.Count -ne 2 -or $modes[0].name -ne 'Docs' -or $modes[1].name -ne 'Local' -or
-   $modes[0].ContainsKey('flow_style') -or (Read-PlanField $to Target)['mode/Docs'].style -ne 'notes' -or $modes[0].post_processing.enabled -or
+   $modes[0].flow_style -ne 'notes' -or (Read-PlanField $to Target)['mode/Docs'].style -ne 'notes' -or $modes[0].post_processing.enabled -or
    $modes[0].post_processing.model -ne 'local-model' -or $modes[0].post_processing.prompt -ne 'Use notes' -or
    $modes[0].transformations[1] -ne 'local-tool' -or $changes.typing_wpm -ne 43 -or $changes.recording_duck_volume -ne 0.25 -or
    $changes.ContainsKey('prompt/Draft') -or (Read-PlanField $to Target)['prompt/Draft'] -ne "A`nB") {throw 'Mode transfer or prompt isolation failed'}
@@ -156,6 +156,21 @@ $stable=New-Plan $restoredReport
 $include.Invoke($stable,@($read.Invoke($null,@('{"Draft":"A\nB"}'))))
 $merge.Invoke($stable,@($other,(Read-PlanField $to Baseline),$records))
 if((Read-PlanField $stable Publish) -or (Read-PlanField $stable Patch).Count -ne 0) {throw 'Stable replica rewritten'}
+$legacy=$read.Invoke($null,@($restoredReport))
+$null=$legacy.settings[0].value[0].Remove('flow_style')
+$upgrade=New-Plan ($serialize.Invoke($null,@($legacy)))
+$sync.GetField("MigrateStyles",$private).SetValue($upgrade,$true)
+$include.Invoke($upgrade,@($read.Invoke($null,@('{"Draft":"A\nB"}'))))
+$merge.Invoke($upgrade,@($other,(Read-PlanField $to Baseline),$records))
+if((Read-PlanField $upgrade Publish) -or $hostPatch.Invoke($upgrade,@())['dictation_processing.modes'][0].flow_style -ne 'notes') {
+    throw 'Missing local style migration or unintended cloud write'
+}
+$clear=New-Plan ($serialize.Invoke($null,@($legacy)))
+$include.Invoke($clear,@($read.Invoke($null,@('{"Draft":"A\nB"}'))))
+$merge.Invoke($clear,@($other,(Read-PlanField $upgrade Baseline),$records))
+if(!(Read-PlanField $clear Publish) -or (Read-PlanField $clear Outgoing).edits['mode/Docs'].value.mode._0.ContainsKey('style')) {
+    throw 'Clearing an override after migration must restore the global style'
+}
 $edited=New-Plan ($restoredReport.Replace('Use notes','Keep it short'))
 $include.Invoke($edited,@($read.Invoke($null,@('{"Draft":"New"}'))))
 $merge.Invoke($edited,@($other,(Read-PlanField $to Baseline),$records))
@@ -174,3 +189,22 @@ $include.Invoke($return,@($read.Invoke($null,@('{"Draft":"A\nB"}'))))
 $merge.Invoke($return,@($device,(Read-PlanField $from Baseline),$records))
 if((Read-PlanField $return Target).ContainsKey('prompt/Draft') -or $hostPatch.Invoke($return,@())['dictation_processing.modes'][0].name -ne 'Local') {throw 'Deletion did not reach source'}
 'PASS portable modes, local-only preservation, ordering, numeric preferences, prompt edits and tombstones'
+
+# Exercise the host lab gate and global style independently of mode metadata.
+$styleReport='{"settings":[
+ {"key":"labs.dictation_style","available":true,"writable":true,"value":false},
+ {"key":"labs.dictation_style_choice","available":true,"writable":true,
+  "choices":["polished","notes","casual","verbatim"],"value":"polished"}]}'
+foreach($style in 'polished','notes','casual','verbatim') {
+    $records.Clear()
+    $export=New-Plan ($styleReport.Replace('"value":false','"value":true').Replace('"value":"polished"',('"value":"'+$style+'"')))
+    $merge.Invoke($export,@($device,$empty,$records))
+    $records['A']=Read-PlanField $export Outgoing
+    $import=New-Plan $styleReport
+    $merge.Invoke($import,@($other,$empty,$records))
+    $patch=$hostPatch.Invoke($import,@())
+    if(!$patch['labs.dictation_style'] -or (Read-PlanField $import Target)['labs.dictation_style_choice'] -ne $style) {
+        throw 'Global writing style or its gate was lost'
+    }
+}
+'PASS writing style lab and four global preset choices'

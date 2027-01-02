@@ -170,7 +170,7 @@ namespace Flow {
             for (var child = tree.GetFirstChild(node); child != null; child = tree.GetNextSibling(child))
                 Visit(child, pid, key, bounds, items, depth + 1, ref count, clock, context, active);
         }
-        static List<Candidate> Observe(IntPtr hwnd, Func<bool> active) {
+        static List<Candidate> Observe(IntPtr hwnd, Func<bool> active, bool includeDuplicates = false) {
             Require(active());
             int pid = Foreground(hwnd);
             string identity = Identify(hwnd, pid);
@@ -183,11 +183,16 @@ namespace Flow {
             string snapshot = Hash(context.ToString());
             foreach (var item in items) item.Control.Context = snapshot;
             Require(Foreground(hwnd) == pid && Identify(hwnd, pid) == identity);
+            if (includeDuplicates) return items;
             return items.Where(a => items.Count(b => String.Equals(a.Control.Label, b.Control.Label,
                 StringComparison.OrdinalIgnoreCase) && a.Control.Kind == b.Control.Kind) == 1).ToList();
         }
         public static List<NativeControl> List(IntPtr hwnd, Func<bool> active) {
             return Observe(hwnd, active).Select(c => c.Control).ToList();
+        }
+        internal static NativeControl[] Matches(IntPtr hwnd, string label, Func<bool> active) {
+            return Observe(hwnd,active,true).Select(c=>c.Control)
+                .Where(c=>String.Equals(c.Label,label,StringComparison.OrdinalIgnoreCase)).ToArray();
         }
         static Candidate Resolve(IntPtr hwnd, NativeControl control, Func<bool> active) {
             Candidate item = Observe(hwnd, active).SingleOrDefault(c => c.Control.Key == control.Key && c.Control.Kind == control.Kind);

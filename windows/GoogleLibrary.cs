@@ -56,7 +56,7 @@ namespace Flow {
                     Content=new ScrollViewer { Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto } };
                 var usage=(Map)state["usage"];
                 long today=(long)(DateTime.Today-new DateTime(1970,1,1)).TotalDays;
-                panel.Children.Add(Kit.Label("Mac usage at last sync",17,true));
+                panel.Children.Add(Kit.Label("Usage across devices at last sync",17,true));
                 panel.Children.Add(Kit.Label(usage["words"]+" words · "+usage["dictations"]+" dictations · "+
                     (Convert.ToInt64(usage["audioMs"])/60000)+" recorded minutes · "+
                     (Convert.ToInt64(usage["day"])==today ? usage["today"] : 0)+" words today"));
@@ -84,6 +84,7 @@ namespace Flow {
                     dialog.DialogResult=true;
                 };
                 panel.Children.Add(Kit.Row(Kit.Btn("Save",()=>edit(false),true),Kit.Btn("Delete",()=>edit(true)),Kit.Btn("Close",dialog.Close)));
+                panel.Children.Add(Kit.Btn("Try Transform…",()=>TransformPreview.Show(dialog,body.Text)));
                 if(dialog.ShowDialog()==true) Exclusive(()=>{
                     if(Identity(GoogleVault.Load())!=key || !GoogleSync.Equal(state,Load(key))) throw new InvalidOperationException();
                     state["prompts"]=prompts;

@@ -662,7 +662,7 @@ fn offered() -> Value {
 #[test]
 fn a05_a10_switch_requires_opt_in_and_rebinds_exact_window_before_undo() {
     #[cfg(windows)]
-    let _slot = crate::process::fixture_slot();
+    let _slot = crate::process::exclusive_fixture_slot();
     // Set up the seven disposable executables before starting the shared
     // deadline. Every controller launch and operation remains timed.
     let disabled =

@@ -69,3 +69,32 @@ foreach($invalid in @($first.Replace('lowercase','shell'),$first.Replace('"perce
     if (!$rejected) { throw 'Invalid replica accepted or unredacted error' }
 }
 'PASS read-only Mac v2 schema, vector clocks, settings, prompts, writing modes, deletion, Home metrics, conflicts and redaction'
+
+# Windows sends one account-specific source, never its private history cursor.
+$sync=$assembly.GetType('Flow.GoogleSync',$true)
+$instance=[Reflection.BindingFlags]'Instance,NonPublic'
+$ledger=$parse.Invoke($null,@('{}'))
+$base=$parse.Invoke($null,@('{}'))
+$report=$parse.Invoke($null,@('{"settings":[{"key":"sound_effects","available":true,"writable":true,"value":true}]}'))
+$delta='{"since":1234,"id":17,"day":42,"total":{"dictations":1,"words":12,"audioMs":900},"today":{"dictations":1,"words":12,"audioMs":900}}'
+$records.Clear()
+function Submit-Usage($snapshot) {
+    $candidate=$sync.GetConstructors($instance)[0].Invoke(@($report))
+    $null=$sync.GetMethod('AddUsage',$instance).Invoke($candidate,@($ledger,$parse.Invoke($null,@($snapshot))))
+    $null=$sync.GetMethod('Merge',$instance).Invoke($candidate,@($a,$base,$records))
+    $out=$sync.GetField('Outgoing',$instance).GetValue($candidate)
+    if ($out.usage.Count -ne 4 -or $out.usage.ContainsKey('id') -or $out.usage.ContainsKey('since')) { throw 'Private cursor leaked' }
+    $records['windows']=$out
+    $null=$audit.Invoke($null,@($records))
+    return $sync.GetField('Publish',$instance).GetValue($candidate)
+}
+if (!(Submit-Usage $delta) -or $ledger.usageSince -ne 1234 -or $ledger.usageId -ne 17) {throw 'No local contribution'}
+$source=$records.windows.usage.source
+$emptyDelta=$delta.Replace(':1,',':0,').Replace(':12,',':0,').Replace(':900}',':0}')
+if (Submit-Usage $emptyDelta) {throw 'Idle usage was republished'}
+if (!(Submit-Usage ($delta.Replace(':17,',':18,').Replace(':42,',':43,')))) {throw 'Usage-only edit lost'}
+$local=$records.windows.usage
+if($local.source -ne $source -or $local.total.words -ne 24 -or $local.today.words -ne 12 -or $local.total.dictations -ne 2) {
+    throw 'Incorrect Windows totals after date rollover'
+}
+'PASS Windows usage contribution, stable source, private cursor, idempotent replay and day rollover'

@@ -247,6 +247,8 @@ jobs:
         run: |
           ./scripts/windows-google-smoke.ps1 target/0.1.0.1/expanded
           ./scripts/windows-schema-smoke.ps1 target/0.1.0.1/expanded
+          ./scripts/windows-usage-smoke.ps1 target/0.1.0.1/expanded
+          ./scripts/windows-workflow-smoke.ps1 target/0.1.0.1/expanded
       - name: Verify separate Codex account isolation using a disposable CLI
         run: pwsh -NoProfile -File scripts/windows-login-smoke.ps1 -Layout target/0.1.0.1/expanded
       - name: Exercise packaged Windows Ask with a disposable provider

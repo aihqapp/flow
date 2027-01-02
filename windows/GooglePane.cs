@@ -18,6 +18,9 @@ namespace Flow {
         Map previous;
         DateTime nextCheck;
         bool syncing;
+        const string ResumeKey="workspace-sync-v1";
+        readonly CheckBox remember=new CheckBox { Content="Resume sync when I reopen the workspace",Margin=new Thickness(4,8,4,8) };
+        bool resumeRequested, closing;
         readonly TextBlock status=Kit.Label("Signed out"), account=Kit.Label("",16,true);
         readonly Button login, sync, logout, cancel, check;
         readonly DispatcherTimer timer=new DispatcherTimer { Interval=TimeSpan.FromSeconds(3) };
@@ -55,24 +58,45 @@ namespace Flow {
             login=Kit.Btn("Sign in with Google",Choose,true);
             check=Kit.Btn("Check Google connection",()=>{ if(linked) Start(null,false); else Choose(); });
             logout=Kit.Btn("Sign out",SignOut);
-            cancel=Kit.Btn("Cancel",Stop);
+            cancel=Kit.Btn("Cancel",()=>{ Stop(); });
             Children.Add(Kit.Row(login,check,logout,cancel));
             Children.Add(new ScrollViewer { Content=status, VerticalScrollBarVisibility=ScrollBarVisibility.Auto, MaxHeight=120 });
             Children.Add(Kit.Label("Optional preference sync",16,true));
-            Children.Add(Kit.Label("After a successful check, you can opt into two-way sync for this workspace session. Sync supported preferences, writing modes, app and site rules, vocabulary, corrections and custom prompt text. Mac style presets are preserved but do not run on Windows. View account usage totals from your Macs. Recordings, History, shortcut keys and credentials stay on device."));
-            sync=Kit.Btn("Enable sync for this session",EnableSync);
+            Children.Add(Kit.Label("Sync preferences, writing styles, app and site rules, vocabulary, corrections, prompts and usage totals. Windows counts completed dictations in retained History. Recordings, transcripts, shortcut keys and credentials stay on device."));
+            Children.Add(remember);
+            sync=Kit.Btn("Enable sync",EnableSync);
             library=Kit.Btn("Synced prompts and usage",Library);
             Children.Add(Kit.Row(sync,library));
             timer.Tick+=delegate { if(work==null && syncing) Start(null,true); };
             RefreshLink();
         }
-        internal void Resume() { RefreshLink(); }
+        internal void Resume() {
+            RefreshLink();
+            if(isolated || !linked || work!=null || syncing) return;
+            try {
+                Exclusive(()=>{
+                    var opt=Load(ResumeKey);
+                    var session=GoogleVault.Load();
+                    if(opt==null || session==null || !session.ContainsKey("account")) return;
+                    var key=Identity(session);
+                    if(Bridge.Text(opt,"account")==key && Load(key)!=null) verified=key;
+                });
+                if(verified==null) return;
+                remember.IsChecked=resumeRequested=syncing=true;
+                Start(null,true);
+            } catch(Exception) { status.Text="Sync paused. Check the connection before resuming."; }
+        }
+        void ForgetResume() {
+            resumeRequested=false;
+            try { Exclusive(()=>Save(ResumeKey,new Map())); }
+            catch(Exception) { status.Text="Could not clear automatic sync. Check the connection before reopening Flow."; }
+        }
         void RefreshLink() {
             if(work==null) linked=false;
             if(isolated) status.Text="Account linking is unavailable in isolated test profiles.";
             else try {
                 if(work==null) Exclusive(()=>linked=GoogleVault.Load()!=null);
-                account.Text=syncing ? "Two-way sync enabled for this session" :
+                account.Text=syncing ? "Two-way sync enabled" :
                     linked ? "Google linked · Read-only" : "Signed out";
             } catch(Exception) {
                 account.Text="Saved Google sign-in unavailable";
@@ -84,7 +108,8 @@ namespace Flow {
             logout.IsEnabled=linked&&work==null;
             sync.IsEnabled=linked&&verified!=null&&work==null;
             library.IsEnabled=sync.IsEnabled;
-            sync.Content=syncing ? "Pause sync" : "Enable sync for this session";
+            remember.IsEnabled=sync.IsEnabled && !syncing;
+            sync.Content=syncing ? "Pause sync" : "Enable sync";
             cancel.IsEnabled=work!=null;
         }
         internal void Stop() {
@@ -92,10 +117,11 @@ namespace Flow {
             syncing=false;
             if(work!=null) work.Cancel();
         }
+        internal void CloseWorkspace() { closing=true; Stop(); }
         void SignOut() {
             Stop();
             verified=null;
-            try { Exclusive(GoogleVault.SignOut); status.Text="Signed out. Local and cloud preferences were kept."; }
+            try { Exclusive(()=>{ Save(ResumeKey,new Map()); ResetUsageOwner(); GoogleVault.SignOut(); }); status.Text="Signed out. Local and cloud preferences were kept."; }
             catch(Exception) { status.Text="Could not remove the login. Retry after any current sync finishes."; }
             RefreshLink();
         }
@@ -104,10 +130,11 @@ namespace Flow {
             if(dialog.ShowDialog()==true) Start(dialog.FileName,false);
         }
         void EnableSync() {
-            if(syncing) { Stop(); status.Text="Sync paused. Connection checks are read-only."; RefreshLink(); return; }
+            if(syncing) { Stop(); status.Text="Sync paused. Connection checks are read-only."; ForgetResume(); RefreshLink(); return; }
             if(verified==null || !linked || isolated) return;
-            if(MessageBox.Show("Allow changes to local preferences and this device’s Google Drive app data? Existing cloud settings take priority on first connection. Flow saves a local snapshot before applying changes. Local changes are checked every three seconds and remote changes every minute while this workspace is open.",
+            if(MessageBox.Show("Allow changes to local preferences and this device’s Google Drive app data? Existing cloud settings take priority on first connection. Flow saves a local snapshot before applying changes. Sync includes your custom prompts and aggregate word, dictation and audio duration counts from retained History. Local changes are checked every three seconds and remote changes every minute while this workspace is open.",
                 "Enable two-way sync?",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+            resumeRequested=remember.IsChecked==true;
             syncing=true;
             previous=null;
             Start(null,true);
@@ -129,6 +156,7 @@ namespace Flow {
                 syncing=false;
                 status.Text=stop.IsCancellationRequested ? "Cancelled. Sync is off." :
                     e is SyncError ? e.Message : "Google check failed. Check your connection, Desktop OAuth client and Drive API. Sign out and reconnect if access expired.";
+                if(write && !closing) ForgetResume();
             } finally {
                 work.Dispose(); work=null;
                 RefreshLink();
@@ -171,12 +199,16 @@ namespace Flow {
             stop.ThrowIfCancellationRequested();
             var plan=new GoogleSync(GoogleSync.Settings());
             var state=Load(key)??new Map {{"device",Guid.NewGuid().ToString().ToUpperInvariant()},{"baseline",new Map()}};
+            plan.MigrateStyles=!state.ContainsKey("nativeStylesMigrated");
             plan.CarryStyles((Map)state["baseline"]);
             plan.IncludePrompts((Map)Bridge.Get(state,"prompts")??new Map());
             if(previous!=null && GoogleSync.Equal(previous,plan.Local) && DateTime.UtcNow<nextCheck) return null;
+            plan.IncludeUsage(state,key);
             Save(key,state);
             plan.Exchange(Connect(session,stop),state,stop,local=>Save(key+"-backup",local));
+            state["nativeStylesMigrated"]=true;
             Save(key,state);
+            if(previous==null) Save(ResumeKey,resumeRequested ? new Map {{"account",key}} : new Map());
             previous=plan.Target;
             nextCheck=DateTime.UtcNow.AddMinutes(1);
             return "Synced "+plan.Local.Count+" preferences · "+plan.Patch.Count+" restored";

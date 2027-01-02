@@ -14,9 +14,9 @@ using Map = System.Collections.Generic.Dictionary<string,object>;
 
 namespace Flow {
     internal class SyncError : Exception { internal SyncError(string message) : base(message) {} }
-    internal sealed class GoogleDrive {
+    internal sealed partial class GoogleDrive {
         const string Api = "https://www.googleapis.com";
-        const string Name = "flow-voice-sync-v2.json";
+        readonly string Name = "flow-voice-sync-v2.json";
         const string Scope = "https://www.googleapis.com/auth/drive.appdata";
         internal static string Json(object value) { return new JavaScriptSerializer().Serialize(value); }
         internal static Map Read(string text) { return (Map)new JavaScriptSerializer().DeserializeObject(text); }

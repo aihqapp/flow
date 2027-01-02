@@ -80,6 +80,15 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**Windows 0.1.20 development build.** The local desktop fixture passed
+direct selection by explicit process name without prior window selection,
+a nine-step floating workflow, follow-ups, a unique control search and
+Stop. The WinForms and WPF windows were disposable. Provider-proposed
+geometry and focus operations only run directly for exact positive
+sequences. Negation, duplicate actions and reordering require review.
+This still needs a continuous spoken session spanning real applications
+with interruptions, target changes and independent effect checks.
+
 **1 January 2027 · Windows 0.1.18.** The signed-in Codex CLI recognized
 two labeled shapes on a generated image. A second request used the label
 under the blue shape to propose a search in window 1 and focus on window 2.

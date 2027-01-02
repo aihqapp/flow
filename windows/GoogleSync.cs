@@ -14,8 +14,8 @@ namespace Flow {
             +"release_microphone_while_idle avoid_bluetooth_microphone labs.live_text labs.faster_live_text "
             +"labs.only_my_languages labs.spoken_formatting labs.spoken_symbols labs.filler_words labs.tech_words "
             +"labs.italian_cleanup labs.history_actions labs.smart_spacing labs.picker_sort_filter labs.appearance "
-            +"labs.unload_idle labs.history_stats_strip labs.rise_and_fall_sounds labs.modes_editor";
-        const string Choices = "sound_theme recording_audio_behavior shortcut_mode chinese_script vocabulary_boost labs.appearance_theme";
+            +"labs.unload_idle labs.history_stats_strip labs.rise_and_fall_sounds labs.modes_editor labs.dictation_style";
+        const string Choices = "sound_theme recording_audio_behavior shortcut_mode chinese_script vocabulary_boost labs.appearance_theme labs.dictation_style_choice";
         readonly Map choices=new Map();
         internal readonly Map Local=new Map(), Patch=new Map(), Outgoing=new Map();
         internal Map Baseline;
@@ -266,11 +266,12 @@ namespace Flow {
                 if(Guid.Parse(who)==Guid.Parse(device)) {
                     Check(who==device);
                     // This installation never creates other fields. Refuse to rewrite unexpected data.
-                    Check(data.Count==3 && edits.Keys.All(Portable));
+                    Check(data.Count==(data.ContainsKey("usage")?4:3) && edits.Keys.All(Portable));
                     mine=new Map(edits); FileId=record.Key;
                 }
             }
             Outgoing.Add("device",device); Outgoing.Add("format",2); Outgoing.Add("edits",mine);
+            MergeUsage(FileId==null ? null : (Map)Bridge.Get(records[FileId],"usage"));
             var keys=Local.Keys.Union(records.Values.SelectMany(r=>((Map)r["edits"]).Keys))
                 .Union(baseline.Keys).Distinct().OrderBy(k=>k=="modeOrder"?1:0).ToList();
             Target=new Map(Local);
@@ -323,9 +324,11 @@ namespace Flow {
 
         // Match SettingsStore's bundled CLI boundary. No path or command is supplied by Drive.
         internal static Map Settings(Map patch=null) {
+            return HostReport(patch==null ? "settings list --json" : "settings apply - --json",patch);
+        }
+        static Map HostReport(string command,Map patch=null) {
             using(var child=new Process()) {
-                child.StartInfo=new ProcessStartInfo(Bridge.Sibling("FlowVoice.exe"),
-                    patch==null ? "settings list --json" : "settings apply - --json") {
+                child.StartInfo=new ProcessStartInfo(Bridge.Sibling("FlowVoice.exe"),command) {
                     CreateNoWindow=true,UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true,
                     RedirectStandardError=true,StandardOutputEncoding=new UTF8Encoding(false,true)
                 };
@@ -345,13 +348,29 @@ namespace Flow {
         internal static bool Equal(Map a,Map b) {
             return SameValue(a,b);
         }
+        // Drive may finalize metadata after returning the uploaded content.
+        // Accept version drift only for identical records and a stable relist.
+        internal static SortedDictionary<string,string> VerifySnapshot(GoogleDrive drive,
+            SortedDictionary<string,string> before,Dictionary<string,Map> records) {
+            var after=drive.List();
+            if(before.SequenceEqual(after)) return after;
+            Check(before.Keys.SequenceEqual(after.Keys));
+            foreach(var item in after)
+                if(item.Value!=before[item.Key]) Check(Equal(records[item.Key],drive.Fetch(item.Key)));
+            Check(after.SequenceEqual(drive.List()));
+            return after;
+        }
         internal void Exchange(GoogleDrive drive,Map state,CancellationToken stop,Action<Map> backup) {
             var versions=drive.List();
             var records=versions.Keys.ToDictionary(k=>k,k=>drive.Fetch(k));
             Merge((string)state["device"],(Map)state["baseline"],records);
             var patch=HostPatch();
-            var totals=Totals(records);
-            Check(versions.SequenceEqual(drive.List()));
+            // Count this device's proposed contribution exactly once. Do not
+            // expose it to the UI until the write and its readback succeed.
+            var proposed=new Dictionary<string,Map>(records);
+            if(Publish) proposed[FileId??String.Empty]=Outgoing;
+            var totals=Totals(proposed);
+            versions=VerifySnapshot(drive,versions,records);
             stop.ThrowIfCancellationRequested();
             if(Publish||Patch.Count>0) Check(Unchanged());
             if(Publish) {
@@ -363,17 +382,17 @@ namespace Flow {
                     && versions.Where(p=>p.Key!=id).SequenceEqual(updated.Where(p=>p.Key!=id)));
                 var confirmed=drive.Fetch(id);
                 Check(Equal(confirmed,Outgoing));
+                records[id]=confirmed;
                 versions=updated;
             }
             if(Patch.Count>0) {
                 stop.ThrowIfCancellationRequested();
-                Check(versions.SequenceEqual(drive.List()));
+                VerifySnapshot(drive,versions,records);
                 Check(Unchanged());
                 backup(Backup());
                 stop.ThrowIfCancellationRequested();
                 if(patch.Count>0) Settings(patch);
                 var applied=new GoogleSync(Settings());
-                applied.CarryStyles(Baseline);
                 Check(Equal(HostOnly(Target),applied.Local));
             }
             if(Prompts!=null) state["prompts"]=Target.Where(p=>IsPrompt(p.Key)).ToDictionary(p=>p.Key.Substring(7),p=>p.Value);

@@ -11,6 +11,9 @@ namespace Flow
     {
         [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+        delegate bool Visitor(IntPtr hwnd,IntPtr data);
+        [DllImport("user32.dll")] static extern bool EnumWindows(Visitor visit,IntPtr data);
+        [DllImport("user32.dll")] static extern int GetWindowTextLengthW(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
         [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
@@ -28,6 +31,32 @@ namespace Flow
             return GetLastInputInfo(ref info) ? (uint?)info.tick : null;
         }
         internal readonly IntPtr Handle;
+        // Only a direct floating request can name a new process. Reject
+        // ambiguous apps before inspecting a target or changing foreground.
+        internal static IntPtr FocusNamed(string name,uint input,out string identity,out int processId) {
+            var processes=Process.GetProcessesByName(name);
+            IntPtr candidate=IntPtr.Zero;
+            int count=0;
+            try {
+                if(processes.Length!=1 || !String.Equals(processes[0].ProcessName,name,StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException();
+                int id=processes[0].Id;
+                if(!EnumWindows(delegate(IntPtr hwnd,IntPtr data) {
+                    uint pid;
+                    if(GetWindowThreadProcessId(hwnd,out pid)!=0 && pid==id && IsWindowVisible(hwnd) &&
+                       GetWindowTextLengthW(hwnd)>0) { candidate=hwnd; count++; }
+                    return true;
+                },IntPtr.Zero) || count!=1 || IsIconic(candidate)) throw new InvalidOperationException();
+                identity=NativeControls.Identify(candidate,id);
+                processId=id;
+                uint owner;
+                if(processes[0].HasExited || GetWindowThreadProcessId(candidate,out owner)==0 || owner!=id || input!=LastInput() ||
+                    (candidate!=GetForegroundWindow() && !SetForegroundWindow(candidate)))
+                    throw new InvalidOperationException();
+                return candidate;
+            } finally { foreach(var process in processes) process.Dispose(); }
+        }
+        internal readonly string AppName;
         readonly uint pid, thread;
         readonly string marker = "Flow.Selection." + Guid.NewGuid().ToString("N");
         readonly string title, label;
@@ -41,7 +70,8 @@ namespace Flow
                 title = Title();
                 if (String.IsNullOrWhiteSpace(title) || NativeControls.Sensitive(title) ||
                     title.IndexOfAny(new[] { '\r','\n','\t' }) >= 0) throw new InvalidOperationException();
-                label = index + " · " + process.ProcessName;
+                AppName = process.ProcessName;
+                label = index + " · " + AppName;
             }
             if (!SetProp(handle, marker, (IntPtr)1)) throw new InvalidOperationException();
             if (!Current()) { Dispose(); throw new InvalidOperationException(); }

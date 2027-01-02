@@ -8,6 +8,7 @@ namespace Flow {
         const string Global="dictation_processing.default_mode", Modes="dictation_processing.modes";
         readonly Map originals=new Map();
         internal Map Target, Prompts, Prior;
+        internal bool MigrateStyles;
         static bool IsPrompt(string key) { return key.StartsWith("prompt/",StringComparison.Ordinal); }
         static bool Portable(string key) {
             return Flags.Split(' ').Contains(key)||Choices.Split(' ').Contains(key)||IsPrompt(key)
@@ -33,16 +34,20 @@ namespace Flow {
             Prompts=prompts;
             foreach(var pair in prompts) Local.Add("prompt/"+pair.Key,pair.Value);
         }
-        // The Windows host does not expose the Mac flow_style extension.
-        // Keep the account's style alongside the mode, never interpreting an
-        // absent host field as a user's request to clear the Mac preset.
+        // Earlier Windows hosts held styles only in the encrypted baseline.
+        // Restore the missing override locally without publishing a deletion.
+        // Merge replaces this pending patch if a newer cloud edit arrives.
         internal void CarryStyles(Map checkpoint) {
+            if(!MigrateStyles) return;
             foreach(var pair in originals) {
                 if(((Map)pair.Value).ContainsKey("flow_style")) continue;
                 var revision=Bridge.Get(checkpoint,pair.Key) as Map;
                 if(revision==null) continue;
                 var style=Bridge.Get(Contents(revision,"mode"),"style");
-                if(style!=null) ((Map)Local[pair.Key])["style"]=style;
+                if(style!=null) {
+                    ((Map)Local[pair.Key])["style"]=style;
+                    Patch[pair.Key]=Local[pair.Key];
+                }
             }
         }
         static Map HostOnly(Map data) {
@@ -92,7 +97,8 @@ namespace Flow {
             var old=Items(before,"transformations");
             if(!SameValue(old.Where(t=>Builtins.Contains(t)).ToArray(),value["transformations"]))
                 result["transformations"]=Items(value,"transformations").Concat(old.Where(t=>!Builtins.Contains(t))).ToArray();
-            if(before.ContainsKey("flow_style")) result["flow_style"]=Bridge.Get(value,"style");
+            if(Bridge.Get(value,"style")==null) result.Remove("flow_style");
+            else result["flow_style"]=value["style"];
             result["neutral_voice"]=value["neutral"];
             result["prompt_rewrite"]=value["promptRewrite"];
             var post=new Map((Map)Bridge.Get(before,"post_processing")??new Map());
@@ -135,6 +141,7 @@ namespace Flow {
         }
         bool Unchanged() {
             var fresh=new GoogleSync(Settings());
+            fresh.MigrateStyles=MigrateStyles;
             fresh.CarryStyles(Prior);
             return Equal(HostOnly(Local),fresh.Local) && Equal(originals,fresh.originals);
         }

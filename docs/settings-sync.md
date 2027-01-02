@@ -21,21 +21,33 @@ the Drive account, follows page tokens and validates the Mac v2 records.
 compatible keys describes the portable schema. Some keys may be unavailable
 or read-only on this particular Windows host.
 
-Two-way sync requires **Enable sync for this session** and a separate
+Two-way sync requires **Enable sync** and a separate
 confirmation. This can replace local values on first connection and publish
 this device's settings to Drive. While enabled, the workspace checks for
 local changes every three seconds and refreshes remote settings every
-minute. Pause or close the workspace to stop. A conflict pauses sync.
+minute. Closing the workspace stops the timer. Choose **Resume sync when I
+reopen the workspace** before enabling sync to restart it with the same
+linked account. Pause, sign out or a conflict clears automatic resume.
 Resolve conflicting settings on the Mac before retrying. If the account
 has only a legacy v1 file, migrate it by syncing on a Mac first.
 
 Windows sync covers supported sound, dictation, formatting, shortcut mode
 and Labs preferences, typing speed, volume, global and per-app modes,
 vocabulary, corrections and custom prompt text. Open **Synced prompts and
-usage** after syncing to manage prompts and view Mac totals. A prompt edit
-or deletion can reach other devices on the next sync. Mac style metadata
-survives edits but the Windows engine does not apply those presets. Windows
-does not yet contribute usage totals or run Transform from this library.
+usage** after syncing to manage prompts and view account totals. A prompt edit
+or deletion can reach other devices on the next sync. **Try Transform…**
+opens a preview. Check the instructions and text before sending to the
+named provider. No result is inserted automatically.
+
+The Windows engine uses the same writing presets as the Mac when the
+dictation style Lab is on. Per-mode overrides take priority. A Mac bundle
+identifier alone cannot identify a Windows process. Add a Windows app rule
+or use a shared site rule. Clearing an override returns to the global preset.
+The first connected account can import aggregate counts from retained
+Windows History. The next account starts fresh after sign-out. Windows
+contributes word, duration and dictation counts without transcripts. History
+that expires before sync, disabled History and cancelled entries cannot
+contribute. Deleting History does not subtract totals already contributed.
 Shortcut keys, history, permissions, provider settings, commands and credentials
 stay local. Each computer updates only its own v2 replica.
 If a remote update changes app rules or mode order while a local mode uses
@@ -43,6 +55,11 @@ a custom command or an enabled rewrite provider, sync pauses before applying
 or publishing changes. Review routing and permissions locally before retrying.
 The Windows checkpoint and local preference backup use current-user DPAPI.
 A successful read-only check does not verify a live two-way transfer.
+With explicit opt-in, run `pwsh -File scripts/windows-live-drive.ps1 -Live`
+on a linked profile. It uses a unique test filename, two disposable device
+identities and synthetic settings, prompts and usage. It removes its test
+files and compares the original version listing. The fixture is compiled
+separately and never shipped in Flow.
 
 ## Setup and everyday use on Mac
 

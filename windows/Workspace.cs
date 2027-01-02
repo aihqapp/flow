@@ -36,8 +36,10 @@ namespace Flow {
         readonly ComputerPane computer = new ComputerPane();
         readonly ContentControl view = new ContentControl { HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch };
         readonly GooglePane google = new GooglePane();
+        readonly ScrollViewer syncView = new ScrollViewer { VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
         readonly Button askTab, computerTab, googleTab;
         Workspace() {
+            syncView.Content=google;
             Width=1060; Height=800; MinWidth=760; MinHeight=570;
             MaxHeight=SystemParameters.WorkArea.Height;
             WindowStartupLocation=WindowStartupLocation.CenterScreen;
@@ -64,7 +66,7 @@ namespace Flow {
             SystemEvents.SessionSwitch += OnSessionSwitch;
             Closed += delegate {
                 SystemEvents.SessionSwitch -= OnSessionSwitch;
-                ask.Stop(); computer.Stop(); google.Stop(); Voice.Stop();
+                ask.Stop(); computer.Stop(); google.CloseWorkspace(); Voice.Stop();
             };
         }
         void OnSessionSwitch(object sender, SessionSwitchEventArgs e) {
@@ -79,7 +81,7 @@ namespace Flow {
             Title=chat?"Flow Ask":settings?"Flow Google sync":"Flow Computer Use";
             if(view.Content==computer && !control) computer.Stop();
             if(view.Content==ask && !chat) ask.Stop();
-            view.Content=chat?(object)ask:settings?(object)google:computer;
+            view.Content=chat?(object)ask:settings?(object)syncView:computer;
             askTab.FontWeight=chat?FontWeights.Bold:FontWeights.Normal;
             computerTab.FontWeight=control?FontWeights.Bold:FontWeights.Normal;
             googleTab.FontWeight=settings?FontWeights.Bold:FontWeights.Normal;

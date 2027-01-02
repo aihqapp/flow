@@ -401,11 +401,15 @@ pub(crate) fn terminate_group(child: &mut Child) {
     let _ = child.wait();
 }
 
-// Reserve the synthetic process workload for the two subsecond deadline
-// tests. Their real descendants must write within 200–250 ms, including
-// during parallel executable scanning. Other fixtures share the read side.
+// Reserve the synthetic process workload for the subsecond pipe tests
+// and the seven-controller scenario with a single shared deadline.
 #[cfg(all(test, windows))]
 static FIXTURE_TIMING: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[cfg(all(test, windows))]
+pub(crate) fn exclusive_fixture_slot() -> impl Drop {
+    FIXTURE_TIMING.write().unwrap_or_else(|e| e.into_inner())
+}
 
 // On high-core Windows hosts dozens of freshly written test executables
 // competing for startup can exceed even the shortest pipe idle deadline.
@@ -492,7 +496,7 @@ mod tests {
     #[test]
     fn progress_extends_capture_beyond_the_idle_window() -> Result<()> {
         #[cfg(windows)]
-        let _timing = FIXTURE_TIMING.write().unwrap_or_else(|e| e.into_inner());
+        let _timing = exclusive_fixture_slot();
         let (_dir, active) = native_fixture("letters");
         let mut observed = Vec::new();
         let output = capture_active(
@@ -514,7 +518,7 @@ mod tests {
     #[test]
     fn inherited_stdout_cannot_bypass_either_deadline() {
         #[cfg(windows)]
-        let _timing = FIXTURE_TIMING.write().unwrap_or_else(|e| e.into_inner());
+        let _timing = exclusive_fixture_slot();
         for (progress, expected) in [
             (false, "test timed out due to inactivity"),
             (true, "test timed out"),

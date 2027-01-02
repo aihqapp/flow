@@ -16,6 +16,51 @@ def replace(path, before, after):
 
 def windows(dest):
     src = dest / "src"
+    # Reuse only the Mac mode schema and processor changes. In particular
+    # don't change recording retention or enable the writing style lab.
+    recording = Path("integration/recording.patch").read_bytes().replace(b"\r\n", b"\n")
+    styles = [part for part in re.split(rb"(?m)(?=^--- a/)", recording)
+              if part.startswith((b"--- a/src/app_settings/dictation_processing.rs\n",
+                                  b"--- a/src/dictation/processor.rs\n"))]
+    if len(styles) != 2:
+        raise ValueError("Missing Flow writing style patches")
+    subprocess.run(
+        ["git", "apply", "--no-index", "--whitespace=error", "-"],
+        input=b"".join(styles),
+        cwd=dest,
+        check=True,
+    )
+    replace(
+        src / "dictation/processor.rs",
+        "    pub(crate) fn style_for(&self,",
+        '    #[cfg(target_os = "macos")]\n    pub(crate) fn style_for(&self,',
+    )
+    replace(
+        src / "dictation/processor.rs",
+        "    fn the_dictation_style_writes_a_dictation_and_leaves_typed_text_and_the_api_alone() {",
+        """    fn voice_mode_style_overrides_only_enabled_dictation() {
+        use crate::app_settings::DictationStyle::{Casual, Verbatim};
+        let settings = serde_json::from_str(r#"{
+            "modes":[{"name":"Editor","applications":["zed"],"flow_style":"casual"}]
+        }"#).unwrap();
+        let profiles = Profiles::from_settings(&settings);
+        let said = "Um, I'll call Ravi.";
+        let run = |app, style, source, paste| {
+            profiles.process_cancellable_inner(
+                said, "en", &context(app, None), &AtomicBool::new(false), source, None, paste,
+                DictationLabs { dictation_style: style, ..DictationLabs::default() },
+            ).text
+        };
+        assert_eq!(run("zed", Some(Verbatim), Source::Dictation, true), "i'll call Ravi");
+        assert_eq!(run("other", Some(Verbatim), Source::Dictation, true), said);
+        assert_eq!(run("zed", None, Source::Dictation, true), said);
+        assert_eq!(run("zed", Some(Casual), Source::TypedText, true), said);
+        assert_eq!(run("zed", Some(Casual), Source::Dictation, false), said);
+    }
+
+    #[test]
+    fn the_dictation_style_writes_a_dictation_and_leaves_typed_text_and_the_api_alone() {""",
+    )
     subprocess.run(
         ["git", "apply", "--no-index", "--whitespace=error", "-"],
         input=Path("integration/media.patch").read_bytes().replace(b"\r\n", b"\n"),
@@ -131,9 +176,11 @@ def stage(dest):
     shutil.copyfile("src/hex/profile.rs", dest / "src/flow_profile.rs")
     if sys.platform == "win32":
         import workspace
+        import windows_usage
 
         windows(dest)
         workspace.stage(dest)
+        windows_usage.stage(dest)
     elif sys.platform == "linux":
         import linux
 

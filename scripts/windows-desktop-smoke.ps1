@@ -171,7 +171,7 @@ class Demo {
     Focus-Fixture $p
     Set-Field 'Computer instruction' 'Focus 1 then click Send in 2'
     Press-Control Send
-    Wait-Until { Find-Control 'Use up to eight supported steps with window numbers. A transfer must come last.' } 'whole-plan rejection'
+    Wait-Until { Find-Control 'Use up to 32 supported steps with selected windows. A transfer must come last.' } 'whole-plan rejection'
     if((Find-Control 'Run workflow') -or (Read-Changes) -ne 'Unchanged'){throw 'Partial invalid plan'}
     Set-Field 'Computer instruction' 'List controls in 1 then maximize 2 then restore 2 then focus 1'
     Press-Control Send
@@ -187,6 +187,28 @@ class Demo {
     Press-Control Send
     Wait-Until { (Read-Result) -eq $verified } 'workflow recall'
     'PASS local multi-window geometry, context and whole-plan rejection'
+    Set-Field 'Computer instruction' 'List controls in FixtureMessage'
+    Press-Control Send
+    Approve-Step 'Run workflow' $children[1]
+    Wait-Until { Find-Control 'Workflow complete' } 'named window'
+    Remove-Item -LiteralPath "$qa/running"
+    if (!(Read-Result).Contains('Message')) { throw 'Named target missing' }
+    Focus-Fixture $p
+    Set-Field 'Computer instruction' 'Do the same in the other window'
+    Press-Control Send
+    Approve-Step 'Run workflow' $children[0]
+    Wait-Until { Find-Control 'Workflow complete' } 'cross-app follow-up'
+    Remove-Item -LiteralPath "$qa/running"
+    if (!(Read-Result).Contains('Draft')) { throw 'Wrong follow-up target' }
+    Focus-Fixture $p
+    Set-Field 'Computer instruction' 'Find control Draft across windows'
+    Press-Control Send
+    Approve-Step 'Run workflow' $children[0]
+    Wait-Until { Find-Control 'Workflow complete' } 'adaptive control search'
+    Remove-Item -LiteralPath "$qa/running"
+    if (!(Read-Result).Contains('Edit · Draft') -or [DesktopFixture]::GetForegroundWindow() -ne $children[0].MainWindowHandle) { throw 'Unique control not confirmed' }
+    if ((Read-Changes) -ne 'Unchanged') { throw 'Search mutated the destination' }
+    'PASS named window, context follow-up and locally verified control search'
     Focus-Fixture $p
     if ($LiveCodexWorkflow) {
         Set-Field 'Computer instruction' 'Maximize window 1, restore window 1, then list controls in window 2.'
@@ -284,7 +306,48 @@ class Demo {
     Press-Control Stop
     Wait-Until { Find-Control Stopped } 'stop'
     if(Read-Result){throw 'Retained observation'}
+    Remove-Item -LiteralPath "$qa/delay"
+    Select-Fixture $children[0] 1
+    Select-Fixture $children[1] 2
+    Focus-Fixture $p
+    Press-Control 'Start on desktop'
+    Wait-Until { $p.Refresh(); $p.MainWindowTitle -like '*Reviewed tasks*' } 'floating workspace'
+    $w = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+    Focus-Fixture $p
+    Set-Field 'Computer instruction' 'Focus one then list controls in it then focus two then list controls in it then focus one then focus two then focus one then focus two then focus one'
+    $send=Find-Control Send
+    $send.SetFocus()
+    if(!$send.Current.HasKeyboardFocus -or [DesktopFixture]::GetForegroundWindow() -ne $p.MainWindowHandle) { throw 'Expected floating Send focus' }
+    Set-Content "$qa/running" 'yes'
+    [System.Windows.Forms.SendKeys]::SendWait(' ')
+    Wait-Until { Find-Control 'Workflow complete' } 'direct floating workflow'
+    Remove-Item -LiteralPath "$qa/running"
+    $completed=Read-Result
+    if (($completed -split 'In front').Count -ne 8 -or !$completed.Contains('Edit · Draft') -or !$completed.Contains('Edit · Message') -or
+        [DesktopFixture]::GetForegroundWindow() -ne $children[0].MainWindowHandle) { throw 'Incomplete long workflow' }
+    Press-Control Stop
+    Wait-Until { Find-Control Stopped } 'floating stop'
+    if(Read-Result){throw 'Retained floating result'}
+    'PASS direct floating nine-step workflow and stop'
+    Focus-Fixture $p
+    Set-Field 'Computer instruction' 'Switch to app FixtureDraft'
+    $send=Find-Control Send
+    $send.SetFocus()
+    if(!$send.Current.HasKeyboardFocus -or [DesktopFixture]::GetForegroundWindow() -ne $p.MainWindowHandle) {throw 'Expected floating command focus'}
+    [System.Windows.Forms.SendKeys]::SendWait(' ')
+    Wait-Until { Find-Control 'Workflow complete' } 'direct named app selection'
+    if([DesktopFixture]::GetForegroundWindow() -ne $children[0].MainWindowHandle -or !(Read-Result).Contains('FixtureDraft')){throw 'Wrong named app'}
+    Press-Control Stop
+    Wait-Until { Find-Control Stopped } 'stop named app'
+    'PASS direct named app selection without prior window selection'
 } finally {
+    if ($p -and !$p.HasExited) {
+        $p.Refresh()
+        if ($p.MainWindowTitle -like '*Reviewed tasks*') {
+            $null=$p.CloseMainWindow()
+            Wait-Until { $p.Refresh(); $p.MainWindowTitle -eq 'Flow Computer Use' } 'return to editor'
+        }
+    }
     foreach($child in $children){
         if(!$child.HasExited){ $null=$child.CloseMainWindow(); if(!$child.WaitForExit(5000)){throw 'Fixture did not close'} }
     }
