@@ -65,9 +65,12 @@ identities and synthetic settings, prompts and usage. It removes its test
 files and compares the original version listing. The fixture is compiled
 separately and never shipped in Flow.
 
-The live fixture interrupts the second device after publication and before
-applying its patch. Retrying must find the same replica, restore the target,
-and count the contribution once. The test uses an in-memory settings host.
+The live fixture interrupts the second device twice, after publication and
+after applying its patch. Reloading the serialized checkpoint must find the
+same replica, restore the target and count the contribution once. The test
+uses an in-memory settings host. A version change during upload requires an
+unchanged file set apart from the expected addition, identical contents for
+changed peers and a stable listing. The write is never replayed on that path.
 
 ### Windows Home
 

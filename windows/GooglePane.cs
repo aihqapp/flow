@@ -237,8 +237,14 @@ namespace Flow {
             if(previous!=null && GoogleSync.Equal(previous,plan.Local) && DateTime.UtcNow<nextCheck) return null;
             IncludeAccuracy(state,key);
             plan.IncludeUsage(state,key);
+            ClearPendingScore(state);
             Save(key,state);
-            plan.Exchange(Connect(session,stop),state,stop,local=>Save(key+"-backup",local));
+            plan.Exchange(Connect(session,stop),state,stop,local=>{
+                // Replaying first sync after host apply must not replace the
+                // original snapshot with the already restored preferences.
+                if(((Map)state["baseline"]).Count==0 && Load(key+"-backup")!=null) return;
+                Save(key+"-backup",local);
+            });
             state["nativeStylesMigrated"]=true;
             Save(key,state);
             if(previous==null && resumeRequested)

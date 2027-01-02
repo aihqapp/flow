@@ -31,7 +31,7 @@ namespace Flow {
         sealed class Device {
             internal readonly string Id=Guid.NewGuid().ToString("D").ToUpperInvariant();
             internal Map baseline=new Map();
-            readonly Map usage=new Map();
+            Map usage=new Map();
             internal bool sound;
             internal string prompt;
             internal string file;
@@ -48,22 +48,31 @@ namespace Flow {
             internal void Recover(GoogleDrive drive) {
                 Require(drive.Name.StartsWith("flow-test-") && file==null && !sound);
                 var state=new Map {{"device",Id},{"baseline",baseline}};
-                for(int i=0;i<2;i++) {
+                for(int i=0;i<3;i++) {
                     var sync=new GoogleSync(Host(null));
                     sync.IncludePrompts(new Map());
                     var count=i==0 ? 1 : 0;
                     var delta=new Map {{"dictations",count},{"words",3*count},{"audioMs",900*count}};
                     sync.AddUsage(usage,new Map {{"since",12},{"id",1},{"day",42},{"total",delta},{"today",delta}});
+                    var checkpoint=Json(state);
+                    var counters=Json(usage);
                     bool backed=false;
                     try {
                         sync.ExchangeWithHost(drive,state,CancellationToken.None,original=>{
-                            Require(!(bool)original["sound_effects"]);
+                            Require((bool)original["sound_effects"]==(i==2));
                             backed=true;
                             if(i==0) throw new OperationCanceledException();
-                        },Host);
-                        Require(i==1 && backed && !sync.Publish && sound);
+                        },patch=>{
+                            var report=Host(patch);
+                            if(i==1 && patch!=null) throw new OperationCanceledException();
+                            return report;
+                        });
+                        Require(i==2 && backed && !sync.Publish && sound);
                     } catch(OperationCanceledException) {
-                        Require(i==0 && backed && sync.Publish && !sound && ((Map)state["baseline"]).Count==0);
+                        Require(i<2 && backed && sync.Publish==(i==0) && sound==(i==1));
+                        state=Read(checkpoint);
+                        usage=Read(counters);
+                        Require(((Map)state["baseline"]).Count==0);
                     }
                     var id=drive.ListNamed(drive.Name).Keys.Single(k=>Required(drive.Fetch(k),"device")==Id);
                     Require(file==null || file==id);
@@ -73,7 +82,7 @@ namespace Flow {
                 baseline=(Map)state["baseline"];
                 prompt=(string)((Map)state["prompts"])["Test"];
                 Require(Convert.ToInt64(((Map)state["usage"])["dictations"])==2);
-                Console.WriteLine("PASS exchange recovery after publish, backup, host readback and single contribution");
+                Console.WriteLine("PASS checkpoint recovery after publish and host apply, readback and single contribution");
             }
             internal void Sync(GoogleDrive drive,bool stable=false) {
                 var current=drive.ListNamed(drive.Name);
@@ -155,6 +164,9 @@ namespace Flow {
                 return 0;
             } catch(Exception e) {
                 Console.Error.WriteLine("Drive test failed at "+drive.Stage+" HTTP "+drive.LastStatus+" "+e.GetType().Name);
+                foreach(var frame in new System.Diagnostics.StackTrace(e,true).GetFrames()??new System.Diagnostics.StackFrame[0])
+                    if(frame.GetMethod().Module==typeof(GoogleDrive).Module)
+                        Console.Error.WriteLine(frame.GetMethod().Name+" line "+frame.GetFileLineNumber());
                 return 1;
             }
         }

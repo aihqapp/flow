@@ -120,3 +120,29 @@ if ($totals.Invoke($null,@($records)).accuracy.percent -ne 99) { throw 'Newer Ma
 $ledger.accuracy=$parse.Invoke($null,@('{"percent":84,"measuredAt":1700000000003}'))
 if (!(Submit-Score) -or $totals.Invoke($null,@($records)).accuracy.percent -ne 84) { throw 'Newer Windows score missed' }
 'PASS score-only sync, idempotent replay and latest Mac or Windows measurement'
+
+# Simulate a failed connection before the first upload. A new grant must
+# retain the cursor and source but must not publish the old measurement.
+$pane=$assembly.GetType('Flow.GooglePane',$true)
+$bind=$pane.GetMethod('BindAccuracy',$static)
+$clear=$pane.GetMethod('ClearPendingScore',$static)
+$reading=$parse.Invoke($null,@('{"owner":"test","generation":"A","score":{"percent":88,"measuredAt":100}}'))
+$ledger=$parse.Invoke($null,@('{}'))
+$records.Clear()
+$null=$bind.Invoke($null,@($ledger,$reading,'test','A'))
+$candidate=$sync.GetConstructors($instance)[0].Invoke(@($report))
+$null=$sync.GetMethod('AddUsage',$instance).Invoke($candidate,@($ledger,$parse.Invoke($null,@($emptyDelta))))
+$source=$ledger.localUsage.source
+$null=$clear.Invoke($null,@($ledger))
+if (!$source -or $ledger.ContainsKey('accuracy') -or $ledger.localUsage.ContainsKey('accuracy')) { throw 'Pending score persisted' }
+$null=$sync.GetMethod('Merge',$instance).Invoke($candidate,@($a,$base,$records))
+if ($sync.GetField('Outgoing',$instance).GetValue($candidate).usage.accuracy.percent -ne 88) { throw 'Authorized score was lost' }
+foreach($owner in 'test','different') {
+    $ledger['accuracy']=$reading.score
+    $ledger.localUsage['accuracy']=$reading.score
+    $null=$bind.Invoke($null,@($ledger,$reading,$owner,'B'))
+    if ($ledger.localUsage.source -ne $source -or $ledger.usageId -ne 17 -or $ledger.localUsage.ContainsKey('accuracy') -or $ledger.ContainsKey('accuracy')) {
+        throw 'Authorization change leaked score or discarded retry identity'
+    }
+}
+'PASS failed upload, score revocation, replacement grant and stable usage cursor'

@@ -29,8 +29,23 @@ namespace Flow {
             Save(AccuracyKey,data);
         }
         void IncludeAccuracy(Map state,string key) {
-            var local=Load(AccuracyKey);
-            if(CurrentGrant(local,key,generation)) state["accuracy"]=local["score"];
+            BindAccuracy(state,Load(AccuracyKey),key,generation);
+        }
+        static void BindAccuracy(Map state,Map local,string key,string token) {
+            // A failed connection may leave a preflight checkpoint behind.
+            // Never treat a checkpoint as authority to upload a reading.
+            ClearPendingScore(state);
+            if(CurrentGrant(local,key,token)) state["accuracy"]=local["score"];
+        }
+        static void ClearPendingScore(Map state) {
+            state.Remove("accuracy");
+            var usage=(Map)Bridge.Get(state,"localUsage");
+            if(usage==null || !usage.ContainsKey("accuracy")) return;
+            // Keep the retry identity even if the only contribution is a score.
+            // The live contribution and the persisted counters must not alias.
+            var counters=new Map(usage);
+            counters.Remove("accuracy");
+            state["localUsage"]=counters;
         }
         internal static void ResetUsageOwner() { Save(UsageOwner,new Map {{"owner",""}}); }
         internal static long UsageFloor(string key) {

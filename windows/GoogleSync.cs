@@ -381,12 +381,16 @@ namespace Flow {
                 stop.ThrowIfCancellationRequested();
                 var id=drive.Publish(FileId,Outgoing);
                 var updated=drive.List();
-                Check((FileId==null ? !versions.ContainsKey(id) : id==FileId) && updated.ContainsKey(id)
-                    && versions.Where(p=>p.Key!=id).SequenceEqual(updated.Where(p=>p.Key!=id)));
+                Check((FileId==null ? !versions.ContainsKey(id) : id==FileId) && updated.ContainsKey(id));
+                // Other uploads can finish metadata processing while ours is
+                // in flight. Apply the same identity and content checks used
+                // before publishing. Never replay the write.
+                versions[id]=updated[id];
+                Check(versions.Keys.SequenceEqual(updated.Keys));
                 var confirmed=drive.Fetch(id);
                 Check(Equal(confirmed,Outgoing));
                 records[id]=confirmed;
-                versions=updated;
+                versions=versions.SequenceEqual(updated) ? updated : VerifySnapshot(drive,versions,records);
             }
             if(Patch.Count>0) {
                 stop.ThrowIfCancellationRequested();
