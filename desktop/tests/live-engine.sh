@@ -180,6 +180,12 @@ for setting, enabled in [("on", "true"), ("off", "false")]:
     assert run(engine, "settings", "get", "labs.grill_me").strip() == enabled
     assert run(engine, "settings", "get", "labs.flow_cli_routes").strip() == "false"
 print("Grill me started off and toggled independently of CLI routing.")
+assert run(engine, "settings", "get", "labs.dictation_recovery").strip() == "false"
+for setting, enabled in [("on", "true"), ("off", "false")]:
+    run(engine, "labs", setting, "dictation-recovery")
+    assert run(engine, "settings", "get", "labs.dictation_recovery").strip() == enabled
+    assert run(engine, "settings", "get", "labs.continuous_dictation").strip() == "false"
+print("Dictation recovery started off and toggled independently of continuous dictation.")
 
 run(engine, "settings", "set", "meetings.output_folder", work / "meetings")
 run(engine, "labs", "on", "meeting-import-cli")

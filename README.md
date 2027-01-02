@@ -117,6 +117,8 @@ Codex messages, Claude, Antigravity, hands-free, Grill me and annotated
 questions wait for the complete answer. Short replies and complex
 formatting may also wait. Only completed answers enter chat history.
 Streaming does not change the pause detector.
+See the [voice benchmarks and shipping decisions](docs/voice-benchmarks.md)
+for the Apple and Kanti comparison and the pause detection experiments.
 
 While dictating a reply, try “Continue”, “Repeat the last sentence” or
 “Stop reading”. These English commands control the player locally.

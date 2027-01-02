@@ -1,0 +1,173 @@
+--- a/src/dictation.rs
++++ b/src/dictation.rs
+@@ -15,6 +15,8 @@
+ pub(crate) mod config;
+ #[cfg(target_os = "macos")]
+ pub(crate) mod continuous;
++#[cfg(target_os = "macos")]
++pub(crate) mod flow_recovery;
+ #[cfg(target_os = "macos")]
+ pub(crate) mod voice_chat;
+ #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
+@@ -299,6 +301,8 @@
+ }
+ 
+ pub struct DictationClip {
++    #[cfg(target_os = "macos")]
++    pub(crate) recovery: Option<flow_recovery::Recovery>,
+     samples: Vec<f32>,
+     /// How many trailing samples were captured after the release. The stop
+     /// tone sounds during them, so the silence gate ignores them.
+@@ -360,6 +364,8 @@
+     fn from_pcm(samples: Vec<f32>) -> Self {
+         Self {
+             samples,
++            #[cfg(target_os = "macos")]
++            recovery: None,
+             tail_samples: 0,
+             press_samples: 0,
+             timeline: ClipTimeline::default(),
+@@ -1560,6 +1566,8 @@
+         let capture = recording.capture.take();
+         let samples = recording.finish(Some(ended_at + tail));
+         Finish::Transcribe(DictationClip {
++            #[cfg(target_os = "macos")]
++            recovery: None,
+             tail_samples: samples_for(kept_tail, PARAKEET_SAMPLE_RATE).min(samples.len()),
+             press_samples: samples_for(pre_press, PARAKEET_SAMPLE_RATE).min(samples.len()),
+             timeline,
+--- a/src/recognition/output.rs
++++ b/src/recognition/output.rs
+@@ -112,7 +112,7 @@
+         capture,
+         ended_at,
+         tail,
+-        target.may_retain_audio(),
++        target,
+         |clip, salvaged| {
+             let target = match target {
+                 TranscriptionTarget::Paste if salvaged => TranscriptionTarget::CopyOnlyPaste,
+@@ -149,14 +149,21 @@
+     capture: &DictationAudio,
+     ended_at: CaptureInstant,
+     tail: FinishTail,
+-    retain_diagnostics: bool,
++    target: TranscriptionTarget,
+     submit: impl FnOnce(DictationClip, bool) -> Result<DictationJobId, &'static str>,
+     device: &str,
+     events: &mut EventLog,
+     indicator: DictationSink<'_>,
+ ) -> Result<FinishResult> {
+-    let clip = match capture.finish_with_tail(ended_at, tail)? {
+-        Finish::Transcribe(clip) if !clip.is_near_silent() => clip,
++    let retain_diagnostics = target.may_retain_audio();
++    let ordinary = matches!(target, TranscriptionTarget::Paste | TranscriptionTarget::RawPaste);
++    let mut finish = capture.finish_with_tail(ended_at, tail)?;
++    let admitted = match &mut finish {
++        Finish::Transcribe(clip) => clip.admit_dictation(ordinary),
++        Finish::Discard => false,
++    };
++    let clip = match finish {
++        Finish::Transcribe(clip) if admitted => clip,
+         // The microphone failed first and the audio owner kept what it
+         // heard. Claim it now, under this capture's own target and context:
+         // a press after this finish makes its loss notification stale.
+--- a/src/recognition/capture_actions.rs
++++ b/src/recognition/capture_actions.rs
+@@ -208,12 +208,16 @@
+             stop_phrase,
+         )?,
+         Some(print) => {
+-            let retain_diagnostics = !print.is_translation();
++            let target = if print.is_translation() {
++                TranscriptionTarget::Translate
++            } else {
++                TranscriptionTarget::Print
++            };
+             finish_dictation_with(
+                 dictation,
+                 action_at,
+                 tail,
+-                retain_diagnostics,
++                target,
+                 // Narration lands on its screenshot either way, never pasted.
+                 |clip, _| worker.transcribe_printed(clip, print, raw, context.clone(), stop_phrase),
+                 device,
+--- a/src/recognition.rs
++++ b/src/recognition.rs
+@@ -2353,7 +2353,7 @@
+                 &input,
+                 released_at,
+                 FinishTail::After(Duration::ZERO),
+-                true,
++                TranscriptionTarget::Paste,
+                 |clip, salvaged| {
+                     submitted.push((clip.duration_ms(), salvaged));
+                     Ok(crate::parakeet::DictationJobId::for_test(1))
+--- a/src/parakeet.rs
++++ b/src/parakeet.rs
+@@ -87,6 +87,7 @@
+ pub use crate::dictation::modes::output::OutputTarget as TranscriptionTarget;
+ 
+ struct InferenceJob {
++    blank_retry: Option<crate::dictation::flow_recovery::BlankRetry>,
+     ticket: OutputTicket,
+     job_id: DictationJobId,
+     control: Arc<JobControl>,
+@@ -513,8 +514,12 @@
+         let (_, selection) = crate::app_settings::transcription_selection();
+         let language = selection.language.clone();
+         let submitted_at = Instant::now();
++        let recovery = clip.recovery.take();
++        if recovery.is_some() && selection.model != TranscriptionModelId::ParakeetUnifiedEnglish {
++            return Err("dictation model changed during recovery");
++        }
+         let audio_ms = clip.duration_ms();
+-        let send_gate = (matches!(target, TranscriptionTarget::Paste) && !state.continuous_requested
++        let send_gate = (recovery.is_none() && matches!(target, TranscriptionTarget::Paste) && !state.continuous_requested
+             && control.continuous.is_none() && state.started_by_shortcut && !pinned)
+             .then(|| {
+                 let released_at = released_at.unwrap_or_else(Instant::now);
+@@ -544,6 +549,7 @@
+             .filter(|chunks| chunks.reusable_for(&selection, &screen_terms, uses_terms));
+         let _capture = clip.take_capture_marker();
+         let samples = clip.into_transcription_samples();
++        let blank_retry = recovery.as_ref().and_then(|plan| plan.blank_retry(engine, &samples));
+         // Labs › Keep recordings, Labs › Paste dictation audio, and the
+         // retained diagnostic WAV all need this audio after the engine takes
+         // it, so its copy is made here, and only when one of them is on. Their
+@@ -577,9 +583,11 @@
+                 .map_err(|error| error.to_string())?;
+             crate::dictation::ocr_capture::with_ocr_prompt(capture_ocr.as_mut(), |ocr_prompt| {
+                 crate::dictation::vocabulary::for_capture(&screen_terms, || {
+-                    transcriber
+-                        .transcribe_with_language(samples)
+-                        .map(|mut heard| {
++                    let heard = match recovery {
++                        Some(plan) => plan.decode(samples, |audio| transcriber.transcribe_with_language(audio)),
++                        None => transcriber.transcribe_with_language(samples),
++                    };
++                    heard.map(|mut heard| {
+                             heard.ocr_prompt = ocr_prompt.map(str::to_owned);
+                             heard
+                         })
+@@ -615,6 +623,7 @@
+             self.event_sender.clone(),
+         );
+         match jobs.try_send(InferenceJob {
++            blank_retry,
+             ticket,
+             job_id,
+             control,
+@@ -999,7 +1008,10 @@
+             job.context.transcription_model = transcribed.model;
+             job.context.heard_language = transcribed.language;
+             ocr_prompt = transcribed.ocr_prompt;
+-            let raw = transcribed.text;
++            let raw = match job.blank_retry.take() {
++                Some(retry) => retry.finish(transcribed.text),
++                None => transcribed.text,
++            };
+             if job.control.continuous.is_some() {
+                 return raw;
+             }
