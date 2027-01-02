@@ -128,6 +128,9 @@ namespace Flow
             });
             attach.ToolTip = "For named Codex chats. Attach a locally edited PNG up to 1 MiB.";
             log.IsReadOnly = true;
+            // Only our fixed Copy / Read aloud actions are embedded controls.
+            // FormattedReply renders links and provider text as inert runs.
+            log.IsDocumentEnabled = true;
             log.IsUndoEnabled = false;
             redraw.Tick += delegate { RenderPreview(); };
             log.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;

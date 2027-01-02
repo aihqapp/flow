@@ -229,7 +229,7 @@ namespace Flow {
             return Required(result,"access_token");
         }
         internal Map Account() {
-            return (Map)Request(Api+"/drive/v3/about?fields=user(permissionId,emailAddress)")["user"];
+            return (Map)Request(Api+"/drive/v3/about?fields=user(permissionId,emailAddress,photoLink)")["user"];
         }
         internal SortedDictionary<string,string> List() {
             var current = ListNamed(Name);

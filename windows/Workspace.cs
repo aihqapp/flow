@@ -42,7 +42,15 @@ namespace Flow {
         Workspace() {
             syncView.Content=google;
             home=new HomePane(google);
-            home.ViewHistory=transforms.ViewHistory=()=>ShowVoicePane("history");
+            home.ViewHistory=()=>ShowVoicePane("history");
+            transforms.ViewHistory=()=>Open("home");
+            home.TransformPreview=text=>{
+                if(transforms.HasDraft && MessageBox.Show(this,"Replace your current transform draft with this preview?",
+                    "Open in Transforms",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+                if(switching) return;
+                Open("transforms");
+                transforms.OpenDraft(text);
+            };
             Width=Math.Min(1170,SystemParameters.WorkArea.Width);
             Height=Math.Min(840,SystemParameters.WorkArea.Height);
             MinWidth=Math.Min(960,Width); MinHeight=Math.Min(620,Height);
@@ -85,6 +93,7 @@ namespace Flow {
             if (!resume) Dispatcher.BeginInvoke(new Action(ask.Stop));
         }
         void Open(string mode) {
+            if(switching) return;
             bool chat = mode=="ask", settings=mode=="google", control=mode=="computer"||mode=="float";
             if (control && computer.IsFloating) { computer.Float(); return; }
             Title=chat?"Flow Ask":settings?"Flow Google sync":control?"Flow Computer Use":"Flow Home";
@@ -107,7 +116,11 @@ namespace Flow {
             string[] modes={"ask","computer","float","google","home","scratch","writing","transforms"};
             int index=args.Length==1 ? Array.IndexOf(modes,args[0]) : -1;
             if(index<0) return 2;
-            string identity=WindowsIdentity.GetCurrent().User.Value+"|"+AppDomain.CurrentDomain.BaseDirectory+"|"+Environment.GetEnvironmentVariable("FLOW_DATA_DIR");
+            string data=Environment.GetEnvironmentVariable("FLOW_DATA_DIR");
+            string engine=Environment.GetEnvironmentVariable("FLOW_ENGINE_DIR");
+            if(!String.IsNullOrEmpty(engine) && String.IsNullOrWhiteSpace(data)) return 2;
+            string identity=String.Join("|",WindowsIdentity.GetCurrent().User.Value,
+                AppDomain.CurrentDomain.BaseDirectory,data,engine);
             string name=@"Local\FlowWorkspace-"+BitConverter.ToString(SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes(identity)));
             var signals=Array.ConvertAll(modes,m=>new EventWaitHandle(false,EventResetMode.AutoReset,name+m));
             bool first;

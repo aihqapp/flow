@@ -62,6 +62,7 @@ namespace Flow {
         int generation;
         long? todayCount;
         RecentHistory snapshot;
+        internal Action<string> TransformPreview;
         internal RecentHistoryView() {
             search.MaxLength=160;
             search.IsUndoEnabled=false;
@@ -184,6 +185,20 @@ namespace Flow {
                     time.Width=78;
                     DockPanel.SetDock(time,Dock.Left);
                     row.Children.Add(time);
+                    if(TransformPreview!=null) {
+                        var edit=Kit.Btn("",delegate {
+                            if(owner!=null && owner.IsActive && snapshot!=null && snapshot.Items.Contains(item))
+                                TransformPreview(item.Item2);
+                        });
+                        edit.Content=HomePane.Icon("\uE771",14);
+                        edit.ToolTip="Open this preview in Transforms";
+                        AutomationProperties.SetName(edit,"Transform preview");
+                        edit.Padding=new Thickness(5,2,5,2);
+                        edit.MinHeight=24;
+                        edit.Background=edit.BorderBrush=System.Windows.Media.Brushes.Transparent;
+                        DockPanel.SetDock(edit,Dock.Right);
+                        row.Children.Add(edit);
+                    }
                     var text=HomePane.HomeText(item.Item2);
                     text.Foreground=Kit.Color("#242133");
                     row.Children.Add(text);

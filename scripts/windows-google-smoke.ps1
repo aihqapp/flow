@@ -7,6 +7,14 @@ $asm = [Reflection.Assembly]::LoadFile((Resolve-Path "$Layout/FlowWorkspace.exe"
 $drive = $asm.GetType('Flow.GoogleDrive',$true)
 $sync = $asm.GetType('Flow.GoogleSync',$true)
 $static = [Reflection.BindingFlags]'NonPublic,Static'
+$allowPhoto=$asm.GetType('Flow.GooglePane',$true).GetMethod('AllowedPhoto',$static)
+if(!$allowPhoto.Invoke($null,@('https://lh3.googleusercontent.com/avatar'))){throw 'Lost public thumbnail support'}
+foreach($url in 'http://lh3.googleusercontent.com/a','https://lh3.googleusercontent.com:443/a',
+    'https://user@lh3.googleusercontent.com/a','https://lh3.googleusercontent.com.invalid/a',
+    'https://test.invalid/a','https://%6ch3.googleusercontent.com/a','https://lh3.googleusercontent.com/a#fragment'){
+    if($allowPhoto.Invoke($null,@($url))){throw 'Invalid avatar origin accepted'}
+}
+'PASS restricted Google thumbnail origin'
 $private = [Reflection.BindingFlags]'NonPublic,Instance'
 $read = $drive.GetMethod('Read',$static)
 $grant = $asm.GetType('Flow.GooglePane',$true).GetMethod('CurrentGrant',$static)

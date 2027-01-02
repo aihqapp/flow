@@ -85,6 +85,7 @@ namespace Flow {
         readonly Button refresh;
         AccuracyWindow test;
         internal Action ViewHistory;
+        internal Action<string> TransformPreview { set { recent.TransformPreview=value; } }
 
         internal HomePane(GooglePane google) {
             this.google=google;

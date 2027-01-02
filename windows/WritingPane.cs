@@ -29,7 +29,7 @@ namespace Flow {
         readonly Border[] tiles=new Border[Styles.Length];
         readonly TextBlock[] checks=new TextBlock[Styles.Length];
         Map report, selected;
-        bool busy;
+        bool busy,rendering;
         string problem="";
 
         internal WritingPane() {
@@ -39,7 +39,7 @@ namespace Flow {
                 HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled
             };
             var header=new DockPanel();
-            var add=Kit.Btn("Add app or website rule",OpenRules);
+            var add=Kit.Btn("App and website rules",OpenRules);
             DockPanel.SetDock(add,Dock.Right);
             header.Children.Add(add);
             header.Children.Add(HomePane.Heading("Writing styles",22));
@@ -58,7 +58,8 @@ namespace Flow {
 
             var control=new DockPanel();
             AutomationProperties.SetName(enabled,"Default style");
-            enabled.Click+=delegate { Change(EnabledKey,enabled.IsChecked==true); };
+            enabled.Checked+=delegate { if(!rendering) Change(EnabledKey,true); };
+            enabled.Unchecked+=delegate { if(!rendering) Change(EnabledKey,false); };
             DockPanel.SetDock(enabled,Dock.Right);
             control.Children.Add(enabled);
             var text=new StackPanel();
@@ -77,7 +78,14 @@ namespace Flow {
             Render();
         }
 
-        static void OpenRules() { Workspace.ShowVoicePane("modes"); }
+        void OpenRules() {
+            if(Object.Equals(Bridge.Get(Setting("labs.modes_editor"),"value"),true)) {
+                Workspace.ShowVoicePane("modes");
+            } else if(MessageBox.Show(Window.GetWindow(this),
+                "Turn on Modes editor in Labs to edit app and website rules. Open Labs?",
+                "Writing styles",MessageBoxButton.YesNo,MessageBoxImage.Information,MessageBoxResult.No)==MessageBoxResult.Yes)
+                Workspace.ShowVoicePane("labs");
+        }
 
         void ArrangeColumns() {
             bool split=columns.ActualWidth>=520;
@@ -109,7 +117,7 @@ namespace Flow {
             };
             AutomationProperties.SetName(radio,name);
             AutomationProperties.SetHelpText(radio,Samples[index]);
-            radio.Click+=delegate { Change(ChoiceKey,name.ToLowerInvariant()); };
+            radio.Checked+=delegate { if(!rendering) Change(ChoiceKey,name.ToLowerInvariant()); };
             choices[index]=radio;
             tiles[index]=HomePane.Card(radio,new Thickness(11,10,11,10));
             tiles[index].Margin=new Thickness(4);
@@ -156,6 +164,11 @@ namespace Flow {
         }
 
         void Render() {
+            rendering=true;
+            try { RenderReport(); } finally { rendering=false; }
+        }
+
+        void RenderReport() {
             var styleFlag=Setting(EnabledKey);
             var styleChoice=Setting(ChoiceKey);
             var global=Bridge.Get(Setting(DefaultMode),"value") as Map;

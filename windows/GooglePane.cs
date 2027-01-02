@@ -75,13 +75,17 @@ namespace Flow {
             var connection=Section();
             var identity=new DockPanel {LastChildFill=true,Margin=new Thickness(0,0,0,9)};
             var icon=HomePane.Icon("\uE77B",19);
-            var avatar=HomePane.Card(icon,new Thickness(9,8,9,8));
+            avatarImage.Visibility=Visibility.Collapsed;
+            avatarImage.Clip=new System.Windows.Media.EllipseGeometry(new Point(12,12),12,12);
+            AvatarChanged+=image=>icon.Visibility=image==null?Visibility.Visible:Visibility.Collapsed;
+            var avatar=HomePane.Card(new Grid {Children={icon,avatarImage}},new Thickness(9,8,9,8));
             avatar.Background=Kit.Color("#EAE6FA");
             avatar.Margin=new Thickness(0,0,10,0);
             DockPanel.SetDock(avatar,Dock.Left);
             identity.Children.Add(avatar);
             var name=new StackPanel {VerticalAlignment=VerticalAlignment.Center};
             name.Children.Add(HomePane.Heading("Google account",14));
+            name.Children.Add(identityLabel);
             name.Children.Add(account);
             identity.Children.Add(name);
             connection.Children.Add(identity);
@@ -97,7 +101,7 @@ namespace Flow {
             connection.Children.Add(new ScrollViewer { Content=status, VerticalScrollBarVisibility=ScrollBarVisibility.Auto, MaxHeight=120 });
 
             var settings=Section("Optional preference sync");
-            settings.Children.Add(HomePane.HomeText("Sign-in and connection checks have read-only access. Enable sync to exchange settings with your other linked devices.",13));
+            settings.Children.Add(HomePane.HomeText("Sign-in and connection checks leave your Drive app data unchanged. Enable sync to exchange settings with your other linked devices.",13));
             settings.Children.Add(remember);
             sync=Kit.Btn("Enable sync",EnableSync,true);
             library=Kit.Btn("Synced prompts and usage",Library);
@@ -187,6 +191,7 @@ namespace Flow {
                 status.Text="Check Windows Credential Manager and close any other syncing workspace before retrying.";
                 linked=true;
             }
+            if(!linked && work==null) ClearIdentity();
             login.IsEnabled=!isolated&&!linked&&work==null;
             check.IsEnabled=!isolated&&work==null&&!syncing;
             logout.IsEnabled=linked&&work==null;
@@ -206,10 +211,11 @@ namespace Flow {
             syncing=false;
             if(work!=null) work.Cancel();
         }
-        internal void CloseWorkspace() { closing=true; Stop(); }
+        internal void CloseWorkspace() { closing=true; Stop(); ClearIdentity(); }
         void SignOut() {
             Stop();
             verified=null;
+            ClearIdentity();
             try { Exclusive(()=>{ Save(ResumeKey,new Map()); ResetUsageOwner(); GoogleVault.SignOut(); }); status.Text="Signed out. Local and cloud preferences were kept."; }
             catch(Exception) { status.Text="Could not remove the login. Retry after any current sync finishes."; }
             RefreshLink();
@@ -237,11 +243,12 @@ namespace Flow {
             RefreshLink();
             var stop=work.Token;
             bool updated=false;
-            if(!write) status.Text=path==null ? "Checking read-only access…" : "Finish sign-in in your browser…";
+            if(!write) status.Text=path==null ? "Checking Google Drive…" : "Finish sign-in in your browser…";
             try {
                 string result=null;
                 await Task.Run(()=>Exclusive(()=>result=Run(path,write,stop)));
                 stop.ThrowIfCancellationRequested();
+                if(result!=null) PresentIdentity();
                 updated=write && result!=null;
                 if(result!=null) status.Text=result+" · "+DateTime.Now.ToShortTimeString();
                 else if(deferred) status.Text="Sync resumed. Waiting for the next remote check.";
@@ -270,15 +277,18 @@ namespace Flow {
             using(var hash=SHA256.Create()) return BitConverter.ToString(hash.ComputeHash(
                 Encoding.UTF8.GetBytes(((Map)session["client"])["client_id"]+"|"+session["account"])));
         }
-        static GoogleDrive Connect(Map session,CancellationToken stop) {
+        GoogleDrive Connect(Map session,CancellationToken stop) {
             var drive=new GoogleDrive(stop);
             drive.Connect((Map)session["client"]);
-            var id=GoogleDrive.Required(drive.Account(),"permissionId");
+            var profile=drive.Account();
+            var id=GoogleDrive.Required(profile,"permissionId");
             if(session.ContainsKey("account") && id!=(string)session["account"])
                 throw new SyncError("Google account mismatch. Sign out and reconnect.");
             session["account"]=id;
             stop.ThrowIfCancellationRequested();
             GoogleVault.Save(session);
+            verifiedEmail=Bridge.Text(profile,"emailAddress");
+            verifiedLink=Bridge.Text(profile,"photoLink");
             return drive;
         }
         string Run(string path,bool write,CancellationToken stop) {

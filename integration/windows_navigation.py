@@ -15,6 +15,23 @@ def stage(dest: Path) -> None:
     Settings,"""),
         ],
         "rune_ui.rs": [
+            ("pub(crate) fn show(ui: &mut Ui, destination: Destination, tx: &mut Tx) {",
+             """pub(crate) fn show(ui: &mut Ui, destination: Destination, tx: &mut Tx) {
+    let _ = show_checked(ui, destination, tx);
+}
+
+pub(crate) fn show_checked(ui: &mut Ui, destination: Destination, tx: &mut Tx) -> bool {"""),
+            ("    if pane.shown(ui) {\n        ui.select_pane(pane, tx);\n    }\n    match destination {",
+             """    if !pane.shown(ui) { return false; }
+    ui.select_pane(pane, tx);
+    match destination {"""),
+            ("            scrawl::routing_rules::open(ui);\n        }\n        _ => {}\n    }\n}",
+             """            scrawl::routing_rules::open(ui);
+        }
+        _ => {}
+    }
+    ui.pane == pane && !ui.labs_open
+}"""),
             ("pub(crate) enum Destination {", """pub(crate) enum Destination {
     Output,
     Labs,
@@ -29,10 +46,25 @@ def stage(dest: Path) -> None:
         Destination::Labs => {
             ui.close_dialogs();
             labs::open(ui, tx);
-            return;
+            return ui.labs_open;
         }"""),
         ],
         "windows/rune.rs": [
+            ("    let settings = launch.settings;", """    let settings = launch.settings;
+    FLOW_HOME_READY.store(settings_error.is_none(), Ordering::Release);"""),
+            ("""        window.update(move |ui, tx| {
+            crate::rune_ui::show(ui, crate::rune_ui::destination(pane), tx);
+        });
+        Ok(())""", """        let (sender, reply) = mpsc::sync_channel(1);
+        window.update(move |ui, tx| {
+            let selected = crate::rune_ui::show_checked(ui, crate::rune_ui::destination(pane), tx);
+            let _ = sender.send(selected);
+        });
+        match reply.recv_timeout(Duration::from_secs(5)) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ControlError::new("unsupported", "This pane is not available")),
+            Err(_) => Err(ControlError::new("unavailable", "The window did not answer")),
+        }"""),
             ("let tray = match added_tray {", """// Never replace onboarding, a settings load error or an explicit hidden launch.
     let start_hidden = start_hidden
         || (added_tray.is_ok() && settings_error.is_none() && Workspace::welcome());

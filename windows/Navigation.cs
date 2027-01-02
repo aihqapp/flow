@@ -22,18 +22,20 @@ namespace Flow {
         bool compact=Kit.Load("CompactSidebar")=="on";
         Button compactButton;
         int navigation;
+        bool switching;
         static readonly string[] nativePanes={"settings","models","history","meetings","output","labs","whats-new","modes"};
 
         // The bundled client talks to the existing owner-only host pipe. Never
         // fall back to a global executable or accept a free-form argument.
         internal static async void ShowVoicePane(string pane) {
             var window=Application.Current.MainWindow as Workspace;
-            if (window==null || !nativePanes.Contains(pane)) return;
+            if (window==null || window.switching || !nativePanes.Contains(pane)) return;
             if (!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("FLOW_DATA_DIR")) &&
                 String.IsNullOrEmpty(Environment.GetEnvironmentVariable("FLOW_ENGINE_DIR"))) {
                 Kit.ShowError("Voice settings need a matching test voice host."); return;
             }
             if (window.computer.IsFloating) { window.computer.Float(); return; }
+            window.switching=true;
             int turn=++window.navigation;
             if(window.view.Content==window.ask) window.ask.Stop();
             if(window.view.Content==window.computer) window.computer.Stop();
@@ -49,9 +51,10 @@ namespace Flow {
                     }
                 } catch(Exception) { return false; }
             });
+            window.switching=false;
             if(turn!=window.navigation || !window.IsVisible) return;
             if(opened) window.WindowState=WindowState.Minimized;
-            else Kit.ShowError("Could not open this screen. Check that Flow Voice is running and try again.");
+            else Kit.ShowError("This screen is unavailable. Check that Flow Voice is running and the feature is allowed.");
         }
         void AddRoute(string id,string label,string symbol,Action route) {
             var glyph=Kit.Label(symbol,16);
@@ -139,6 +142,15 @@ namespace Flow {
             AddRoute("google","Google sync","\uE895",()=>Open("google"));
             AddRoute("labs","Labs","\uE9D9",()=>ShowVoicePane("labs"));
             AddRoute("whats-new","What's new","\uE8F1",()=>ShowVoicePane("whats-new"));
+            var accountRow=(StackPanel)destinations["google"].Content;
+            var photo=new Image {Width=19,Height=19,Margin=new Thickness(0,0,9,0),
+                Clip=new EllipseGeometry(new Point(9.5,9.5),9.5,9.5),Visibility=Visibility.Collapsed};
+            accountRow.Children.Insert(1,photo);
+            google.AvatarChanged+=image=>{
+                photo.Source=image;
+                photo.Visibility=image==null?Visibility.Collapsed:Visibility.Visible;
+                accountRow.Children[0].Visibility=image==null?Visibility.Visible:Visibility.Collapsed;
+            };
             var lower=new StackPanel();
             lower.Children.Add(footer);
             var tools=new DockPanel {Margin=new Thickness(0,8,0,0)};

@@ -115,4 +115,8 @@ $log.SelectAll()
 if ($log.Selection.Text.Contains('streaming') -or !$log.Selection.Text.Contains('Capture text') -or
     !$log.Selection.Text.Contains('next answer') -or $log.Document.Blocks.Count -ne 4) { throw 'Incorrect chat continuation' }
 if ($ask.GetField('spoken',$flags).GetValue($pane) -cne 'next answer') { throw 'Playback retained stale text' }
+if (!$log.IsReadOnly -or !$log.IsDocumentEnabled) {throw 'Answer actions must work in a read-only transcript'}
+$heading=$log.Document.Blocks.LastBlock.Blocks.FirstBlock.Inlines.FirstInline.Child
+$copy=@($heading.Children | Where-Object { $_.Content -eq 'Copy' })
+if($copy.Count -ne 1 -or !$copy[0].IsEnabled){throw 'Copy action unavailable'}
 'PASS formatted Ask, selection, table alignment, speech filtering, inert links, passage tracking, preview and continuation'

@@ -44,11 +44,12 @@ pub(crate) enum Workspace {
     Google,
 }
 
+static FLOW_HOME_READY: AtomicBool = AtomicBool::new(false);
+
 impl Workspace {
     fn welcome() -> bool {
         // A custom engine must never accidentally open the regular workspace.
-        (std::env::var_os("FLOW_ENGINE_DIR").is_none()
-            || std::env::var_os("FLOW_DATA_DIR").is_some_and(|v| !v.is_empty()))
+        FLOW_HOME_READY.load(Ordering::Acquire)
             && crate::desktop::onboarding::completion_recorded()
             && Self::Home.launch().is_ok()
     }
@@ -57,6 +58,11 @@ impl Workspace {
         use std::os::windows::fs::MetadataExt;
         use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
+        if std::env::var_os("FLOW_ENGINE_DIR").is_some()
+            && std::env::var_os("FLOW_DATA_DIR").is_none_or(|v| v.is_empty())
+        {
+            return Err(std::io::Error::other("Missing matching Flow data directory"));
+        }
         let exe = std::env::current_exe()?.with_file_name("FlowWorkspace.exe");
         let info = exe.symlink_metadata()?;
         if !info.is_file() || info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {

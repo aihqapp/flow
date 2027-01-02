@@ -97,7 +97,7 @@ namespace Flow
                 var run = new Run();
                 if (m.Groups["link"].Success) {
                     run.Text = m.Groups["label"].Value;
-                    run.Foreground = Brushes.DarkSlateBlue;
+                    run.Foreground = Kit.Highlight;
                     run.FontWeight = FontWeights.Medium;
                 } else if (m.Groups["escape"].Success) {
                     run.Text = m.Value.Substring(1);
@@ -154,7 +154,7 @@ namespace Flow
             string[] rules = Cells(lines[i+1]), cells = Cells(lines[i]);
             if (rules.Length == 0 || rules.Length > 16 || cells.Length != rules.Length ||
                 !rules.All(x => Separator.IsMatch(x))) return false;
-            var table = new Table { CellSpacing = 1, Background = Brushes.Gainsboro, Margin = new Thickness(0,6,0,8) };
+            var table = new Table { CellSpacing = 1, Background = Kit.Edge, Margin = new Thickness(0,6,0,8) };
             var group = new TableRowGroup();
             table.RowGroups.Add(group);
             Content.Blocks.Add(table);
@@ -242,7 +242,7 @@ namespace Flow
                     p.Margin = new Thickness(0,9,0,4);
                     value = ClosingHeading.Replace(value.Substring(heading.Length), "");
                 } else if (Divider.IsMatch(value)) {
-                    p.BorderBrush = Brushes.Gainsboro;
+                    p.BorderBrush = Kit.Edge;
                     p.BorderThickness = new Thickness(0,1,0,0);
                     p.FontSize = 1;
                     continue;
@@ -251,10 +251,10 @@ namespace Flow
                     string mark = item.Groups["mark"].Value;
                     p.Margin = new Thickness(24 + Math.Min(item.Groups["indent"].Length / 2, 5)*20,2,0,2);
                     p.TextIndent = -20;
-                    p.Inlines.Add(new Run(mark.Length == 1 ? "•  " : mark + "  ") { Foreground = Brushes.SlateGray });
+                    p.Inlines.Add(new Run(mark.Length == 1 ? "•  " : mark + "  ") { Foreground = Kit.Muted });
                     value = line.Substring(item.Length);
                 } else if (value.StartsWith("> ")) {
-                    p.BorderBrush = Brushes.SlateGray;
+                    p.BorderBrush = Kit.Muted;
                     p.BorderThickness = new Thickness(3,0,0,0);
                     p.Padding = new Thickness(10,0,0,0);
                     value = value.Substring(2);

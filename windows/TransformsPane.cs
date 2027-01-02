@@ -94,12 +94,12 @@ namespace Flow
                 Child = new StackPanel { Children = { previewHeading, preview, actions } }
             };
 
-            var history = Kit.Btn("Show History actions", delegate { if (ViewHistory != null) ViewHistory(); });
+            var history = Kit.Btn("View recent dictations", delegate { if (ViewHistory != null) ViewHistory(); });
             history.Margin = new Thickness(0, 8, 0, 0);
             history.HorizontalAlignment = HorizontalAlignment.Left;
             var historyActions = new StackPanel {
                 Margin = new Thickness(0, 16, 0, 0),
-                Children = { Caption("Open a dictation in Transforms from History."), history }
+                Children = { Caption("Choose the transform icon beside a recent preview on Home."), history }
             };
             Loaded += delegate {
                 historyActions.Visibility = ViewHistory == null ? Visibility.Collapsed : Visibility.Visible;
@@ -260,9 +260,12 @@ namespace Flow
             source.Focus();
         }
 
+        internal bool HasDraft { get { return source.Text.Length>0 || custom.Text.Length>0; } }
+
         internal void OpenDraft(string text)
         {
             lowercase.IsChecked = true;
+            ReplaceDraft(custom, "");
             ReplaceDraft(source, text ?? "");
         }
 
