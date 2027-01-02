@@ -23,7 +23,7 @@ fn controller(mut replies: Vec<Value>) -> (tempfile::TempDir, std::path::PathBuf
     super::super::tests::install_controller(&path, &mut replies);
     #[cfg(unix)]
     {
-        let mut script = String::from("#!/bin/sh\nset -eu\n");
+        let mut script = String::from("set -eu\n");
         for (i, reply) in replies.iter_mut().enumerate() {
             reply["id"] = json!(i + 1);
             if reply.get("ok").is_none() {
@@ -33,9 +33,7 @@ fn controller(mut replies: Vec<Value>) -> (tempfile::TempDir, std::path::PathBuf
                 "IFS= read -r request\nprintf '%s\\n' \"$request\" >> \"$0.requests\"\nprintf '%s\\n' '{reply}'\n"
             );
         }
-        fs::write(&path, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        super::super::tests::install_controller(&path, &script);
     }
     (dir, path)
 }

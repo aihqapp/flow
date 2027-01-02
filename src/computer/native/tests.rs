@@ -22,6 +22,34 @@ fn replies() -> Vec<Value> {
     ]
 }
 
+#[cfg(unix)]
+pub(super) fn install_controller(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let script = format!("#!/bin/sh\nif [ \"$1\" = --probe ]; then exit 0; fi\n{body}");
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+
+    // A concurrent fork may still hold our writable descriptor until exec.
+    // Probe before opening a session. Never replay a protocol request.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match std::process::Command::new(path).arg("--probe").spawn() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => {
+                assert!(result.unwrap().wait().unwrap().success());
+                break;
+            }
+        }
+    }
+}
+
 struct Fixture {
     _dir: TempDir,
     executable: PathBuf,
@@ -40,7 +68,7 @@ impl Fixture {
         install_controller(&executable, &mut replies);
         #[cfg(unix)]
         {
-            let mut script = String::from("#!/bin/sh\nset -e\n");
+            let mut script = String::from("set -e\n");
             for (index, reply) in replies.iter_mut().enumerate() {
                 reply["id"] = json!(index + 1);
                 if reply["ok"].is_null() {
@@ -54,9 +82,7 @@ printf '%s\n' '{reply}'
                 ));
             }
             script.push_str("IFS= read -r line\nexit 1\n");
-            fs::write(&executable, script).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+            install_controller(&executable, &script);
         }
         Self {
             _dir: dir,
