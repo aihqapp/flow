@@ -1,14 +1,14 @@
 ﻿# Run in a fresh PowerShell process. Target only the bundled workspace launched here.
-param([Parameter(Mandatory)][string]$Layout,[switch]$WpfDestination,[switch]$LiveCodexWorkflow)
+param([Parameter(Mandatory)][string]$Layout,[switch]$WpfDestination,[switch]$LiveCodexWorkflow,[switch]$LiveCodexBoard)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $bin = (Resolve-Path -LiteralPath $Layout).Path
 $base = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $qa = Join-Path $base ("Flow café " + [guid]::NewGuid())
 $p = $null
-if ($LiveCodexWorkflow) {
-    # Only the fixed text instruction below may leave the fixture. Stop
-    # before image tests and do not send editor contents or window titles.
+if ($LiveCodexWorkflow -or $LiveCodexBoard) {
+    # Text-only workflow and painted-board sharing are separate opt-ins.
+    if ($LiveCodexWorkflow -and $LiveCodexBoard) { throw 'Run each live fixture separately' }
     $cliHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
     $cliBin = Split-Path (Get-Command codex.exe -CommandType Application | Select-Object -First 1).Source
 }
@@ -138,7 +138,7 @@ class Demo {
         if($LASTEXITCODE){ throw 'Compilation failed' }
         $children+=Start-Process -FilePath "$qa\Fixture$item.exe" -ArgumentList $item -PassThru
     }
-    if ($LiveCodexWorkflow) {
+    if ($LiveCodexWorkflow -or $LiveCodexBoard) {
         $env:APPDATA="$qa\AppData\Roaming"
         $env:LOCALAPPDATA="$qa\AppData\Local"
         $start=[Diagnostics.ProcessStartInfo]::new("$bin\FlowWorkspace.exe","computer")
@@ -165,6 +165,10 @@ class Demo {
     $item=$items.FindItemByProperty($null,[Windows.Automation.AutomationElement]::NameProperty,'Windows apps')
     $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     $m.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
+    if ($LiveCodexBoard) {
+        & "$PSScriptRoot/windows-live-board.ps1" -Board $children[2] -Destination $children[1]
+        return
+    }
     Select-Fixture $children[0] 1
     Select-Fixture $children[1] 2
     function Read-Changes { [IO.File]::ReadAllText("$qa/Message.txt") }
@@ -346,6 +350,21 @@ class Demo {
     Press-Control Stop
     Wait-Until { Find-Control Stopped } 'stop named app'
     'PASS direct named app selection without prior window selection'
+    Focus-Fixture $p
+    Set-Field 'Computer instruction' 'Switch to app FixtureDraft then list controls in it then switch to app FixtureMessage then list controls in it then go back'
+    $send=Find-Control Send
+    $send.SetFocus()
+    if(!$send.Current.HasKeyboardFocus -or [DesktopFixture]::GetForegroundWindow() -ne $p.MainWindowHandle) {throw 'Expected multi-app command focus'}
+    Set-Content "$qa/running" 'yes'
+    [System.Windows.Forms.SendKeys]::SendWait(' ')
+    Wait-Until { Find-Control 'Workflow complete' } 'named multi-app sequence'
+    Remove-Item -LiteralPath "$qa/running"
+    $completed=Read-Result
+    if (($completed -split 'In front').Count -ne 4 -or !$completed.Contains('Edit · Draft') -or !$completed.Contains('Edit · Message') -or
+        [DesktopFixture]::GetForegroundWindow() -ne $children[0].MainWindowHandle) {throw 'Incomplete multi-app workflow'}
+    Press-Control Stop
+    Wait-Until { Find-Control Stopped } 'stop multi-app task'
+    'PASS named multi-app sequence, contextual inspection and return'
 } finally {
     if ($p -and !$p.HasExited) {
         $p.Refresh()

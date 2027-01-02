@@ -10,28 +10,41 @@ namespace Flow {
     public sealed partial class ComputerPane {
         string lastWorkflow;
         Step lastVerified;
+        DesktopWindow backWindow, navigationWindow;
+        readonly List<DesktopWindow> provisionalWindows = new List<DesktopWindow>();
+
+        void DiscardProvisionalWindows() {
+            foreach (var window in provisionalWindows) window.Dispose();
+            provisionalWindows.Clear();
+        }
+
+        void RememberNavigation(DesktopWindow window) {
+            if (navigationWindow == window) return;
+            backWindow = navigationWindow;
+            navigationWindow = window;
+        }
         const int MaxSteps = 32;
         sealed class Step {
-            internal string Verb, Label, Destination;
+            internal string Verb, Label, Destination, NamedApp;
             internal DesktopWindow Window, To;
             public override string ToString() {
                 return Verb + " " + Label + " · " + Window.Description +
                     (To == null ? "" : " → replace " + Destination + " · " + To.Description);
             }
         }
-        Step ParseStep(string line) {
+        static Step ParseStep(string line, DesktopWindow[] selected) {
             if (String.IsNullOrWhiteSpace(line) || line.Length > 512 || NativeControls.Sensitive(line)) return null;
             var match = Instruction(line.Trim(), @"\A(?:(focus|maximize|restore|read|list controls in|show controls in)(?: window)?|(?:find|where is) (.{1,150}?) in(?: window)?|copy (.{1,150}?) from(?: window)?) ([1-8])(?: to (.{1,150}?) in(?: window)? ([1-8]))?\z");
             if (!match.Success) return null;
             var g = match.Groups;
             int n = int.Parse(g[4].Value);
-            if (n > windows.Items.Count || g[3].Success != g[6].Success) return null;
-            var step = new Step { Window = (DesktopWindow)windows.Items[n-1], Verb = g[1].Value.ToLowerInvariant() };
+            if (n > selected.Length || g[3].Success != g[6].Success) return null;
+            var step = new Step { Window = selected[n-1], Verb = g[1].Value.ToLowerInvariant() };
             if (g[2].Success) { step.Verb = "find"; step.Label = g[2].Value; }
             if (g[3].Success) {
                 int dst = int.Parse(g[6].Value);
-                if (n == dst || dst > windows.Items.Count) return null;
-                step.To = (DesktopWindow)windows.Items[dst-1];
+                if (n == dst || dst > selected.Length) return null;
+                step.To = selected[dst-1];
                 step.Verb = "copy";
                 step.Label = g[3].Value;
                 step.Destination = g[5].Value;
@@ -40,11 +53,10 @@ namespace Flow {
         }
         // Resolve names only against the user's selected windows. Neither
         // titles nor the remembered operation are sent to a provider.
-        DesktopWindow Referent(string name, DesktopWindow previous) {
+        DesktopWindow Referent(string name, DesktopWindow previous, DesktopWindow[] selected) {
             string key = name.Trim().ToLowerInvariant();
-            var selected = windows.Items.Cast<DesktopWindow>().ToArray();
-            if (key == "it" || key == "that window" || key == "that app")
-                return previous;
+            if (key == "it" || key == "that window" || key == "that app" || key == "there")
+                return previous!=null && selected.Contains(previous) && previous.Valid() ? previous : null;
             if (key == "this window" || key == "this app") return windows.SelectedItem as DesktopWindow;
             if (key == "the other window" || key == "the other app" || key == "the other one")
                 return selected.Length == 2 && previous != null && selected.Contains(previous) && previous.Valid() ?
@@ -57,16 +69,30 @@ namespace Flow {
                     index = Array.IndexOf("zero one two three four five six seven eight".Split(' '),number);
                 return index > 0 && index <= selected.Length ? selected[index-1] : null;
             }
+            if(key.StartsWith("app ",StringComparison.Ordinal)) name=key.Substring(4);
             var named = selected.Where(w => String.Equals(w.AppName, name, StringComparison.OrdinalIgnoreCase)).ToArray();
             return named.Length == 1 ? named[0] : null;
         }
-        Step LocalStep(string line, Step previous) {
+        static string[] Clauses(string command) {
+            return System.Text.RegularExpressions.Regex.Split(command.Trim().TrimEnd('.', '?', '!'),
+                @",?\s+(?:and )?then\s+|\r?\n",System.Text.RegularExpressions.RegexOptions.IgnoreCase |
+                System.Text.RegularExpressions.RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100));
+        }
+        static string NamedFocus(string line) {
+            var match=Instruction(line.Trim(),@"\A(?:now,? )?(?:please )?(?:switch to|focus) app ([\p{L}\p{N}_-]{1,80})\z");
+            return match.Success && !NativeControls.Sensitive(match.Groups[1].Value) ? match.Groups[1].Value : null;
+        }
+        Step LocalStep(string line, Step previous,DesktopWindow back,DesktopWindow[] selected) {
             if (line.Length > 512 || NativeControls.Sensitive(line)) return null;
-            var exact = ParseStep(line);
+            var exact = ParseStep(line,selected);
             if (exact != null) return exact;
-            var match = Instruction(line.Trim(), @"\A(?:please )?(focus|switch to|maximize|maximise|restore|read|list controls in|show controls in|do the same in|do the same with) (.+)\z");
+            if(Instruction(line.Trim(),@"\A(?:now,? )?(?:please )?(?:go|switch) back\z").Success) {
+                if(back==null || !back.Valid() || !selected.Contains(back)) return null;
+                return new Step {Window=back,Verb="focus"};
+            }
+            var match = Instruction(line.Trim(), @"\A(?:now,? )?(?:please )?(focus|switch to|maximize|maximise|restore|read|list controls in|show controls in|do the same in|do the same with) (.+)\z");
             if (!match.Success) return null;
-            var target = Referent(match.Groups[2].Value, previous == null ? null : previous.Window);
+            var target = Referent(match.Groups[2].Value, previous == null ? null : previous.Window,selected);
             if (target == null) return null;
             string verb = match.Groups[1].Value.ToLowerInvariant();
             if (verb.StartsWith("do the same",StringComparison.Ordinal)) {
@@ -84,8 +110,8 @@ namespace Flow {
             command = command.TrimEnd('.', '?', '!');
             if (command.StartsWith("set ",StringComparison.OrdinalIgnoreCase)) return false;
             if (IsFloating && Instruction(command,@"\A(?:read(?: window| screen)?|what do you see|(?:show|list) controls)\z").Success) {
-                var selected=windows.SelectedItem as DesktopWindow;
-                StartWorkflow(new [] { new Step { Window=selected,
+                var activeWindow=windows.SelectedItem as DesktopWindow;
+                StartWorkflow(new [] { new Step { Window=activeWindow,
                     Verb=command.EndsWith("controls",StringComparison.OrdinalIgnoreCase)?"list controls in":"read" } }, question);
                 return true;
             }
@@ -100,24 +126,77 @@ namespace Flow {
                     String.Join("\n",targets.Select(t=>t.Description)), "Run workflow", run);
                 return true;
             }
-            string[] lines = System.Text.RegularExpressions.Regex.Split(command, @"(?i),?\s+(?:and )?then\s+|\r?\n");
+            string[] lines = Clauses(command);
+            if(lines.Length>MaxSteps) { DesktopClarify("Use up to 32 supported steps."); return true; }
             var steps = new List<Step>();
             var previous = lastVerified;
-            if (lines.Length <= MaxSteps) foreach (string line in lines) {
-                previous = LocalStep(line, previous);
-                steps.Add(previous);
+            var back=backWindow;
+            var navigation=navigationWindow;
+            var selected=windows.Items.Cast<DesktopWindow>().ToList();
+            var pending=new List<DesktopWindow>();
+            var stamp=DesktopWindow.LastInput();
+            try {
+                foreach (string line in lines) {
+                    // Only a direct, affirmative focus request can expand scope.
+                    // Do not change focus until every clause has resolved.
+                    string app=IsFloating && !question ? NamedFocus(line) : null;
+                    Step next;
+                    if(app==null) next=LocalStep(line,previous,back,selected.ToArray());
+                    else {
+                        if(!stamp.HasValue) throw new InvalidOperationException();
+                        string identity;
+                        var handle=DesktopWindow.ResolveNamed(app,stamp.Value,out identity);
+                        var target=selected.FirstOrDefault(w=>w.Handle==handle);
+                        if(target==null) {
+                            if(selected.Count>=8) throw new InvalidOperationException();
+                            target=new DesktopWindow(handle,selected.Count+1,identity);
+                            pending.Add(target);
+                            selected.Add(target);
+                        }
+                        next=new Step {Verb="focus",Window=target,NamedApp=app};
+                    }
+                    if (next != null && navigation != next.Window) {
+                        back = navigation;
+                        navigation = next.Window;
+                    }
+                    previous=next;
+                    steps.Add(next);
+                    if(next==null) break;
+                }
+            } catch(Exception) {
+                foreach (var w in pending) w.Dispose();
+                if(!stamp.HasValue || stamp!=DesktopWindow.LastInput() || !VisibleSession())
+                    DesktopEnd("Input changed. Workflow stopped.");
+                else DesktopClarify("Use Add window for an unavailable or ambiguous app, or check the full instruction.");
+                return true;
             }
-            if (lines.Length == 1) {
-                var one = steps[0];
-                if (one==null && Instruction(command,@"\A(?:do the same|focus|maximize|restore|switch to)\b").Success) {
-                    DesktopEnd("Target unclear");
-                    Reply("Use a window number or a unique selected app name. To repeat a task, complete a step first.");
+            try {
+                if (lines.Length == 1) {
+                    var one = steps[0];
+                    if (one==null && Instruction(command,@"\A(?:do the same|focus|maximize|restore|switch to|go back)\b").Success) {
+                        DesktopEnd("Target unclear");
+                        Reply("Use a window number or a unique selected app name. To repeat a task, complete a step first.");
+                        return true;
+                    }
+                    if (one == null || (one.To != null && !IsFloating)) return false;
+                }
+                if (!stamp.HasValue || stamp != DesktopWindow.LastInput() || !VisibleSession()) {
+                    DesktopEnd("Input changed. Workflow stopped."); return true;
+                }
+                if (pending.Count > 0 && steps.Any(s => s != null && s.To != null)) {
+                    DesktopClarify("Add the windows before requesting a field transfer.");
                     return true;
                 }
-                if (one == null || (one.To != null && !IsFloating)) return false;
+                provisionalWindows.AddRange(pending);
+                pending.Clear();
+                StartWorkflow(steps.ToArray(), question, workflowInput: stamp);
+                return true;
+            } catch {
+                DesktopEnd(Lost);
+                return true;
+            } finally {
+                foreach (var w in pending) w.Dispose();
             }
-            StartWorkflow(steps.ToArray(), question);
-            return true;
         }
         // Search only the selected windows, then revisit the sole match.
         // No value is read back or button invoked to resolve a reference.
@@ -136,6 +215,7 @@ namespace Flow {
                     if (matches.Length!=1 || matches[0].Key!=evidence.Key || matches[0].Context!=evidence.Context ||
                         matches[0].State!=evidence.State) { DesktopEnd(Lost); return; }
                     lastWorkflow=w+" · "+matches[0]+" · In front";
+                    RememberNavigation(w);
                     lastVerified=new Step { Window=w, Verb="focus" };
                     DesktopEnd("Workflow complete");
                     Reply(lastWorkflow);
@@ -188,7 +268,8 @@ namespace Flow {
                 var values = Bridge.Get(item,"steps") as object[];
                 Reset("Cannot plan this task. Check the Codex selection and sign-in.");
                 if (Bridge.Text(item,"event") == "workflow" && values != null) {
-                    var steps = values.Select(value => ParseStep(value as string)).ToArray();
+                    var selected = windows.Items.Cast<DesktopWindow>().ToArray();
+                    var steps = values.Select(value => ParseStep(value as string, selected)).ToArray();
                     // Never delegate a change of scope to a provider. Automatic
                     // floating proposals can only rearrange explicitly numbered
                     // windows. Image data and reads still require plan review.
@@ -197,14 +278,16 @@ namespace Flow {
                     if (routine && (!sent.HasValue || sent!=DesktopWindow.LastInput())) {
                         DesktopEnd("Input changed. Workflow stopped."); return;
                     }
-                    StartWorkflow(steps,!routine,source);
+                    StartWorkflow(steps,!routine,source,sent);
                 }
             }, error => { if (turn == stamp) Reset(error ?? "No plan returned."); });
         }
-        void StartWorkflow(Step[] steps, bool review, DesktopWindow source = null) {
+        void StartWorkflow(Step[] steps, bool review, DesktopWindow source = null, uint? workflowInput = null) {
             if (steps.Length == 0 || steps.Length > MaxSteps || steps.Any(s => s == null) || steps.Take(steps.Length-1).Any(s => s.To != null)) {
                 response.Clear();
-                DesktopEnd("Use up to 32 supported steps with selected windows. A transfer must come last.");
+                const string unsupported = "Use up to 32 supported steps with selected windows. A transfer must come last.";
+                if (IsFloating) DesktopClarify(unsupported);
+                else DesktopEnd(unsupported);
                 return;
             }
             // Refuse the whole proposal before any earlier step can change
@@ -212,15 +295,17 @@ namespace Flow {
             Func<bool> valid = () => (source == null || source.Valid()) &&
                 steps.All(s => s.Window.Valid() && (s.To == null || s.To.Valid()));
             if (!valid()) { DesktopEnd(Lost); return; }
+            bool direct = IsFloating && !review;
+            uint? initialInput = direct ? workflowInput ?? DesktopWindow.LastInput() : null;
             Action run = delegate {
                 if (!valid()) { DesktopEnd(Lost); return; }
                 response.Clear();
                 input.Clear();
                 lastWorkflow = null;
                 lastVerified = null;
-                RunSteps(steps, 0, DesktopWindow.LastInput(), new List<string>());
+                RunSteps(steps, 0, direct ? initialInput : DesktopWindow.LastInput(), new List<string>());
             };
-            if (IsFloating && !review) run();
+            if (direct) RunWithSpeechInterruption(run);
             else ReviewDesktop("Run these steps in order? A field replacement needs separate confirmation.\n\n" +
                 String.Join("\n", steps.Select((s,i) => (i+1) + ". " + s)), "Run workflow", run);
         }
@@ -236,11 +321,12 @@ namespace Flow {
             }
             var step = steps[index];
             var w = step.Window;
-            windows.SelectedItem = w;
+            if(step.NamedApp!=null && !w.StillNamed(step.NamedApp,stamp.Value)) { DesktopEnd(Lost); return; }
+            if (!provisionalWindows.Contains(w)) windows.SelectedItem = w;
             response.Text = lastWorkflow ?? "";
             OnWindow(w, active => {
                 Func<bool> live = () => active() && stamp == DesktopWindow.LastInput();
-                if (!live()) throw new InvalidOperationException();
+                if (!live() || (step.NamedApp!=null && !w.StillNamed(step.NamedApp,stamp.Value))) throw new InvalidOperationException();
                 switch (step.Verb) {
                     case "focus": return "In front";
                     case "maximize": case "restore": return ResizeWindow(w.Handle, step.Verb == "maximize", live);
@@ -250,6 +336,14 @@ namespace Flow {
                 }
             }, result => {
                 if (stamp != DesktopWindow.LastInput()) { DesktopEnd("Input changed. Workflow stopped."); return; }
+                if (provisionalWindows.Contains(w)) {
+                    if (step.Verb != "focus" || !w.Current() || !w.StillNamed(step.NamedApp, stamp.Value)) {
+                        DesktopEnd(Lost); return;
+                    }
+                    windows.Items.Add(w);
+                    provisionalWindows.Remove(w);
+                    windows.SelectedItem = w;
+                }
                 if (step.To != null) {
                     if (String.IsNullOrWhiteSpace(result) || result.Length > 4096) { DesktopEnd("Source unavailable."); return; }
                     windows.SelectedItem = step.To;
@@ -262,6 +356,8 @@ namespace Flow {
                                     outcome => {
                                         if (outcome.StartsWith("Verified Edit",StringComparison.Ordinal)) {
                                             completed.Add(step.To + " · " + outcome);
+                                            RememberNavigation(step.Window);
+                                            RememberNavigation(step.To);
                                             lastVerified = new Step { Verb="focus",Window=step.To };
                                             lastWorkflow = String.Join("\n",completed);
                                             DesktopEnd("Workflow complete");
@@ -273,6 +369,7 @@ namespace Flow {
                     return;
                 }
                 completed.Add(w + " · " + result);
+                RememberNavigation(w);
                 lastVerified = step;
                 lastWorkflow = String.Join("\n",completed);
                 RunSteps(steps, index+1, stamp, completed);

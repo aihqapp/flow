@@ -44,6 +44,7 @@ namespace Flow
         readonly TextBlock status = Kit.Label("", 14, true);
         readonly TextBlock guide = Kit.Label("", 13);
         readonly TextBlock shortcut = Kit.Label("", 13, true);
+        readonly TextBlock interruptionStatus = Kit.Label("", 13, true);
         public void ShowShortcut(bool armed)
         {
             shortcut.Text = armed ? "Stop anywhere · Ctrl+Shift+F11" : "Global stop unavailable · Use Stop or focus Flow and press Esc";
@@ -60,7 +61,9 @@ namespace Flow
         readonly WrapPanel decisions = new WrapPanel();
         readonly Button start, speak, submit;
         Window floating;
-        Session helper, recording;
+        Session helper, recording, speechWatch;
+        bool watchingSpeech, speechWatchReady;
+        Action afterSpeechWatch;
         ComputerTarget target;
         Stage stage;
         string token, goal, controller;
@@ -135,15 +138,26 @@ namespace Flow
             status.TextWrapping = TextWrapping.Wrap;
             status.Margin = new Thickness(0, 4, 0, 6);
             Add(status, Dock.Top);
-            speak = Kit.Btn("Talk", () => Talk(false));
+            interruptionStatus.TextWrapping = TextWrapping.Wrap;
+            Add(interruptionStatus, Dock.Top);
+            speak = Kit.Btn("Talk", delegate {
+                if (CanInterrupt()) InterruptWorkflow();
+                else Talk(false);
+            });
             submit = Kit.Btn("Send", SendInput, true);
-            read.Unchecked += delegate { if (speaking) Silence(); };
+            read.Unchecked += delegate {
+                if (!speaking) return;
+                Silence();
+                ListenAgain(true);
+            };
             panel.IsVisibleChanged += delegate { VisibilityChanged(); };
             handsFree.Checked += delegate {
                 var owner = Window.GetWindow(panel);
                 if (recording != null || !VisibleSession() ||
                     MessageBox.Show(owner, "Flow will keep listening between turns, including when another app is in front. " +
                         "Speech is automatically submitted as instructions or answers. In AI browser mode your selected planner can receive these words. " +
+                        "During a floating Windows apps workflow, Flow uses local microphone levels to stop work when you start speaking. " +
+                        "If speech interruption becomes unavailable, Flow stops the workflow so you can check the app. " +
                         "Stop, minimize or uncheck Hands-free to end listening.", "Enable hands-free Computer Use?",
                         MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes ||
                     !VisibleSession() || handsFree.IsChecked != true) {
@@ -155,12 +169,21 @@ namespace Flow
             };
             handsFree.Unchecked += delegate {
                 voiceConsent = false;
+                if (watchingSpeech && CanInterrupt()) InterruptWorkflow();
+                else StopSpeechWatch();
                 if (recording != null) Silence();
             };
             Add(new WrapPanel { Children = { submit, speak, handsFree, read } }, Dock.Bottom);
             input.MinHeight = 50;
             input.MaxHeight = 85;
             input.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            input.TextChanged += delegate {
+                // A typed correction takes ownership of the draft. Invalidate
+                // the audio callback before it can append or submit anything.
+                if (input.Text.Length != 0 && (speaking || watchingSpeech || afterSpeechWatch != null ||
+                    (voiceConsent && recording != null)))
+                    Silence();
+            };
             input.PreviewKeyDown += (s, e) => {
                 if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None) {
                     e.Handled = true;
@@ -232,6 +255,10 @@ namespace Flow
 
         void Change(Stage next, string message)
         {
+            if (next != Stage.Working) {
+                afterSpeechWatch = null;
+                StopSpeechWatch();
+            }
             stage = next;
             status.Text = message;
             decisions.Children.Clear();
@@ -239,15 +266,17 @@ namespace Flow
             mode.IsEnabled = next == Stage.Idle && recording == null;
             desktopBar.IsEnabled = mode.IsEnabled;
             input.IsEnabled = submit.IsEnabled = editable && recording == null;
-            speak.IsEnabled = editable;
-            speak.Content = recording == null ? "Talk" : "Finish voice";
+            speak.IsEnabled = editable || CanInterrupt();
+            speak.Content = CanInterrupt() ? "Interrupt" : recording == null ? "Talk" : "Finish voice";
             submit.Content = next == Stage.Paused ? "Replan" : "Send";
         }
 
         void Silence()
         {
             audio++;
-            if (speaking) Voice.Stop();
+            afterSpeechWatch = null;
+            StopSpeechWatch();
+            if (speaking) { Voice.Stop(); speak.Content = "Talk"; }
             speaking = false;
             if (recording != null) {
                 recording.Cancel();
@@ -255,11 +284,95 @@ namespace Flow
             }
         }
 
+        bool CanInterrupt()
+        {
+            return Apps && IsFloating && stage == Stage.Working;
+        }
+
+        bool SpeechWatchAllowed(bool visible)
+        {
+            return visible && CanInterrupt() && voiceConsent && handsFree.IsChecked == true &&
+                !speaking && recording == null && input.Text.Length == 0;
+        }
+
+        void RunWithSpeechInterruption(Action run)
+        {
+            if (!voiceConsent || handsFree.IsChecked != true) { run(); return; }
+            if (!VisibleSession() || speaking || recording != null || input.Text.Length != 0) {
+                DesktopEnd("Finish the current input before starting this workflow.");
+                return;
+            }
+            Change(Stage.Working, "Preparing workflow…");
+            if (speechWatch != null) { DesktopEnd("Microphone is closing. Send the instruction again."); return; }
+            watchingSpeech = true;
+            interruptionStatus.Text = "Starting microphone for speech interruption…";
+            speechWatch = Voice.WatchSpeech(delegate {
+                if (!watchingSpeech || speechWatchReady || !SpeechWatchAllowed(VisibleSession())) return;
+                speechWatchReady = true;
+                interruptionStatus.Text = "Microphone on · Speak to interrupt";
+                run();
+            }, delegate {
+                if (watchingSpeech && speechWatchReady && SpeechWatchAllowed(VisibleSession()))
+                    InterruptWorkflow();
+            }, failure => {
+                speechWatch = null;
+                var next = afterSpeechWatch;
+                afterSpeechWatch = null;
+                if (watchingSpeech) {
+                    watchingSpeech = speechWatchReady = false;
+                    interruptionStatus.Text = "";
+                    if (CanInterrupt() && VisibleSession()) {
+                        InterruptWorkflow();
+                        status.Text = (failure ?? "Speech interruption ended.") +
+                            " Workflow stopped. Check the app and type a correction or choose Talk.";
+                    }
+                }
+                if (next != null && VisibleSession()) next();
+            });
+        }
+
+        void StopSpeechWatch()
+        {
+            if (!watchingSpeech) return;
+            watchingSpeech = speechWatchReady = false;
+            interruptionStatus.Text = "";
+            if (speechWatch != null) speechWatch.Cancel();
+        }
+
+        void InterruptWorkflow()
+        {
+            if (!CanInterrupt() || !VisibleSession()) return;
+            // Drop queued work and outstanding review callbacks. Keep
+            // selected identities, but never infer an effect from a cancelled
+            // operation or let "repeat" target it.
+            InvalidateDesktop();
+            lastVerified = null;
+            backWindow = null;
+            StopSpeechWatch();
+            voiceConsent = false;
+            handsFree.IsChecked = false;
+            if (helper != null) helper.Cancel();
+            Reset("Interrupted. Check the app before continuing. Type a correction or choose Talk.");
+            response.Clear();
+            input.Clear();
+            input.Focus();
+        }
+
+        void DesktopClarify(string message)
+        {
+            DesktopEnd(message);
+            // Only ordinary, recoverable clarifications can start another
+            // turn. Never rearm for takeover, an uncertain effect or Stop.
+            if (IsFloating && VisibleSession() && voiceConsent && handsFree.IsChecked == true)
+                Reply(message);
+        }
+
         void Cancel()
         {
             ClearDesktop();
-            handsFree.IsChecked = false;
             Silence();
+            voiceConsent = false;
+            handsFree.IsChecked = false;
             if (helper != null) helper.Cancel();
             if (stage != Stage.Idle) response.Clear();
             Reset("Stopped");
@@ -285,12 +398,19 @@ namespace Flow
         {
             response.Text = text;
             response.ScrollToHome();
+            StopSpeechWatch();
+            if (speechWatch != null) {
+                afterSpeechWatch = () => Reply(text);
+                return;
+            }
             if (read.IsChecked != true || String.IsNullOrWhiteSpace(text)) { ListenAgain(false); return; }
             int current = ++audio;
             speaking = true;
+            speak.Content = "Talk instead";
             Voice.Speak(text, delegate {
                 if (audio != current) return;
                 speaking = false;
+                speak.Content = "Talk";
                 ListenAgain(true);
             });
         }
@@ -306,29 +426,44 @@ namespace Flow
             status.Text = stage == Stage.Idle ? "Ready" : "Enter new instructions";
         }
 
+        bool VoiceCommand(string text, bool automatic)
+        {
+            string command = text.Trim().TrimEnd('.', '!', '?').ToLowerInvariant();
+            if (command == "stop" || command == "cancel") { Cancel(); return true; }
+            if (automatic && (command == "pause listening" || command == "stop listening")) {
+                voiceConsent = false;
+                handsFree.IsChecked = false;
+                status.Text = "Listening paused. Choose Hands-free to resume.";
+                return true;
+            }
+            if (command != "finish") return false;
+            if (stage == Stage.Question) Answer("Finish"); else Cancel();
+            return true;
+        }
+
         void Talk(bool afterPlayback)
         {
             if (!VisibleSession()) return;
             if (recording != null) { recording.Finish(); return; }
             afterPlayback |= speaking;
             Silence();
+            if (speechWatch != null) {
+                afterSpeechWatch = () => Talk(afterPlayback);
+                return;
+            }
             int current = audio;
-            status.Text = "Listening…";
-            input.IsEnabled = submit.IsEnabled = mode.IsEnabled = false;
+            bool automatic = voiceConsent && handsFree.IsChecked == true;
+            status.Text = automatic ? "Listening… Type to interrupt." : "Listening…";
+            input.IsEnabled = automatic;
+            submit.IsEnabled = mode.IsEnabled = false;
             desktopBar.IsEnabled = false;
             speak.Content = "Finish voice";
-            bool automatic = voiceConsent && handsFree.IsChecked == true;
             handsFree.IsEnabled = automatic;
             recording = Voice.Record(automatic, text => {
                 if (audio != current) return;
                 RestoreInput();
                 if (!VisibleSession() || (automatic && !voiceConsent)) return;
-                string command = text.Trim().TrimEnd('.', '!', '?').ToLowerInvariant();
-                if (command == "stop" || command == "cancel") { Cancel(); return; }
-                if (command == "finish") {
-                    if (stage == Stage.Question) Answer("Finish"); else Cancel();
-                    return;
-                }
+                if (VoiceCommand(text, automatic)) return;
                 bool empty = input.Text.Length == 0;
                 input.AppendText((empty ? "" : " ") + text);
                 if (empty && automatic && voiceConsent && VisibleSession()) SendInput();
@@ -346,6 +481,10 @@ namespace Flow
             if (!submit.IsEnabled || text.Length == 0) return;
             Silence();
             input.Clear();
+            if (Apps && IsFloating && String.Equals(text.TrimEnd('.', '!', '?'), "finish", StringComparison.OrdinalIgnoreCase)) {
+                Cancel();
+                return;
+            }
             if (Apps) { DesktopCommand(text); return; }
             if (stage == Stage.Question) { Answer(text); return; }
             if (stage == Stage.Paused) {

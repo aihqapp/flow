@@ -1,4 +1,4 @@
-# Synthetic aggregate maps only. No network, registry or user profile.
+# Synthetic maps and disposable history only. No network or personal profile.
 param([Parameter(Mandatory)][string]$Layout)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName PresentationCore,PresentationFramework,WindowsBase
@@ -47,3 +47,72 @@ if($script:scores.Count -ne 1 -or $script:scores[0] -ne 98){throw 'Wrong final s
 $local['accuracy']=$read.Invoke($null,@('{"percent":98,"measuredAt":1742340000000}'))
 if($summary.Invoke($null,@($local,40,$false))[5] -notlike '*98%*'){throw 'Missing previous score'}
 'PASS accuracy reference, empty audio, edits, normalization, retry, final-only save and previous score'
+
+$recent=$asm.GetType('Flow.RecentHistory',$true)
+$decode=$recent.GetMethod('Decode',$static)
+$private='{"enabled":true,"entries":[{"at":1,"text":"sk-abcdefghijklmno"},{"at":2,"text":"Blue\n  caf\u00e9"}]}'
+$view=$decode.Invoke($null,@($private))
+if($view.Items.Count -ne 1 -or $view.Items[0].Item2 -cne ("Blue caf"+[char]233)){throw 'Sensitive preview or whitespace normalization failure'}
+if($decode.Invoke($null,@($private.Replace('true','false'))).Items.Count){throw 'Disabled snapshot displayed'}
+
+$hostPath=(Resolve-Path -LiteralPath "$Layout/FlowVoice.exe").Path
+$base=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$dir=Join-Path $base ("Flow home "+[guid]::NewGuid())
+function Read-HomeReport([string]$command) {
+    $start=[Diagnostics.ProcessStartInfo]::new($hostPath,$command)
+    $start.UseShellExecute=$false
+    $start.CreateNoWindow=$true
+    $start.RedirectStandardOutput=$true
+    $start.RedirectStandardError=$true
+    $start.StandardOutputEncoding=[Text.Encoding]::UTF8
+    $start.EnvironmentVariables['FLOW_ENGINE_DIR']="$dir/engine"
+    $start.EnvironmentVariables['FLOW_DATA_DIR']="$dir/data"
+    $p=[Diagnostics.Process]::Start($start)
+    try {
+        $reply=$p.StandardOutput.ReadToEndAsync()
+        $p.BeginErrorReadLine()
+        if(!$p.WaitForExit(10000) -or $p.ExitCode -ne 0){throw 'Home report unavailable'}
+        $reply.Result
+    } finally {
+        if(!$p.HasExited){$p.Kill();$p.WaitForExit()}
+        $p.Dispose()
+    }
+}
+try {
+    $null=New-Item -ItemType Directory -Path $dir
+    $empty=Read-HomeReport 'flow-recent'
+    if($decode.Invoke($null,@($empty)).Items.Count -or !(Test-Path "$dir/engine")){throw 'Expected empty profile'}
+    $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $entries=foreach($i in 1..10) {
+        $time=if($i -eq 8){1}else{$now}
+        $text=if($i -eq 10){'password hidden'}elseif($i -eq 9){'cancelled'}elseif($i -eq 8){'expired'}else{"cafe $i "+('x'*200)}
+        @{id=$i;timestamp_ms=$time;kind='dictation';cancelled=($i -eq 9);final_text=$text;raw_text='hidden-original';application='hidden-app';audio_ms=500}
+    }
+    $entries+=@(
+        @{id=11;timestamp_ms=$now;kind='dictation';final_text=('boundary-draft '+('x'*141)+' gsk_fixtureonlytoken');raw_text='ordinary raw';application='editor'},
+        @{id=12;timestamp_ms=$now;kind='dictation';final_text='protected-draft';raw_text='ordinary raw';application='B i t w a r d e n.exe'},
+        @{id=13;timestamp_ms=$now;kind='dictation';final_text='raw-draft';raw_text=(('x'*170)+' verification code');application='editor'}
+    )
+    # Filtered-only dates cannot consume any of the four daily groups.
+    $entries+=foreach($offset in 1..6) {
+        $time=([DateTimeOffset]([DateTime]::Today.AddDays(-$offset).AddHours(12))).ToUnixTimeMilliseconds()
+        $text=if($offset -le 2){"filtered-draft $offset"}else{"Earlier fixture $offset"}
+        $app=if($offset -le 2){'Bitwarden'}else{'editor'}
+        @{id=(13+$offset);timestamp_ms=$time;kind='dictation';final_text=$text;raw_text='ordinary raw';application=$app}
+    }
+    $json=@{version=1;next_id=20;entries=$entries}|ConvertTo-Json -Depth 5 -Compress
+    [IO.File]::WriteAllText("$dir/engine/history.json",$json)
+    $report=Read-HomeReport 'flow-recent'
+    $view=$decode.Invoke($null,@($report))
+    if($report -match 'expired|cancelled|hidden|password|boundary-draft|protected-draft|raw-draft|filtered-draft|Earlier fixture 6' -or
+        $view.Items.Count -ne 8 -or $view.Items[7].Item2 -ne 'Earlier fixture 5' -or
+        $view.Items[0].Item2 -notlike 'cafe 7 *' -or $view.Items[0].Item2.Length -ne 160){throw 'Unexpected retained previews'}
+    if((Read-HomeReport 'flow-usage 0 0') -match 'cafe|expired|cancelled|hidden|password'){throw 'Text leaked into usage'}
+    [IO.File]::WriteAllText("$dir/engine/settings.json",'{"history_retention":"off"}')
+    $off=Read-HomeReport 'flow-recent'
+    if($decode.Invoke($null,@($off)).Enabled -or $off -match 'cafe|expired|cancelled|hidden|password'){throw 'History off leaked previews'}
+    'PASS local-only history, disabled retention, sensitive and cancelled text, expiry, order and preview limits'
+} finally {
+    if((Resolve-Path -LiteralPath $dir).Path -ne $dir -or [IO.Path]::GetDirectoryName($dir) -ne $base.TrimEnd('\')){throw 'Unexpected fixture directory'}
+    Remove-Item -LiteralPath $dir -Recurse
+}

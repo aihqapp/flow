@@ -28,6 +28,33 @@ def main(folder: Path, expected: str):
     state = next(json.loads(line) for line in reversed(recent) if json.loads(line)["kind"] == "state")
     if state.get("device") != "Audio fixture" or state["state"] != "listening":
         raise RuntimeError("The host did not report synthetic input")
+    # The watcher must never return a transcription or leave the mic occupied.
+    for cancel in (True, False):
+        start = time.monotonic()
+        with subprocess.Popen(
+            [folder / "flow.exe", "desktop"], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8",
+        ) as proc:
+            proc.stdin.write('{"op":"watchspeech"}\n')
+            if cancel:
+                proc.stdin.write('{"op":"cancel"}\n')
+            proc.stdin.flush()
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                raise
+            events = [json.loads(line) for line in proc.stdout]
+            sequence = ["cancelled"] if cancel else ["ready", "speech", "closed"]
+            if proc.returncode or events != [{"event": name} for name in sequence]:
+                raise RuntimeError("Unexpected speech interruption events")
+            status = subprocess.run(
+                [folder / "FlowVoice.exe", "status", "--json"], check=True,
+                capture_output=True, timeout=10,
+            )
+            if json.loads(status.stdout)["capture"]["state"] != "idle":
+                raise RuntimeError("Speech watcher retained the microphone")
+            print(f"PASS microphone released, cancel={cancel}, {time.monotonic()-start:.2f}s")
     for follow_up in (False, True):
         start = time.monotonic()
         with subprocess.Popen(

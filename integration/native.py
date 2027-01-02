@@ -1,5 +1,6 @@
 """Stage the pinned voice host without touching a user installation."""
 
+import os
 from pathlib import Path
 import re
 import shutil
@@ -32,6 +33,8 @@ def windows(dest):
     subprocess.run(
         ["git", "apply", "--no-index", "--whitespace=error", "-"],
         input=b"".join(styles),
+        # Prevent Git from silently filtering paths relative to a parent checkout.
+        env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(dest.resolve().parent)),
         cwd=dest,
         check=True,
     )
@@ -69,6 +72,8 @@ def windows(dest):
     subprocess.run(
         ["git", "apply", "--no-index", "--whitespace=error", "-"],
         input=Path("integration/media.patch").read_bytes().replace(b"\r\n", b"\n"),
+        # Prevent Git from silently filtering paths relative to a parent checkout.
+        env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(dest.resolve().parent)),
         cwd=dest,
         check=True,
     )
@@ -175,6 +180,8 @@ def stage(dest):
     subprocess.run(
         ["git", "apply", "--no-index", "--whitespace=error", "-"],
         input=patch,
+        # Prevent Git from silently filtering paths relative to a parent checkout.
+        env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(dest.resolve().parent)),
         cwd=dest,
         check=True,
     )

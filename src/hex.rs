@@ -284,6 +284,28 @@ impl Hex {
         after_playback: bool,
         listening: impl FnOnce() -> Result<bool>,
     ) -> Result<Option<Recording>> {
+        let source = if after_playback {
+            "Flow Voice follow-up"
+        } else {
+            "Flow"
+        };
+        self.start_capture("/dictations", source, listening)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn start_watch_if(
+        &self,
+        listening: impl FnOnce() -> Result<bool>,
+    ) -> Result<Option<Recording>> {
+        self.start_capture("/dictations/watch-speech", "Flow speech watch", listening)
+    }
+
+    fn start_capture(
+        &self,
+        route: &str,
+        source: &str,
+        listening: impl FnOnce() -> Result<bool>,
+    ) -> Result<Option<Recording>> {
         ensure!(
             self.status()?.service_capture,
             "This Flow engine does not offer desktop microphone capture"
@@ -294,15 +316,9 @@ impl Hex {
         if !listening()? {
             return Ok(None);
         }
-        // Keep the playback boundary across all attempts at the same reply.
-        let source = if after_playback {
-            "Flow Voice follow-up"
-        } else {
-            "Flow"
-        };
         let response = self
             .agent
-            .post(format!("{}/dictations", self.base))
+            .post(format!("{}{route}", self.base))
             .header("Authorization", &self.bearer)
             .header("Content-Type", "application/json")
             .send_json(serde_json::json!({"source":source}));

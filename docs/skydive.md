@@ -80,6 +80,17 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**Windows 0.1.26 development build.** The floating fixture switched to
+a named WinForms app, inspected its controls, switched to a named WPF
+app, inspected that app and returned to the first window. A separate
+live Codex run proposed a search for the middle word in a painted heading
+and a switch to the destination. The reviewed plan passed local OCR and
+foreground checks without changing the destination. Another live test
+passed text planning and a separately approved two-app transfer. These
+were synthetic fixtures. Next verify spoken interruption with physical
+input during a long operation and the Calculator-to-Notes session.
+No new Mac session was run on this machine.
+
 **Windows 0.1.23.** The standalone WinForms fixture passed edit, read,
 toggle, selection, stale state, replay, cancellation and password rejection
 after requesting activation when shown. It still requires the fixture's

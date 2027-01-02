@@ -9,7 +9,7 @@ using Map = System.Collections.Generic.Dictionary<string,object>;
 
 namespace Flow {
     internal sealed partial class GoogleSync {
-        // Reuse the aggregate-only host boundary. Never read History text into WPF.
+        // This report contains counters only. Local previews use a separate path.
         internal static Map HomeUsage(Map state,out int speed) {
             // Settings requires the listener. Keep totals available when
             // stopped without guessing the user's typing speed.
@@ -30,6 +30,7 @@ namespace Flow {
         // This device's local counters are independent of every Google account.
         // Hold a separate mutex while waiting for the host so sync can continue.
         internal Map LocalCounts(out int speed) {
+            RecentHistory.RequireProfile();
             const string key="home-counts-v1";
             using(var mutex=new Mutex(false,LockName+"-home")) {
                 try { if(!mutex.WaitOne(0)) throw new InvalidOperationException(); }
@@ -62,6 +63,7 @@ namespace Flow {
         readonly GooglePane google;
         readonly DispatcherTimer timer=new DispatcherTimer {Interval=TimeSpan.FromMinutes(1)};
         readonly StackPanel local=new StackPanel(), account=new StackPanel();
+        readonly RecentHistoryView recent=new RecentHistoryView();
         readonly TextBlock status=Kit.Label("");
         readonly Button refresh;
         AccuracyWindow test;
@@ -70,7 +72,7 @@ namespace Flow {
             VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
             var panel=new StackPanel {Margin=new Thickness(16)};
             Content=panel;
-            refresh=Kit.Btn("Refresh usage",Refresh);
+            refresh=Kit.Btn("Refresh usage",delegate { Refresh(); recent.Reload(); });
             panel.Children.Add(Kit.Row(Kit.Label("Dictation overview",24,true),refresh));
             panel.Children.Add(status);
             var lab=new CheckBox {Content="Voice accuracy lab on this PC",Margin=new Thickness(4),
@@ -91,11 +93,12 @@ namespace Flow {
             panel.Children.Add(Kit.Row(lab,start));
             panel.Children.Add(local);
             panel.Children.Add(account);
+            panel.Children.Add(recent);
             panel.Children.Add(Kit.Label("Home counts completed dictations from retained History when it refreshes. Turning History off pauses new counts. Encrypted totals stay on this PC after History expires."));
             panel.Children.Add(Kit.Label("Google sync separately combines totals across devices. The two views overlap. Neither includes recordings or transcript text."));
             Loaded+=delegate { Refresh(); timer.Start(); };
             Unloaded+=delegate { timer.Stop(); if(test!=null && test.IsVisible) test.Close(); local.Children.Clear(); account.Children.Clear(); };
-            timer.Tick+=delegate { Refresh(); };
+            timer.Tick+=delegate { Refresh(); recent.Reload(); };
             google.TotalsUpdated+=delegate { if(IsLoaded && test==null) Refresh(); };
         }
         static string Duration(long ms) {

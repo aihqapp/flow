@@ -43,14 +43,16 @@ namespace Flow
             worker.SetApartmentState(ApartmentState.STA);
             worker.Start();
         }
-        void InvalidateDesktop() {
+        void InvalidateDesktop(bool discardProvisional = true) {
             generation++;
+            if (discardProvisional) DiscardProvisionalWindows();
             if (desktopTimer != null) { desktopTimer.Stop(); desktopTimer = null; }
         }
         void ClearDesktop() {
             InvalidateDesktop();
             lastWorkflow = null;
             lastVerified = null;
+            backWindow = navigationWindow = null;
             foreach (DesktopWindow window in windows.Items) window.Dispose();
             windows.Items.Clear();
             if (Apps) {
@@ -94,6 +96,7 @@ namespace Flow
                     }
                     windows.SelectedItem = selected;
                     lastVerified = null;
+                    RememberNavigation(selected);
                     DesktopEnd("Added " + selected + ". Return to Flow to choose a task.");
                 } catch (Exception) { DesktopEnd(Lost); }
             });
@@ -122,7 +125,7 @@ namespace Flow
 
         // Do not block the dispatcher or queue work behind a stalled provider.
         void OnWindow<T>(DesktopWindow window, Func<Func<bool>, T> work, Action<T> done, bool writing=false, uint? workflowInput=null) {
-            InvalidateDesktop();
+            InvalidateDesktop(false);
             if (!VisibleSession() || !window.Valid()) { DesktopEnd(Lost); return; }
             if (Volatile.Read(ref desktopBusy) != 0) { DesktopEnd("Waiting for the previous app to respond."); return; }
             if (writing && !workflowInput.HasValue) {
@@ -141,7 +144,7 @@ namespace Flow
                     DesktopEnd("Input changed. Workflow stopped."); return;
                 }
                 if (!window.Current()) return;
-                InvalidateDesktop();
+                InvalidateDesktop(false);
                 if (Interlocked.CompareExchange(ref desktopBusy, 1, 0) != 0) {
                     DesktopEnd("Waiting for the previous app to respond."); return;
                 }
@@ -168,7 +171,7 @@ namespace Flow
                     finally { Interlocked.Exchange(ref desktopBusy, 0); }
                     Dispatcher.BeginInvoke(new Action(delegate {
                         if (generation != stamp || !VisibleSession()) return;
-                        InvalidateDesktop();
+                        InvalidateDesktop(false);
                         if (error != null || !window.Current()) { DesktopEnd(error ?? failed); return; }
                         done(result);
                     }));
@@ -228,54 +231,13 @@ namespace Flow
         static Match Instruction(string input, string pattern) {
             return Regex.Match(input, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
         }
-        void FocusNamedApp(string app) {
-            Silence();
-            InvalidateDesktop();
-            response.Clear();
-            lastWorkflow=null;
-            lastVerified=null;
-            var stamp=DesktopWindow.LastInput();
-            if(!stamp.HasValue || windows.Items.Count>=8 || NativeControls.Sensitive(app)) {
-                DesktopEnd("Choose one eligible window or clear the current selection."); return;
-            }
-            try {
-                string identity;
-                int pid;
-                var hwnd=DesktopWindow.FocusNamed(app,stamp.Value,out identity,out pid);
-                Change(Stage.Working,"Checking the foreground window…");
-                var watch=Stopwatch.StartNew();
-                Tick(delegate {
-                    if (!VisibleSession() || stamp!=DesktopWindow.LastInput() || watch.ElapsedMilliseconds>3000) {
-                        DesktopEnd(Lost); return;
-                    }
-                    if(DesktopWindow.GetForegroundWindow()!=hwnd) return;
-                    try {
-                        if(NativeControls.Identify(hwnd,pid)!=identity) throw new InvalidOperationException();
-                        var target=windows.Items.Cast<DesktopWindow>().FirstOrDefault(w=>w.Handle==hwnd);
-                        if(target==null) {
-                            target=new DesktopWindow(hwnd,windows.Items.Count+1);
-                            windows.Items.Add(target);
-                        }
-                        if(!target.Current()) throw new InvalidOperationException();
-                        windows.SelectedItem=target;
-                        input.Clear();
-                        lastVerified=new Step {Window=target,Verb="focus"};
-                        lastWorkflow=target+" · In front";
-                        DesktopEnd("Workflow complete");
-                        Reply(lastWorkflow);
-                    } catch(Exception) { DesktopEnd(Lost); }
-                });
-            } catch(Exception) { DesktopEnd("Use Add window for an unavailable or ambiguous app."); }
-        }
         void DesktopCommand(string command) {
             if (!Apps || !VisibleSession() || stage != Stage.Idle) return;
-            if(IsFloating) {
-                var named=Instruction(command.Trim(),@"\A(?:switch to|focus) app ([\p{L}\p{N}_-]{1,80})\z");
-                if(named.Success) { FocusNamedApp(named.Groups[1].Value); return; }
-            }
+            if (command.Length > 4096) { DesktopClarify("Use at most 4,096 characters."); return; }
             var window = windows.SelectedItem as DesktopWindow;
-            if (window == null) { status.Text = "Add a window first."; return; }
-            if (command.Length > 4096) { status.Text = "Use at most 4,096 characters."; return; }
+            if (window == null && !(IsFloating && NamedFocus(Clauses(command)[0])!=null)) {
+                DesktopClarify("Add a window first."); return;
+            }
             Silence();
             response.Clear();
             if (TryWorkflow(command)) return;
@@ -288,7 +250,7 @@ namespace Flow
             bool vision = find.Success || Instruction(command, @"^(?:read(?: window| screen)?|what do you see\??)$").Success;
             bool list = Instruction(command, @"^(?:show|list) controls$").Success;
             if (!vision && !list && !edit.Success && !click.Success) {
-                status.Text = "Try Read window, Show controls, Click, Set or Copy."; return;
+                DesktopClarify("Try Read window, Show controls, Click, Set or Copy."); return;
             }
             ReviewDesktop("Switch to " + window.Description + " and " + (vision ? "read visible text locally?" : "inspect its controls?") +
                 "\n\n" + command, "Switch and inspect", delegate {
@@ -300,8 +262,7 @@ namespace Flow
                                 String.Join("\n", items.Select(c => c.Kind + " · " + c.Label));
                         }, text => {
                             DesktopEnd("Local inspection");
-                            response.Text = text;
-                            response.ScrollToHome();
+                            Reply(text);
                         });
                     } else if (edit.Success) ReviewWrite(window, edit.Groups[1].Value, edit.Groups[2].Value, "");
                     else {

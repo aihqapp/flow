@@ -1,0 +1,73 @@
+# Windows PowerShell -STA. Never show the pane or start a helper or microphone.
+param([Parameter(Mandatory)][string]$Layout)
+$ErrorActionPreference='Stop'
+$env:FLOW_DATA_DIR=[IO.Path]::GetTempPath()
+Add-Type -AssemblyName PresentationCore,PresentationFramework,WindowsBase
+$assembly=[Reflection.Assembly]::LoadFile((Resolve-Path "$Layout/FlowWorkspace.exe").Path)
+$type=$assembly.GetType('Flow.ComputerPane',$true)
+$pane=[Activator]::CreateInstance($type)
+$flags=[Reflection.BindingFlags]'Instance,NonPublic'
+function Get-PaneField([string]$name) { $type.GetField($name,$flags).GetValue($pane) }
+$consent=$type.GetField('voiceConsent',$flags)
+$command=$type.GetMethod('VoiceCommand',$flags)
+$change=$type.GetMethod('Change',$flags)
+$stageType=$type.GetNestedType('Stage',[Reflection.BindingFlags]::NonPublic)
+function Set-PaneStage([string]$name) {
+    $change.Invoke($pane,@([Enum]::Parse($stageType,$name),'fixture'))
+}
+$mode=Get-PaneField mode
+$mode.SelectedIndex=3
+$talk=Get-PaneField speak
+Set-PaneStage Working
+if($talk.IsEnabled){throw 'Reviewed editor unexpectedly accepted voice input while working'}
+$type.GetField('floating',$flags).SetValue($pane,[Windows.Window]::new())
+Set-PaneStage Working
+if(!$talk.IsEnabled -or $talk.Content -ne 'Interrupt'){throw 'No floating interruption affordance'}
+$canWatch=$type.GetMethod('SpeechWatchAllowed',$flags)
+if($canWatch.Invoke($pane,@($true))){throw 'Workflow could start watching without consent'}
+$script:ranWithoutMic=$false
+$run=[Action]{ $script:ranWithoutMic=$true }
+$type.GetMethod('RunWithSpeechInterruption',$flags).Invoke($pane,@($run))
+if(!$script:ranWithoutMic -or (Get-PaneField speechWatch)){throw 'Unconsented workflow did not run without a microphone'}
+$watching=$type.GetField('watchingSpeech',$flags)
+$ready=$type.GetField('speechWatchReady',$flags)
+foreach($stage in 'Review','Consent','Idle'){
+    Set-PaneStage Working
+    $watching.SetValue($pane,$true)
+    $ready.SetValue($pane,$true)
+    (Get-PaneField interruptionStatus).Text='Microphone on'
+    Set-PaneStage $stage
+    if((Get-PaneField watchingSpeech) -or (Get-PaneField speechWatchReady) -or (Get-PaneField interruptionStatus).Text){
+        throw "Speech interruption stayed armed on transition to $stage"
+    }
+}
+foreach($stage in 'Review','Consent'){
+    Set-PaneStage $stage
+    if($talk.IsEnabled){throw 'Voice must not decide a review or sharing prompt'}
+}
+Set-PaneStage Idle
+$consent.SetValue($pane,$true)
+$context=$type.GetField('lastWorkflow',$flags)
+$context.SetValue($pane,'verified result')
+foreach($text in 'stopwatch','finish that report','pause listening to music','cancel the last change'){
+    if($command.Invoke($pane,@($text,$true))){throw 'A partial match was treated as a session command'}
+}
+if(!$command.Invoke($pane,@(' Pause listening! ',$true)) -or $consent.GetValue($pane) -or
+    $context.GetValue($pane) -ne 'verified result'){throw 'Pause should disarm recording and retain context'}
+$consent.SetValue($pane,$true)
+$type.GetField('speaking',$flags).SetValue($pane,$true)
+$before=Get-PaneField audio
+$draft=Get-PaneField input
+$watching.SetValue($pane,$true)
+$ready.SetValue($pane,$true)
+$draft.Text='correction'
+if((Get-PaneField speaking) -or (Get-PaneField watchingSpeech) -or
+    (Get-PaneField audio) -eq $before -or $draft.Text -ne 'correction'){
+    throw 'Typed takeover did not invalidate pending audio'
+}
+$draft.Text='Finish.'
+$type.GetMethod('SendInput',$flags).Invoke($pane,@())
+if($context.GetValue($pane) -or $consent.GetValue($pane) -or (Get-PaneField status).Text -ne 'Stopped'){
+    throw 'Finish retained stale context or consent'
+}
+'PASS floating interruption, microphone consent and teardown, review isolation, spoken pause, typed takeover and Finish'

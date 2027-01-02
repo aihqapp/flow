@@ -1,5 +1,6 @@
 """Connect the staged Windows voice host to its bundled Flow workspace."""
 
+import os
 from pathlib import Path
 import subprocess
 
@@ -10,9 +11,13 @@ def voice(dest: Path) -> None:
     subprocess.run(
         ["git", "apply", "--no-index", "--whitespace=error", "-"],
         input=(here / "windows-voice.patch").read_bytes().replace(b"\r\n", b"\n"),
+        # Prevent Git from silently filtering paths relative to a parent checkout.
+        env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(dest.resolve().parent)),
         cwd=dest,
         check=True,
     )
+    if "/dictations/watch-speech" not in (dest / "src/local_api.rs").read_text(encoding="utf-8"):
+        raise ValueError("Flow Windows voice patch did not apply")
     source = (here / "flow_voice_chat.rs").read_text(encoding="utf-8")
     # The Mac recognition worker above this impl is AppKit-host specific.
     shared = source[source.index("impl DictationCapture {"):]

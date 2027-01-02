@@ -68,6 +68,29 @@ takeover signal in the shared controller. Do not rely on unattended input. Windo
 Vulkan, Windows ARM64 uses CPU decoding. Linux input depends on the compositor,
 portal and clipboard support. The unified product has no computer-plans flag.
 
+## Windows 0.1.26
+
+The local Home preview checks retention, cancellation and sensitive content
+before admitting up to five excerpts per day for four days with eligible
+entries. Search covers these previews only. They are not sync records.
+The filter is heuristic. Disable History to keep dictated text out of Home.
+
+The floating Windows apps pane accepts a sequence of named switches,
+contextual inspection and a return to the prior verified window. Ambiguous
+targets need clarification. With Hands-free enabled, direct workflows
+wait for the microphone meter before starting. Sustained sound can stop
+a workflow even when it is not speech. This mode discards the interruption
+audio. Type a correction or choose Talk. Use the visible interruption
+control during playback. Open-speaker voice interruption is NOT TESTED.
+
+PASS synthetic Windows cross-app work and separate live text and image
+fixtures. For the latter run `powershell -NoProfile -STA -File
+scripts/windows-desktop-smoke.ps1 -Layout LAYOUT -LiveCodexBoard`
+only with permission to use quota and share the generated board. The
+fixture checks the selected process, controls and local OCR before sharing.
+This is a reviewed image plan. It does not establish autonomous operation
+on arbitrary desktops or in unsupported apps.
+
 ## Windows 0.1.25
 
 PASS contention recovery on an active, previously authorized connection.

@@ -16,8 +16,9 @@ use std::{
 
 const MAX_LINE: u64 = 2 * 1024 * 1024;
 
-// If the app crashes during a provider call there is no pending stdin read
-// to receive EOF. Stop at the same checkpoints used for SIGTERM.
+#[cfg(windows)]
+#[path = "desktop/input.rs"]
+mod speech;
 #[cfg(windows)]
 mod visual;
 #[cfg(windows)]
@@ -26,6 +27,8 @@ mod windows;
 mod workflow;
 #[cfg(unix)]
 use std::sync::OnceLock;
+// If the app crashes during a provider call there is no pending stdin read
+// to receive EOF. Stop at the same checkpoints used for SIGTERM.
 #[cfg(windows)]
 pub use windows::disconnected;
 #[cfg(windows)]
@@ -156,6 +159,8 @@ enum Request {
         #[serde(default, rename = "afterPlayback")]
         after_playback: bool,
     },
+    #[cfg(windows)]
+    WatchSpeech,
     Interruption {
         pcm: String,
     },
@@ -456,6 +461,8 @@ fn handle(request: Request) -> Result<Value> {
             runtime::undo::run(&path, redo, entry.as_deref())
         }
         Request::Tasks { query } => history::query(query),
+        #[cfg(windows)]
+        Request::WatchSpeech => speech::watch(),
         Request::Listen => listen::run(),
         Request::BrowserSession => browser::run("List tabs", "offline"),
         Request::Browser { text, provider } => browser::run(words(&text)?, &provider),

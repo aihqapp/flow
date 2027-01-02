@@ -30,3 +30,49 @@ Assert-Routine 'Focus window 1' @('focus 1','focus 1')
 Assert-Routine 'Focus window 1' @()
 Assert-Routine ((@('focus 1')*33) -join ' then ') (@('focus 1')*33)
 'PASS exact routine authorization, negation, ambiguity, count, order and scope'
+
+# Only direct, complete focus clauses can introduce an app. No process
+# discovery runs in this test, and provider output remains numeric only.
+$type=$asm.GetType('Flow.ComputerPane',$true)
+$flags=[Reflection.BindingFlags]'NonPublic,Static'
+$split=$type.GetMethod('Clauses',$flags)
+$named=$type.GetMethod('NamedFocus',$flags)
+$goal='Switch to app FixtureDraft, then list controls in it then switch to app FixtureMessage then list controls in it and then go back.'
+$parts=$split.Invoke($null,@($goal))
+if ($parts.Length -ne 5 -or $parts[4] -ne 'go back' -or
+    $named.Invoke($null,@($parts[0])) -cne 'FixtureDraft' -or
+    $named.Invoke($null,@($parts[2])) -cne 'FixtureMessage') { throw 'Named sequence was parsed incorrectly' }
+foreach($line in 'Do not switch to app Draft','Switch to app Draft if open','Focus app Draft?',
+    'Focus app Draft and Message','Focus app C:\Draft','Focus app Draft.exe','Read app Draft','Focus app *') {
+    if($named.Invoke($null,@($line))){ throw 'Ambiguous name expanded workflow scope' }
+}
+Assert-Routine $goal @('focus 1','focus 2','focus 1')
+'PASS named focus boundaries, cross-app sequence and provider isolation'
+
+# Resolve an in-plan number without adding it to the selected scope.
+$instanceFlags=[Reflection.BindingFlags]'NonPublic,Instance'
+$windowType=$asm.GetType('Flow.DesktopWindow',$true)
+$pane=[Runtime.Serialization.FormatterServices]::GetUninitializedObject($type)
+$provisional=[Runtime.Serialization.FormatterServices]::GetUninitializedObject($windowType)
+$targets=[Array]::CreateInstance($windowType,1)
+$targets[0]=$provisional
+$local=$type.GetMethod('LocalStep',$instanceFlags)
+$parsed=$local.Invoke($pane,@('read 1',$null,$null,$targets))
+if (!$parsed -or ![Object]::ReferenceEquals(
+    $parsed.GetType().GetField('Window',$instanceFlags).GetValue($parsed),$provisional)) {
+    throw 'The numeric follow-up could not resolve the provisional window'
+}
+$parse=$type.GetMethod('ParseStep',$flags)
+$empty=[Array]::CreateInstance($windowType,0)
+if ($parse.Invoke($null,@('read 1',$empty))) { throw 'An empty committed scope resolved a window' }
+
+$previous=[Runtime.Serialization.FormatterServices]::GetUninitializedObject($windowType)
+$remember=$type.GetMethod('RememberNavigation',$instanceFlags)
+$remember.Invoke($pane,@($previous))
+$remember.Invoke($pane,@($provisional))
+$remember.Invoke($pane,@($provisional))
+if (![Object]::ReferenceEquals($type.GetField('backWindow',$instanceFlags).GetValue($pane),$previous) -or
+    $type.GetField('lastVerified',$instanceFlags).GetValue($pane)) {
+    throw 'Selecting windows did not preserve the previous window independently of the last verified operation'
+}
+'PASS provisional number resolution and independent navigation history'

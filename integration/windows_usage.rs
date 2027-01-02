@@ -1,8 +1,9 @@
-//! A read-only aggregate for the sync coordinator. No text, apps or paths
-//! leave the host. The cursor is local to this installation.
+//! Separate local Home previews and read-only aggregate reports. The sync
+//! coordinator only receives counts and a local cursor from report().
 use crate::history::{HistoryRetention, read_snapshot, stats::local_day};
 use serde::{Deserialize, Serialize};
 use std::io::{ErrorKind, Read};
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Default, Deserialize)]
 struct Settings {
@@ -26,8 +27,7 @@ impl Count {
     }
 }
 
-pub(super) fn report(since: u64, id: u64) -> color_eyre::Result<()> {
-    let root = crate::app_paths::support_dir()?;
+fn settings(root: &std::path::Path) -> color_eyre::Result<Settings> {
     let settings = match std::fs::File::open(root.join("settings.json")) {
         Ok(file) => {
             let mut bytes = Vec::new();
@@ -40,6 +40,87 @@ pub(super) fn report(since: u64, id: u64) -> color_eyre::Result<()> {
         Err(e) if e.kind() == ErrorKind::NotFound => Settings::default(),
         Err(e) => return Err(e.into()),
     };
+    Ok(settings)
+}
+
+// Match the Windows privacy policy in NativeControls.Sensitive before releasing an excerpt.
+struct PreviewPrivacy {
+    compact: regex::Regex,
+    text: regex::Regex,
+}
+
+impl PreviewPrivacy {
+    fn new() -> Result<Self, regex::Error> {
+        Ok(Self {
+            compact: regex::Regex::new(
+                r"password|passcode|passphrase|securetext|secret|credential|authtoken|apikey|accesstoken|privatekey|recoveryphrase|seedphrase|verificationcode|securitycode|authenticator|onetime|signin|login|billing|checkout|payment|creditcard|debitcard|cardnumber|banking|accountnumber|routingnumber|socialsecurity|privatebrowsing|privatewindow|privatetab|incognito|inprivate|bitwarden|dashlane|keepass|lastpass|enpass|ledgerlive|nordpass|protonpass|onepassword|agilebits|paypal|venmo|coinbase|netbanking|robinhood|wellsfargo|bankofamerica|capitalone|americanexpress|citibank|vanguard|schwab|fidelity|chasecom|stripecom|wisecom|openrouterai|accountsgooglecom|consoleanthropiccom|hdfcbank|icicibank|keychainaccess|authy|trezor|exodus",
+            )?,
+            text: regex::Regex::new(
+                r"\b(pin|cvv|cvc|otp|2fa|mfa|ssn|token|bearer)\b|(?:[0-9][ -]?){12}|(?:sk[-_]|gsk_|github_pat_|gh[pousr]_|akia|asia|xox[baprs]-)[a-z0-9_-]{10}|[\p{Cf}\x00-\x08\x0b\x0c\x0e-\x1f]",
+            )?,
+        })
+    }
+
+    fn sensitive(&self, value: &str) -> bool {
+        if value.encode_utf16().take(4097).count() > 4096 {
+            return true;
+        }
+        let lower = value.nfkc().collect::<String>().to_lowercase();
+        let compact: String = lower.chars().filter(char::is_ascii_alphanumeric).collect();
+        self.compact.is_match(&compact) || self.text.is_match(&lower)
+    }
+}
+
+/// Match Home's four daily groups and five short excerpts per group.
+/// Never include cancelled drafts, raw source, OCR, apps or recordings.
+pub(super) fn recent() -> color_eyre::Result<()> {
+    let root = crate::app_paths::support_dir()?;
+    let retention = settings(&root)?.history_retention;
+    let now = crate::desktop::events::now_ms();
+    let cutoff = retention.cutoff(now).unwrap_or_default();
+    let mut entries = Vec::new();
+    if !retention.is_off() {
+        let mut rows = read_snapshot(&root.join("history.json"))?;
+        rows.sort_unstable_by_key(|row| std::cmp::Reverse((row.timestamp_ms, row.id)));
+        let mut days = std::collections::BTreeMap::new();
+        let privacy = PreviewPrivacy::new()?;
+        for row in rows {
+            if row.cancelled
+                || !(cutoff..=now).contains(&row.timestamp_ms)
+                || row.final_text.trim().is_empty()
+                || privacy.sensitive(&row.raw_text)
+                || privacy.sensitive(&row.final_text)
+                || row
+                    .application
+                    .as_deref()
+                    .is_some_and(|app| privacy.sensitive(app))
+            {
+                continue;
+            }
+            let snippet: String = row.final_text.trim().chars().take(160).collect();
+            if privacy.sensitive(&snippet) {
+                continue;
+            }
+            let day = local_day(row.timestamp_ms);
+            if days.len() == 4 && !days.contains_key(&day) {
+                break;
+            }
+            let count: &mut usize = days.entry(day).or_default();
+            if *count >= 5 {
+                continue;
+            }
+            entries.push(serde_json::json!({"at":row.timestamp_ms,"text":snippet}));
+            *count += 1;
+        }
+    }
+    let output = serde_json::json!({"enabled":!retention.is_off(),"entries":entries});
+    serde_json::to_writer(std::io::stdout().lock(), &output)?;
+    Ok(())
+}
+
+pub(super) fn report(since: u64, id: u64) -> color_eyre::Result<()> {
+    let root = crate::app_paths::support_dir()?;
+    let settings = settings(&root)?;
     let now = crate::desktop::events::now_ms();
     let day = local_day(now);
     let mut total = Count::default();

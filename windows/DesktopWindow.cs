@@ -33,7 +33,7 @@ namespace Flow
         internal readonly IntPtr Handle;
         // Only a direct floating request can name a new process. Reject
         // ambiguous apps before inspecting a target or changing foreground.
-        internal static IntPtr FocusNamed(string name,uint input,out string identity,out int processId) {
+        internal static IntPtr ResolveNamed(string name,uint input,out string identity) {
             var processes=Process.GetProcessesByName(name);
             IntPtr candidate=IntPtr.Zero;
             int count=0;
@@ -48,10 +48,8 @@ namespace Flow
                     return true;
                 },IntPtr.Zero) || count!=1 || IsIconic(candidate)) throw new InvalidOperationException();
                 identity=NativeControls.Identify(candidate,id);
-                processId=id;
                 uint owner;
-                if(processes[0].HasExited || GetWindowThreadProcessId(candidate,out owner)==0 || owner!=id || input!=LastInput() ||
-                    (candidate!=GetForegroundWindow() && !SetForegroundWindow(candidate)))
+                if(processes[0].HasExited || GetWindowThreadProcessId(candidate,out owner)==0 || owner!=id || input!=LastInput())
                     throw new InvalidOperationException();
                 return candidate;
             } finally { foreach(var process in processes) process.Dispose(); }
@@ -59,13 +57,17 @@ namespace Flow
         internal readonly string AppName;
         readonly uint pid, thread;
         readonly string marker = "Flow.Selection." + Guid.NewGuid().ToString("N");
-        readonly string title, label;
-        internal DesktopWindow(IntPtr handle, int index)
+        readonly string title, label, identity;
+        internal DesktopWindow(IntPtr handle, int index) : this(handle,index,null) {}
+        // Explicitly named targets can be pinned before focus. They are
+        // still observed only through OnWindow's foreground checks.
+        internal DesktopWindow(IntPtr handle, int index, string namedIdentity)
         {
             Handle = handle;
             thread = GetWindowThreadProcessId(handle, out pid);
             if (thread == 0 || pid == GetCurrentProcessId()) throw new InvalidOperationException();
-            NativeControls.Identify(handle, (int)pid);
+            identity=NativeControls.Identify(handle, (int)pid);
+            if(namedIdentity!=null && identity!=namedIdentity) throw new InvalidOperationException();
             using (var process = Process.GetProcessById((int)pid)) {
                 title = Title();
                 if (String.IsNullOrWhiteSpace(title) || NativeControls.Sensitive(title) ||
@@ -74,7 +76,16 @@ namespace Flow
                 label = index + " · " + AppName;
             }
             if (!SetProp(handle, marker, (IntPtr)1)) throw new InvalidOperationException();
-            if (!Current()) { Dispose(); throw new InvalidOperationException(); }
+            try {
+                if(namedIdentity==null ? !Current() : !Valid() || NativeControls.Identify(handle,(int)pid)!=identity)
+                    throw new InvalidOperationException();
+            } catch { Dispose(); throw; }
+        }
+        internal bool StillNamed(string name,uint input) {
+            try {
+                string resolved;
+                return ResolveNamed(name,input,out resolved)==Handle && Valid() && resolved==identity;
+            } catch(Exception) { return false; }
         }
         string Title() {
             var name = new StringBuilder(1025);
