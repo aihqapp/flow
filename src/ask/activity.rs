@@ -141,17 +141,19 @@ pub(crate) fn progress(cli: Cli, stage: Stage) {
         }
         // Skip intermediate updates only under pipe backpressure. Every
         // snapshot includes all successes, even those we couldn't publish.
-        if stage != Stage::Finishing && !crate::desktop::progress_ready() {
-            return;
-        }
         let mut event = json!({"event":"progress","stage":stage});
         if counts.last.is_some() {
             event["activity"] = json!(counts);
         }
-        sub.previous = Some((stage, counts));
-        if crate::desktop::send(event).is_err() {
-            *slot = None;
+        if stage == Stage::Finishing {
+            if crate::desktop::send(event).is_err() {
+                *slot = None;
+                return;
+            }
+        } else if !crate::desktop::try_progress(event) {
+            return;
         }
+        sub.previous = Some((stage, counts));
     })
 }
 
@@ -225,11 +227,13 @@ impl Speech {
         // Bound both queued UI callbacks and bytes per write. Even doubling
         // every byte for JSON escaping keeps the line below macOS PIPE_BUF.
         while !rest.is_empty() {
-            if self.messages >= 256 || crate::interrupted() || !crate::desktop::progress_ready() {
+            if self.messages >= 256 || crate::interrupted() {
                 return None;
             }
             let (text, next) = rest.split_at(rest.floor_char_boundary(192));
-            crate::desktop::send(json!({"event":"speech","text":text})).ok()?;
+            if !crate::desktop::try_progress(json!({"event":"speech","text":text})) {
+                return None;
+            }
             self.messages += 1;
             rest = next;
         }

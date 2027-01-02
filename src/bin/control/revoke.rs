@@ -1,8 +1,11 @@
 //! The listener can only revoke. The worker owns all held inputs.
 //! A matching release is issued only by that worker.
+#[cfg(windows)]
+use crate::local_pipe::Endpoint;
+#[cfg(unix)]
+use std::os::{fd::FromRawFd, unix::net::UnixStream as Endpoint};
 use std::{
     io::{self, Read, Write},
-    os::{fd::FromRawFd, unix::net::UnixStream},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -22,6 +25,7 @@ struct State {
 pub struct Listener(Arc<State>);
 
 impl Listener {
+    #[cfg(unix)]
     pub fn inherited(fd: i32) -> io::Result<Self> {
         if fd <= 2 {
             return Err(io::Error::other("Invalid revocation descriptor"));
@@ -33,12 +37,12 @@ impl Listener {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: fcntl returned a new owned descriptor.
-        let stream = unsafe { UnixStream::from_raw_fd(copy) };
+        let stream = unsafe { Endpoint::from_raw_fd(copy) };
         stream.peer_addr()?;
         Self::open(stream)
     }
 
-    pub fn open(mut socket: UnixStream) -> io::Result<Self> {
+    pub fn open(mut socket: Endpoint) -> io::Result<Self> {
         let state = Arc::new(State::default());
         let reader = state.clone();
         thread::Builder::new()

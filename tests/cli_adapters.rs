@@ -1,12 +1,33 @@
 //! Launch the real desktop helper, with only synthetic CLI executables on PATH.
+#[cfg(windows)]
+#[path = "../src/private_fs.rs"]
+mod private_fs;
+#[path = "fixtures/scripts.rs"]
+mod scripts;
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     fs,
     io::Write,
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Command, Stdio},
 };
+
+fn environment(home: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
+    let mut vars = scripts::environment(home);
+    #[cfg(unix)]
+    let path = format!("{}:/usr/bin:/bin", home.display()).into();
+    #[cfg(windows)]
+    let path =
+        std::env::join_paths([home, &Path::new(env!("ProgramFiles")).join("Git/cmd")]).unwrap();
+    vars.push(("PATH", path));
+    vars
+}
+
+fn bin_path(home: &Path, id: &str) -> std::path::PathBuf {
+    home.join(format!("{}{}", id, std::env::consts::EXE_SUFFIX))
+}
 
 fn request(home: &Path, message: Value) -> Value {
     let mut events = request_events(home, message);
@@ -23,7 +44,7 @@ fn request_events(home: &Path, message: Value) -> Vec<Value> {
         .env("CODEX_HOME", home)
         .env("FLOW_ENGINE_DIR", home)
         .env("FLOW_DATA_DIR", home.join("links"))
-        .env("PATH", format!("{}:/usr/bin:/bin", home.display()))
+        .envs(environment(home))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -76,7 +97,7 @@ fn install_with_flags(home: &Path, id: &str, expected: &str) {
 }
 
 fn install_with_route_flags(home: &Path, id: &str, ask_flags: &str, structured_flags: &str) {
-    let bin = home.join(id);
+    let bin = bin_path(home, id);
     let script = r#"#!/bin/sh
 set -eu
 echo private-trace >&2
@@ -176,17 +197,25 @@ fi
         "REWRITE_RESULT",
         &reply(id, &json!({"text":id}).to_string()),
     );
+    #[cfg(windows)]
+    let script = script.replace("${0##*/}", "${fixture_id}").replace(
+        "set -eu",
+        "set -eu\nfixture_id=${0##*/}\nfixture_id=${fixture_id%.sh}",
+    );
     fs::write(&bin, script).unwrap();
-    fs::set_permissions(bin, fs::Permissions::from_mode(0o700)).unwrap();
+    scripts::install(&bin);
 }
 
 fn worktree() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
+    #[cfg(windows)]
+    private_fs::protect(home).unwrap();
     assert!(
         Command::new("git")
             .env_clear()
             .env("HOME", home)
+            .envs(environment(home))
             .current_dir(home)
             .args(["init", "--quiet"])
             .status()
@@ -510,6 +539,8 @@ fn changing_one_row_preserves_the_default_and_applies_after_relaunch() {
 fn invalid_or_damaged_options_fail_closed_and_can_be_reset() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
+    #[cfg(windows)]
+    private_fs::protect(home).unwrap();
     for id in ["codex", "claude", "opencode", "kiro-cli", "agy", "kimi"] {
         install(home, id);
     }
@@ -562,6 +593,10 @@ fn invalid_or_damaged_options_fail_closed_and_can_be_reset() {
 fn refresh_is_explicit_scoped_and_keeps_only_displayable_metadata() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
+    #[cfg(windows)]
+    private_fs::protect(home).unwrap();
+    #[cfg(windows)]
+    private_fs::create_new(&home.join("models_cache.json")).unwrap();
     fs::write(
         home.join("models_cache.json"),
         r#"{"models":[
@@ -601,9 +636,9 @@ echo '{id}' >> "$HOME/calls"
 printf '%s\n' '{output}'
 "#
         );
-        let path = home.join(id);
+        let path = bin_path(home, id);
         fs::write(&path, script).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        scripts::install(&path);
     }
     let catalog = || request(home, json!({"op":"providers"}));
     let refresh = |id| request(home, json!({"op":"providers","refresh":id}));
@@ -622,7 +657,11 @@ printf '%s\n' '{output}'
         fs::read_to_string(home.join("calls")).unwrap(),
         "agy\nkiro-cli\nopencode\n"
     );
-    fs::write(home.join("agy"), "#!/bin/sh\necho private-trace\nexit 3").unwrap();
+    fs::write(
+        home.join(if cfg!(windows) { "agy.sh" } else { "agy" }),
+        "#!/bin/sh\necho private-trace\nexit 3",
+    )
+    .unwrap();
     let failed = refresh("agy");
     assert_eq!(failed["event"], "error");
     assert!(!failed.to_string().contains("private-trace"));
@@ -636,6 +675,8 @@ printf '%s\n' '{output}'
 fn effective_defaults_are_displayed_without_pinning_profile_values() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
+    #[cfg(windows)]
+    private_fs::protect(home).unwrap();
     install(home, "codex");
     let config = home.join("config.toml");
     fs::write(
@@ -650,6 +691,8 @@ fn effective_defaults_are_displayed_without_pinning_profile_values() {
     "#,
     )
     .unwrap();
+    #[cfg(windows)]
+    private_fs::create_new(&home.join("models_cache.json")).unwrap();
     fs::write(
         home.join("models_cache.json"),
         r#"{"models":[
@@ -714,6 +757,7 @@ fn project(home: &Path) -> Value {
         Command::new("git")
             .env_clear()
             .env("HOME", home)
+            .envs(environment(home))
             .args(["init", "--quiet"])
             .arg(&repo)
             .status()
@@ -729,6 +773,8 @@ fn project(home: &Path) -> Value {
 fn grill_replays_clean_decisions_in_saved_chats_with_each_local_cli() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
+    #[cfg(windows)]
+    private_fs::protect(home).unwrap();
     let mut ask = project(home);
     for id in ["claude", "kiro-cli", "opencode", "agy", "kimi"] {
         install(home, id);
@@ -810,6 +856,8 @@ fn grill_replays_clean_decisions_in_saved_chats_with_each_local_cli() {
 fn grill_requires_a_reviewed_chat_and_valid_interview_action_before_calling_the_cli() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
+    #[cfg(windows)]
+    private_fs::protect(home).unwrap();
     let mut ask = project(home);
     install(home, "claude");
     request(home, json!({"op":"providers","select":"claude"}));
@@ -854,6 +902,8 @@ fn grill_requires_a_reviewed_chat_and_valid_interview_action_before_calling_the_
 fn opt_in_text_chats_reopen_with_only_their_own_completed_pairs_for_each_cli() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
+    #[cfg(windows)]
+    private_fs::protect(home).unwrap();
     let mut ask = project(home);
     let list = json!({"op":"list","repo":ask["repo"],"previews":true});
     let input = home.join("last-input");
@@ -919,6 +969,9 @@ fn opt_in_text_chats_reopen_with_only_their_own_completed_pairs_for_each_cli() {
     assert!(legacy.get("summaries").is_none());
     for item in fs::read_dir(home.join("links")).unwrap() {
         let item = item.unwrap();
+        #[cfg(windows)]
+        private_fs::read(&item.path()).unwrap();
+        #[cfg(unix)]
         assert_eq!(item.metadata().unwrap().permissions().mode() & 0o077, 0);
         assert!(
             !fs::read_to_string(item.path())
@@ -932,6 +985,8 @@ fn opt_in_text_chats_reopen_with_only_their_own_completed_pairs_for_each_cli() {
 fn only_the_reviewed_chat_provider_checkout_and_revision_can_send_or_delete() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
+    #[cfg(windows)]
+    private_fs::protect(home).unwrap();
     let mut ask = project(home);
     for id in ["codex", "claude", "agy"] {
         install(home, id);
@@ -972,6 +1027,9 @@ fn only_the_reviewed_chat_provider_checkout_and_revision_can_send_or_delete() {
         attempt["key"] = list["key"].clone();
         reject(attempt);
     }
+    #[cfg(windows)]
+    let lock = fs::File::open(home.join("links/.conversations.lock")).unwrap();
+    #[cfg(unix)]
     let lock = fs::File::open(home.join("links")).unwrap();
     lock.lock().unwrap();
     reject(ask.clone());
@@ -994,11 +1052,17 @@ fn only_the_reviewed_chat_provider_checkout_and_revision_can_send_or_delete() {
     let original = fs::read(&file).unwrap();
     let backup = home.join("fixture");
     fs::rename(&file, &backup).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&backup, &file).unwrap();
+    #[cfg(windows)]
+    fs::hard_link(&backup, &file).unwrap();
     reject(ask.clone());
     reject(delete.clone());
     fs::remove_file(&file).unwrap();
     fs::rename(&backup, &file).unwrap();
+    #[cfg(windows)]
+    set_public_read(&file, true);
+    #[cfg(unix)]
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
     reject(ask.clone());
     let unsafe_list = request(
@@ -1007,6 +1071,9 @@ fn only_the_reviewed_chat_provider_checkout_and_revision_can_send_or_delete() {
     );
     assert_eq!(unsafe_list["threads"], json!({}));
     assert_eq!(unsafe_list["summaries"], json!({}));
+    #[cfg(windows)]
+    set_public_read(&file, false);
+    #[cfg(unix)]
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     let mut failed = ask.clone();
     failed["text"] = json!("synthetic-failure");
@@ -1019,10 +1086,10 @@ fn only_the_reviewed_chat_provider_checkout_and_revision_can_send_or_delete() {
     reject(delete.clone());
     ask["expected"] = answer["thread"].clone();
     delete["expected"] = answer["thread"].clone();
-    fs::rename(home.join("claude"), home.join("original")).unwrap();
+    fs::rename(bin_path(home, "claude"), home.join("original")).unwrap();
     install(home, "claude");
     reject(ask.clone());
-    fs::remove_file(home.join("claude")).unwrap();
+    fs::remove_file(bin_path(home, "claude")).unwrap();
     assert_eq!(
         request(home, delete.clone()),
         json!({"event":"deleted","thread":answer["thread"]})
@@ -1064,6 +1131,8 @@ fn only_subscribed_answers_stream_speech_and_private_stages_never_do() {
 fn speech_stops_on_bad_streams_and_interview_cards_stay_private_until_validated() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
+    #[cfg(windows)]
+    private_fs::protect(home).unwrap();
     let mut ask = project(home);
     install(home, "opencode");
     request(home, json!({"op":"providers","select":"opencode"}));
@@ -1102,4 +1171,22 @@ fn speech_stops_on_bad_streams_and_interview_cards_stay_private_until_validated(
         json!({"op":"list","repo":ask["repo"],"previews":true}),
     );
     assert!(list["threads"]["invalid-stream"].is_null());
+}
+
+#[cfg(windows)]
+fn set_public_read(path: &std::path::Path, enable: bool) {
+    let args = if enable {
+        ["/grant", "*S-1-1-0:(R)"]
+    } else {
+        ["/remove:g", "*S-1-1-0"]
+    };
+    assert!(
+        std::process::Command::new("icacls.exe")
+            .arg(path)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
 }

@@ -12,20 +12,37 @@ use serde_json::{Value, json};
 use std::{
     io::{self, Write},
     path::PathBuf,
-    sync::OnceLock,
 };
 
 const MAX_LINE: u64 = 2 * 1024 * 1024;
 
+#[cfg(windows)]
+#[path = "desktop/input.rs"]
+mod speech;
+#[cfg(windows)]
+mod visual;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+mod workflow;
+#[cfg(unix)]
+use std::sync::OnceLock;
 // If the app crashes during a provider call there is no pending stdin read
 // to receive EOF. Stop at the same checkpoints used for SIGTERM.
+#[cfg(windows)]
+pub use windows::disconnected;
+#[cfg(windows)]
+pub(crate) use windows::{try_progress, windows_identity};
+#[cfg(unix)]
 static PARENT: OnceLock<libc::pid_t> = OnceLock::new();
 
+#[cfg(unix)]
 fn parent_pid() -> libc::pid_t {
     // SAFETY: getppid has no preconditions.
     unsafe { libc::getppid() }
 }
 
+#[cfg(unix)]
 pub fn disconnected() -> bool {
     PARENT.get().is_some_and(|&pid| parent_pid() != pid)
 }
@@ -34,6 +51,23 @@ pub fn disconnected() -> bool {
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
     Status,
+    #[cfg(windows)]
+    IsolatedLogin {
+        action: String,
+        confirm: bool,
+    },
+    #[cfg(windows)]
+    Workflow {
+        goal: String,
+        share: bool,
+        image: Option<workflow::ReviewedImage>,
+    },
+    #[cfg(windows)]
+    Visual {
+        question: String,
+        png: String,
+        share: bool,
+    },
     Providers(crate::providers::Request),
     Byok {
         host: String,
@@ -125,6 +159,13 @@ enum Request {
         #[serde(default, rename = "afterPlayback")]
         after_playback: bool,
     },
+    #[cfg(windows)]
+    WatchSpeech,
+    #[cfg(windows)]
+    WatchPlayback {
+        #[serde(default, rename = "echoFloorDb")]
+        echo_floor_db: Option<i32>,
+    },
     Interruption {
         pcm: String,
     },
@@ -176,17 +217,26 @@ fn read() -> Result<Request> {
 // A progress line is smaller than PIPE_BUF. The request thread is the only
 // writer, so a full desktop pipe can skip intermediate snapshots without
 // blocking the provider's cancellation and timeout checks.
-pub(crate) fn progress_ready() -> bool {
+#[cfg(unix)]
+pub(crate) fn try_progress(event: Value) -> bool {
     let mut stdout = libc::pollfd {
         fd: libc::STDOUT_FILENO,
         events: libc::POLLOUT,
         revents: 0,
     };
     // SAFETY: one valid pollfd remains borrowed for the synchronous poll.
-    unsafe { libc::poll(&mut stdout, 1, 0) == 1 && stdout.revents & libc::POLLOUT != 0 }
+    let ready =
+        unsafe { libc::poll(&mut stdout, 1, 0) == 1 && stdout.revents & libc::POLLOUT != 0 };
+    ready && send(event).is_ok()
 }
 
 pub(crate) fn send(event: Value) -> Result<()> {
+    #[cfg(windows)]
+    windows::flush_progress()?;
+    write_event(event)
+}
+
+fn write_event(event: Value) -> Result<()> {
     history::event(&event)?;
     let mut writer = io::stdout().lock();
     writeln!(writer, "{event}")?;
@@ -209,6 +259,7 @@ pub(crate) fn controller_identity(
     path: &std::path::Path,
     expected: Option<&str>,
 ) -> Result<(PathBuf, String)> {
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
 
     const RECONNECT: &str = "Controller changed or unavailable. Reconnect the controller.";
@@ -216,6 +267,7 @@ pub(crate) fn controller_identity(
     let resolved = path.canonicalize().context(RECONNECT)?;
     let file = resolved.symlink_metadata().context(RECONNECT)?;
     ensure!(file.is_file(), RECONNECT);
+    #[cfg(unix)]
     let identity = serde_json::to_string(&(
         &resolved,
         file.dev(),
@@ -224,6 +276,13 @@ pub(crate) fn controller_identity(
         file.mtime_nsec(),
         file.ctime(),
         file.ctime_nsec(),
+        file.len(),
+    ))
+    .context(RECONNECT)?;
+    #[cfg(windows)]
+    let identity = serde_json::to_string(&(
+        &resolved,
+        windows_identity(&resolved).context(RECONNECT)?,
         file.len(),
     ))
     .context(RECONNECT)?;
@@ -407,10 +466,26 @@ fn handle(request: Request) -> Result<Value> {
             runtime::undo::run(&path, redo, entry.as_deref())
         }
         Request::Tasks { query } => history::query(query),
+        #[cfg(windows)]
+        Request::WatchSpeech => speech::watch(false, None),
+        #[cfg(windows)]
+        Request::WatchPlayback { echo_floor_db } => speech::watch(true, echo_floor_db),
         Request::Listen => listen::run(),
         Request::BrowserSession => browser::run("List tabs", "offline"),
         Request::Browser { text, provider } => browser::run(words(&text)?, &provider),
         Request::Providers(request) => request.settings(),
+        #[cfg(windows)]
+        Request::IsolatedLogin { action, confirm } => {
+            crate::isolated::login::change(&action, confirm)
+        }
+        #[cfg(windows)]
+        Request::Workflow { goal, share, image } => workflow::plan(&goal, share, image),
+        #[cfg(windows)]
+        Request::Visual {
+            question,
+            png,
+            share,
+        } => visual::answer(&question, &png, share),
         Request::Byok {
             host,
             model,
@@ -685,6 +760,9 @@ fn handle(request: Request) -> Result<Value> {
 }
 
 pub fn run(plans_only: bool) -> Result<()> {
+    #[cfg(windows)]
+    windows::watch_parent()?;
+    #[cfg(unix)]
     PARENT.get_or_init(parent_pid);
     let result = input::next_line(MAX_LINE, || Ok(())).and_then(|line| {
         // The desktop selects the plan decoder at launch. Missing fields or

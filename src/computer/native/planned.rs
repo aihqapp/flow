@@ -19,6 +19,17 @@ mod layout;
 mod maximize;
 mod pointer;
 
+#[cfg(windows)]
+pub(super) fn monotonic_deadline(deadline: Instant) -> Result<u64> {
+    // SAFETY: same boot-relative clock for parent and controller.
+    let ticks = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    let remaining = deadline
+        .saturating_duration_since(Instant::now())
+        .as_nanos();
+    ensure!(remaining > 0, "Expired permit.");
+    Ok(u64::try_from(u128::from(ticks) * 1_000_000 + remaining)?)
+}
+#[cfg(unix)]
 pub(super) fn monotonic_deadline(deadline: Instant) -> Result<u64> {
     let mut now = libc::timespec {
         tv_sec: 0,
@@ -144,6 +155,9 @@ impl Planned {
         self.offered = None;
         // SAFETY: getppid has no preconditions. The desktop is allowed to
         // take focus to display the review, but cannot replace the target.
+        #[cfg(windows)]
+        let reviewer = crate::process::parent_id()?;
+        #[cfg(unix)]
         let reviewer = unsafe { libc::getppid() };
         let mut request =
             json!({"cmd":"ax_snapshot","pid":self.pid,"max_nodes":512,"reviewer":reviewer});

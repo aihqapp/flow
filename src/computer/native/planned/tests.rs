@@ -1,6 +1,6 @@
 use super::*;
 use crate::computer::plan::{Expect, Selector};
-use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+use std::{fs, time::Duration};
 
 fn snapshot() -> Value {
     let bounds = json!({"x":20,"y":10,"width":320,"height":240});
@@ -19,18 +19,22 @@ fn snapshot() -> Value {
 fn controller(mut replies: Vec<Value>) -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fixture");
-    let mut script = String::from("#!/bin/sh\nset -eu\n");
-    for (i, reply) in replies.iter_mut().enumerate() {
-        reply["id"] = json!(i + 1);
-        if reply.get("ok").is_none() {
-            reply["ok"] = json!(true);
+    #[cfg(windows)]
+    super::super::tests::install_controller(&path, &mut replies);
+    #[cfg(unix)]
+    {
+        let mut script = String::from("set -eu\n");
+        for (i, reply) in replies.iter_mut().enumerate() {
+            reply["id"] = json!(i + 1);
+            if reply.get("ok").is_none() {
+                reply["ok"] = json!(true);
+            }
+            script += &format!(
+                "IFS= read -r request\nprintf '%s\\n' \"$request\" >> \"$0.requests\"\nprintf '%s\\n' '{reply}'\n"
+            );
         }
-        script += &format!(
-            "IFS= read -r request\nprintf '%s\\n' \"$request\" >> \"$0.requests\"\nprintf '%s\\n' '{reply}'\n"
-        );
+        super::super::tests::install_controller(&path, &script);
     }
-    fs::write(&path, script).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     (dir, path)
 }
 
@@ -40,6 +44,8 @@ fn health() -> Value {
 
 #[test]
 fn a23_scope_loss_during_preparation_stops_without_retry_or_permission_advice() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let (_dir, path) = controller(vec![health(), json!({"ok":false, "code":"scope_changed"})]);
     let mut helper = Controller::planned(&path, Arc::new(AtomicBool::new(false))).unwrap();
     let message = helper
@@ -72,6 +78,8 @@ fn step() -> Step {
 
 #[test]
 fn a01_a04_a15_local_controls_supply_typed_evidence_without_visual_work() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let mut after = snapshot();
     after["outline"][2]["state"] = json!(1);
     let (_dir, path) = controller(vec![
@@ -106,6 +114,8 @@ fn a01_a04_a15_local_controls_supply_typed_evidence_without_visual_work() {
 
 #[test]
 fn a15_a17_warm_only_a_missing_label_and_keep_switch_matching_read_only() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let mut state = snapshot();
     let bounds = state["front_window"]["bounds"].clone();
     let nodes = state["outline"].as_array_mut().unwrap();
@@ -202,6 +212,8 @@ fn a06_a16_complete_identity_and_privacy_are_mandatory() {
 
 #[test]
 fn a23_incompatible_helper_missing_observer_and_replaced_window_block_dispatch() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let open = |path: &Path| Planned::open(path, 64, None, false, Arc::new(AtomicBool::new(false)));
     let (_dir, path) = controller(vec![json!({"ax_trusted":true})]);
     assert!(open(&path).is_err());
@@ -220,6 +232,8 @@ fn a23_incompatible_helper_missing_observer_and_replaced_window_block_dispatch()
 
 #[test]
 fn editor_returns_only_a_confirmed_write_in_the_same_document() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let mut before = snapshot();
     let bounds = before["front_window"]["bounds"].clone();
     before["document_id"] = json!("document-1");
@@ -294,6 +308,8 @@ fn editor_returns_only_a_confirmed_write_in_the_same_document() {
 
 #[test]
 fn plain_button_requires_an_attested_press_and_only_reports_delivery() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let mut state = snapshot();
     let bounds = state["front_window"]["bounds"].clone();
     state["outline"][1] = json!({"ref":"c2","identity":"a2","parent":"a1",
@@ -356,6 +372,8 @@ fn a24_linked_numeric_label_cannot_authorize_a_generic_press() {
 
 #[test]
 fn a17_sparse_tab_requires_selection_capability_and_uses_the_controller_handle() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let mut sparse = snapshot();
     let bounds = sparse["front_window"]["bounds"].clone();
     let nodes = sparse["outline"].as_array_mut().unwrap();
@@ -419,6 +437,8 @@ fn a05_linked_count_does_not_authorize_a_concealed_send() {
 
 #[test]
 fn a21_pick_offers_only_identified_toolbar_icons_and_revalidates_handles() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let mut sparse = snapshot();
     let bounds = sparse["front_window"]["bounds"].clone();
     let nodes = sparse["outline"].as_array_mut().unwrap();
@@ -525,6 +545,8 @@ fn a24_a27_only_a_typed_arrow_press_can_increase_a_count() {
 
 #[test]
 fn a27_only_explicit_input_count_can_press_a_scroll_arrow() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let mut scroll = snapshot();
     scroll["outline"][2]["role"] = json!("AXScrollBar");
     scroll["outline"][2]["state"] = Value::Null;
@@ -561,6 +583,8 @@ fn a27_only_explicit_input_count_can_press_a_scroll_arrow() {
 
 #[test]
 fn a20_full_canvas_pixel_requests_require_explicit_local_permission_and_a_draw_step() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let mut evidence = snapshot();
     let bounds = evidence["front_window"]["bounds"].clone();
     evidence["document_id"] = json!("document");
@@ -574,7 +598,6 @@ fn a20_full_canvas_pixel_requests_require_explicit_local_permission_and_a_draw_s
     draw.op = "draw_rectangle".into();
     draw.rect = Some([140, 90, 80, 80]);
     draw.expect.kind = "rectangle_at".into();
-    let deadline = Instant::now() + Duration::from_secs(3);
     let (_dir, path) = controller(vec![
         health(),
         evidence.clone(),
@@ -582,6 +605,7 @@ fn a20_full_canvas_pixel_requests_require_explicit_local_permission_and_a_draw_s
         evidence,
         json!({"dispatched":true}),
     ]);
+    let deadline = Instant::now() + Duration::from_secs(3);
     let mut a = Planned::open(&path, 64, None, false, Arc::new(AtomicBool::new(false))).unwrap();
     assert!(a.observe(None, true, deadline).is_err());
     assert!(a.observe(Some(&draw), false, deadline).is_err());
@@ -635,23 +659,13 @@ fn offered() -> Value {
 
 #[test]
 fn a05_a10_switch_requires_opt_in_and_rebinds_exact_window_before_undo() {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    for (allow, buttons) in [(false, false), (true, true)] {
-        let (_dir, path) = controller(vec![health(), offered()]);
-        let mut a = Planned::open(&path, 64, None, buttons, Arc::new(AtomicBool::new(false)))
-            .unwrap()
-            .allow_switch(allow);
-        assert!(!a.supports(&switching()));
-        assert!(a.observe(Some(&switching()), false, deadline).is_err());
-        assert_eq!(
-            fs::read_to_string(path.with_extension("requests"))
-                .unwrap()
-                .lines()
-                .count(),
-            1
-        );
-    }
-    for fault in ["", "lost", "front", "replaced", "transient"] {
+    #[cfg(windows)]
+    let _slot = crate::process::exclusive_fixture_slot();
+    // Set up the seven disposable executables before starting the shared
+    // deadline. Every controller launch and operation remains timed.
+    let disabled =
+        [(false, false), (true, true)].map(|case| (case, controller(vec![health(), offered()])));
+    let cases = ["", "lost", "front", "replaced", "transient"].map(|fault| {
         let mut result = destination();
         match fault {
             "front" => result["frontmost"] = json!(false),
@@ -666,6 +680,24 @@ fn a05_a10_switch_requires_opt_in_and_rebinds_exact_window_before_undo() {
             json!({"dispatched":fault!="lost"}),
             result,
         ]);
+        (fault, _dir, path)
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    for ((allow, buttons), (_dir, path)) in disabled {
+        let mut a = Planned::open(&path, 64, None, buttons, Arc::new(AtomicBool::new(false)))
+            .unwrap()
+            .allow_switch(allow);
+        assert!(!a.supports(&switching()));
+        assert!(a.observe(Some(&switching()), false, deadline).is_err());
+        assert_eq!(
+            fs::read_to_string(path.with_extension("requests"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+    }
+    for (fault, _dir, path) in cases {
         let mut a = Planned::open(&path, 64, None, false, Arc::new(AtomicBool::new(false)))
             .unwrap()
             .allow_switch(true);
@@ -700,16 +732,21 @@ fn a05_a10_switch_requires_opt_in_and_rebinds_exact_window_before_undo() {
 
 #[test]
 fn a06_a16_share_one_layout_for_admitted_controls_only() {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let context = json!({"controls":[{"name":"Visible","role":"switch","enabled":true}],"omitted":true,"repair":false});
     let png = "iVBORw0KGgoAAAANSUhEUgAAAUA";
-    for status in ["masked", "withheld"] {
+    let cases = ["masked", "withheld"].map(|status| {
         let reply = if status == "masked" {
             json!({"status":status,"width":320,"height":240,"png":png})
         } else {
             json!({"status":status})
         };
-        let (_dir, path) = controller(vec![health(), snapshot(), reply]);
+        let (dir, path) = controller(vec![health(), snapshot(), reply]);
+        (status, dir, path)
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    for (status, _dir, path) in cases {
         let mut a =
             Planned::open(&path, 64, None, false, Arc::new(AtomicBool::new(false))).unwrap();
         let f = a.observe(None, false, deadline).unwrap();
@@ -731,6 +768,8 @@ fn a06_a16_share_one_layout_for_admitted_controls_only() {
 
 #[test]
 fn a06_a16_never_forward_sparse_visual_unobserved_or_repair_layouts() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     for fault in [
         "repair",
         "sparse",
@@ -788,6 +827,8 @@ fn a06_a16_never_forward_sparse_visual_unobserved_or_repair_layouts() {
 
 #[test]
 fn a05_a23_already_focused_replacement_and_invalid_offers_cannot_activate() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let source = Window::deserialize(&snapshot()["front_window"]).unwrap();
     let mut same = offered()["switch"].clone();
     same["window"] = json!(source);
@@ -866,6 +907,8 @@ fn maximize_fixture() -> (Step, Value, Value) {
 
 #[test]
 fn maximize_allows_only_a_matching_one_point_bottom_inset_on_the_same_root() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let (resize, before, after) = maximize_fixture();
     let mut bad_window = after.clone();
     bad_window["front_window"]["window_id"] = json!(15);
@@ -938,6 +981,8 @@ fn maximize_allows_only_a_matching_one_point_bottom_inset_on_the_same_root() {
 
 #[test]
 fn toolbar_press_survives_an_unrelated_buffer_and_reads_only_focused_empty_state() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let mut state = snapshot();
     let bounds = state["front_window"]["bounds"].clone();
     state["outline"][1] = json!({"ref":"c2","identity":"a2","parent":"a3",
@@ -1010,6 +1055,8 @@ fn toolbar_press_survives_an_unrelated_buffer_and_reads_only_focused_empty_state
 
 #[test]
 fn native_scroll_and_selection_require_an_attested_ref_and_direction() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let mut state = snapshot();
     let bounds = state["front_window"]["bounds"].clone();
     state["outline"][1] = json!({"ref":"c2","identity":"a2","parent":"a3",
@@ -1068,6 +1115,8 @@ fn native_scroll_and_selection_require_an_attested_ref_and_direction() {
 
 #[test]
 fn controller_blockers_identify_the_failed_boundary_without_reflecting_contents() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     for (code, expected) in [
         ("no_matching_ax_window", "Accessibility frame"),
         ("observer_unavailable", "track changes"),
@@ -1089,6 +1138,8 @@ fn controller_blockers_identify_the_failed_boundary_without_reflecting_contents(
 
 #[test]
 fn named_pointer_receipts_require_new_object_bound_observations() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     for (op, expected, state_key) in [
         ("move", "pointer_at", "pointer_at"),
         ("right_click", "menu_opened", "menu_at"),
@@ -1161,6 +1212,8 @@ fn named_pointer_receipts_require_new_object_bound_observations() {
 
 #[test]
 fn scoped_switch_inspection_cannot_authorize_any_input_or_change_window() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let mut observed = snapshot();
     observed["switch_inspection"] = json!(true);
     observed["frontmost"] = json!(true);
@@ -1201,6 +1254,8 @@ fn scoped_switch_inspection_cannot_authorize_any_input_or_change_window() {
 
 #[test]
 fn tab_selection_never_arms_button_inspection() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let mut before = snapshot();
     let bounds = before["front_window"]["bounds"].clone();
     let nodes = before["outline"].as_array_mut().unwrap();

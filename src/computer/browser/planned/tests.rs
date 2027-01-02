@@ -2,10 +2,9 @@
 //! policy boundary. The peer emulates CDP over a private socket. No executable,
 //! display, network, account, user input or real website is involved.
 use super::*;
-use crate::computer::browser::pipe::Pipe;
+use crate::computer::browser::pipe::{Pipe, Stream};
 use std::{
     io::{BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
     sync::{Mutex, atomic::Ordering},
     thread::JoinHandle,
 };
@@ -267,13 +266,13 @@ struct Fixture {
     target: Option<Planned>,
     site: Arc<Mutex<Site>>,
     interrupt: Arc<AtomicBool>,
-    events: UnixStream,
+    events: Stream,
     peer: Option<JoinHandle<()>>,
 }
 
 impl Fixture {
     fn open() -> Self {
-        let (client, server) = UnixStream::pair().unwrap();
+        let (client, server) = Stream::pair().unwrap();
         let events = server.try_clone().unwrap();
         let pipe = Pipe::connect(client.try_clone().unwrap(), client).unwrap();
         let site = Arc::new(Mutex::new(Site::default()));

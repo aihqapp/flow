@@ -1,5 +1,7 @@
 # Flow Voice release readiness
 
+See the [platform verification record](platform-verification.md) for development packages and remaining gaps.
+
 **Current scope** — Flow Voice has a locally signed macOS development app.
 [Apple silicon evidence](compatibility.md#evidence-on-apple-silicon) covers
 local upgrades and permission retention. Distribution signing, installers
@@ -21,7 +23,10 @@ succeed.
 | macOS builds | Rust checks, Swift tests, plan acceptance, local signing and upgrade identity checks for the unified app | Runner identity checks cannot verify user permissions or distribution trust. |
 | macOS integration | Staged engine tests with the Swift bridge via `integration/test.sh` | Live microphone and provider checks remain opt-in. |
 | Linux runtime | Hex source pin, commit gate self-test, Rust formatting, lint, locked tests and release builds of the helpers | The macOS Swift and AppKit workspace has no Linux desktop bundle. |
-| Windows portable tests | Locked MSVC dependency resolution and [standalone tests](../.github/scripts/test-portable.sh) for privacy and shortcut logic | The Windows job does not compile the full runtime or produce an installer. |
+| Windows portable tests | Locked MSVC dependency resolution and [standalone tests](../.github/scripts/test-portable.sh) for privacy and shortcut logic | Portable subset only. |
+| Windows runtime (x64 and arm64) | Full MSVC helper tests, lint, release builds and isolated smoke | No interactive desktop. |
+| Windows voice host and MSIX | x64 staged host, helpers, unsigned package, extraction and temporary test signing on a hosted VM | Requires distribution signing and interactive testing. |
+| Linux voice host and package | Ubuntu staged host, Debian package, synthetic revision upgrade, render and purge | X11 and Wayland user sessions still required. |
 
 For a local check, start with [Development](../README.md#development).
 Keep [live checks](compatibility.md#live-checks) opt-in. Use disposable
@@ -52,10 +57,10 @@ publication. Flow maintains its own workflow and signing identities.
    - **Linux** — Integrate the desktop and controller, then test microphone,
      shortcuts, paste and permissions on each supported display system.
      Install and upgrade a packaged build on a clean supported distribution.
-   - **Windows** — Replace Unix [process groups and sockets](../src/process.rs),
-     [browser file descriptors](../src/computer/browser/pipe.rs) and
-     [file ownership checks](../src/computer/history/store.rs) with native
-     adapters. Require full runtime tests, desktop integration and a signed
+   - **Windows** — Exercise [Job Objects](../src/process.rs),
+     [browser transport](../src/computer/browser/pipe.rs) and
+     [private files](../src/private_fs.rs) under standard and elevated tokens.
+     Require full runtime tests, desktop integration and a signed
      installer that passes clean install, upgrade and uninstall checks.
 3. Verify dictation, Ask and supervised Computer Use in the installed package
    without a separate Hex install. Record failures and unsupported capabilities.

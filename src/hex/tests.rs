@@ -6,7 +6,13 @@ mod fixture;
 use fixture::*;
 
 fn client(port: u16, version: &str, bearer: &str) -> Result<Hex> {
-    let mut file = tempfile::NamedTempFile::new()?;
+    let dir = tempfile::tempdir()?;
+    #[cfg(windows)]
+    crate::private_fs::protect(dir.path())?;
+    #[cfg(windows)]
+    let mut file = tempfile::Builder::new().make_in(dir.path(), crate::private_fs::create_new)?;
+    #[cfg(unix)]
+    let mut file = tempfile::NamedTempFile::new_in(dir.path())?;
     write!(
         file,
         "{}",

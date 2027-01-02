@@ -3,26 +3,39 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+#[cfg(unix)]
+pub(super) use std::os::unix::net::UnixStream as Stream;
+#[cfg(unix)]
+use std::{
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::{fs::PermissionsExt, net::UnixStream, process::CommandExt},
     },
     path::Path,
     process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver, RecvTimeoutError},
-    thread::{self, JoinHandle},
-    time::{Duration, Instant},
 };
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::Child;
+#[cfg(windows)]
+pub(super) use windows::Stream;
 
 pub(super) struct Pipe {
     child: Option<(Child, tempfile::TempDir)>,
-    writer: UnixStream,
+    writer: Stream,
     reader: Reader,
     pub(super) lifecycle: super::lifecycle::Monitor,
     cancelled_read: Option<(u64, Option<String>)>,
     serial: u64,
 }
 
+#[cfg(unix)]
 fn endpoint(stream: UnixStream) -> Result<OwnedFd> {
     // SAFETY: stream is live. Duplicate above Chromium's descriptors 3 and 4.
     let fd = unsafe { libc::fcntl(stream.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 5) };
@@ -32,7 +45,22 @@ fn endpoint(stream: UnixStream) -> Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+const FLAGS: &[&str] = &[
+    "--remote-debugging-pipe",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-background-networking",
+    "--disable-sync",
+    "--disable-extensions",
+    "--use-mock-keychain",
+    "--disable-component-update",
+    "--disable-default-apps",
+    "--disable-search-engine-choice-screen",
+    "about:blank",
+];
+
 impl Pipe {
+    #[cfg(unix)]
     pub(super) fn open() -> Result<Self> {
         let executable = [
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -73,19 +101,7 @@ impl Pipe {
                 "--user-data-dir={}",
                 data.to_str().context("Unsupported profile path.")?
             ))
-            .args([
-                "--remote-debugging-pipe",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-background-networking",
-                "--disable-sync",
-                "--disable-extensions",
-                "--use-mock-keychain",
-                "--disable-component-update",
-                "--disable-default-apps",
-                "--disable-search-engine-choice-screen",
-                "about:blank",
-            ]);
+            .args(FLAGS);
         // SAFETY: only async-signal-safe dup2 and errno reads between fork and exec.
         unsafe {
             launch.pre_exec(move || {
@@ -103,15 +119,24 @@ impl Pipe {
         // waiting for the handshake. Startup failure must produce EOF.
         drop(launch);
         pipe.child = Some((child, profile));
-        pipe.call(
+        pipe.handshake()
+    }
+
+    #[cfg(windows)]
+    pub(super) fn open() -> Result<Self> {
+        windows::open(false)
+    }
+
+    fn handshake(mut self) -> Result<Self> {
+        self.call(
             None,
             "Browser.setDownloadBehavior",
             json!({"behavior":"deny"}),
         )?;
-        Ok(pipe)
+        Ok(self)
     }
 
-    pub(super) fn connect(writer: UnixStream, input: UnixStream) -> Result<Self> {
+    pub(super) fn connect(writer: Stream, input: Stream) -> Result<Self> {
         let lifecycle = super::lifecycle::Monitor::default();
         let reader = Reader::start(input, lifecycle.clone())?;
         Ok(Self {
@@ -159,6 +184,23 @@ impl Pipe {
         params: Value,
         before_write: impl FnOnce() -> Result<()>,
     ) -> Result<Value> {
+        self.exchange(
+            session,
+            method,
+            params,
+            before_write,
+            Duration::from_secs(5),
+        )
+    }
+
+    fn exchange(
+        &mut self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+        before_write: impl FnOnce() -> Result<()>,
+        budget: Duration,
+    ) -> Result<Value> {
         self.serial += 1;
         let mut message = json!({"id":self.serial, "method":method, "params":params});
         if let Some(id) = session {
@@ -166,7 +208,7 @@ impl Pipe {
         }
         let mut bytes = serde_json::to_vec(&message)?;
         bytes.push(0);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + budget;
         let deadline = self
             .lifecycle
             .check()?
@@ -232,12 +274,12 @@ impl Pipe {
 // Only replies cross the bounded channel. Losing any frame closes this path.
 struct Reader {
     replies: Receiver<Value>,
-    socket: UnixStream,
+    socket: Stream,
     worker: Option<JoinHandle<()>>,
 }
 
 impl Reader {
-    fn start(socket: UnixStream, monitor: super::lifecycle::Monitor) -> Result<Self> {
+    fn start(socket: Stream, monitor: super::lifecycle::Monitor) -> Result<Self> {
         let (send, replies) = mpsc::sync_channel(1);
         let mut input = BufReader::new(socket.try_clone()?);
         let worker = thread::Builder::new()

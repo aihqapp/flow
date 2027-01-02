@@ -5,10 +5,16 @@ mod interrupt;
 #[path = "../src/bin/control/revoke.rs"]
 mod revoke;
 
+#[cfg(windows)]
+#[path = "../src/local_pipe.rs"]
+mod local_pipe;
+#[cfg(windows)]
+use crate::local_pipe::Endpoint as UnixStream;
 use interrupt::{Cleanup, Interrupt};
 use revoke::{Listener, gesture};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::{
-    os::unix::net::UnixStream,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -93,11 +99,13 @@ fn a22_cleanup_timeout_and_forced_exit_are_uncertain() {
 fn a22_blocked_command_in_another_process() {
     use std::{
         io::{Read, Write},
-        os::fd::OwnedFd,
         process::{Command, Stdio},
     };
-    if let Ok(fd) = std::env::var("INTERRUPT_FIXTURE_FD") {
-        let listener = Listener::inherited(fd.parse().unwrap()).unwrap();
+    if let Ok(_fd) = std::env::var("INTERRUPT_FIXTURE_FD") {
+        #[cfg(windows)]
+        let listener = Listener::open(UnixStream::stderr().unwrap()).unwrap();
+        #[cfg(unix)]
+        let listener = Listener::inherited(_fd.parse().unwrap()).unwrap();
         let mut worker = listener
             .begin(17, Instant::now() + Duration::from_secs(3))
             .unwrap();
@@ -108,8 +116,15 @@ fn a22_blocked_command_in_another_process() {
             |_| Ok(()),
             |point, release| {
                 assert_eq!(point, 0);
-                std::io::stderr()
-                    .write_all(if release { b"up" } else { b"down" })
+                #[cfg(windows)]
+                let mut sink = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&_fd)
+                    .unwrap();
+                #[cfg(unix)]
+                let mut sink = std::io::stderr();
+                sink.write_all(if release { b"up" } else { b"down" })
                     .unwrap();
                 if !release {
                     let deadline = Instant::now() + Duration::from_secs(2);
@@ -131,19 +146,52 @@ fn a22_blocked_command_in_another_process() {
 
     // A shell shim translates the extra descriptor argument for libtest.
     // The child executes the same production listener against a fake sink.
-    let (mut events, peer) = UnixStream::pair().unwrap();
-    events
-        .set_read_timeout(Some(Duration::from_secs(4)))
-        .unwrap();
-    let mut command = Command::new("/bin/sh");
-    command.arg("-c").arg(r#"INTERRUPT_FIXTURE_FD="$2" exec "$0" --exact a22_blocked_command_in_another_process --nocapture"#)
+    #[cfg(unix)]
+    let (mut events, mut command) = {
+        use std::os::fd::OwnedFd;
+        let (events, peer) = UnixStream::pair().unwrap();
+        events
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg(r#"INTERRUPT_FIXTURE_FD="$2" exec "$0" --exact a22_blocked_command_in_another_process --nocapture"#)
         .arg(std::env::current_exe().unwrap())
         .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(OwnedFd::from(peer));
+        (events, command)
+    };
+    #[cfg(windows)]
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let events = dir.path().join("events");
+    #[cfg(windows)]
+    let mut command = {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.args([
+            "--exact",
+            "a22_blocked_command_in_another_process",
+            "--nocapture",
+        ])
+        .env("INTERRUPT_FIXTURE_FD", &events)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null());
+        c
+    };
     let cancel = Arc::new(AtomicBool::new(false));
-    let (mut child, mut channel) = Interrupt::spawn(&mut command, cancel.clone()).unwrap();
+    let (mut child, mut channel) =
+        Interrupt::spawn(&mut command, cancel.clone(), Command::spawn).unwrap();
     drop(command);
     assert!(channel.arm(17));
     let mut down = [0; 4];
+    #[cfg(windows)]
+    {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while std::fs::read(&events).unwrap_or_default().len() < 4 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        down.copy_from_slice(&std::fs::read(&events).unwrap());
+    }
+    #[cfg(unix)]
     events.read_exact(&mut down).unwrap();
     assert_eq!(&down, b"down");
     cancel.store(true, Ordering::Release);
@@ -151,6 +199,9 @@ fn a22_blocked_command_in_another_process() {
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
     let mut rest = Vec::new();
+    #[cfg(windows)]
+    rest.extend_from_slice(&std::fs::read(events).unwrap()[4..]);
+    #[cfg(unix)]
     events.read_to_end(&mut rest).unwrap();
     assert_eq!(rest, b"up");
     assert_eq!(cleanup, Cleanup::Released { partial: true });

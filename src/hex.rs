@@ -126,6 +126,13 @@ impl Hex {
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(
+                windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+            );
+        }
         let file = options
             .open(path)
             .context("Cannot read local-api.json. Start Flow first.")?;
@@ -144,6 +151,9 @@ impl Hex {
                 "Flow engine discovery file must be private to your account"
             );
         }
+        #[cfg(windows)]
+        crate::private_fs::check(&file)
+            .context("Flow engine discovery file must be private to your account")?;
         let info: Discovery = serde_json::from_reader(file.take(4096))
             .map_err(|_| anyhow!("Invalid Flow engine discovery file"))?;
         ensure!(info.api_version == API, "Flow requires speech API v2");
@@ -274,6 +284,28 @@ impl Hex {
         after_playback: bool,
         listening: impl FnOnce() -> Result<bool>,
     ) -> Result<Option<Recording>> {
+        let source = if after_playback {
+            "Flow Voice follow-up"
+        } else {
+            "Flow"
+        };
+        self.start_capture("/dictations", source, listening)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn start_watch_if(
+        &self,
+        listening: impl FnOnce() -> Result<bool>,
+    ) -> Result<Option<Recording>> {
+        self.start_capture("/dictations/watch-speech", "Flow speech watch", listening)
+    }
+
+    fn start_capture(
+        &self,
+        route: &str,
+        source: &str,
+        listening: impl FnOnce() -> Result<bool>,
+    ) -> Result<Option<Recording>> {
         ensure!(
             self.status()?.service_capture,
             "This Flow engine does not offer desktop microphone capture"
@@ -284,15 +316,9 @@ impl Hex {
         if !listening()? {
             return Ok(None);
         }
-        // Keep the playback boundary across all attempts at the same reply.
-        let source = if after_playback {
-            "Flow Voice follow-up"
-        } else {
-            "Flow"
-        };
         let response = self
             .agent
-            .post(format!("{}/dictations", self.base))
+            .post(format!("{}{route}", self.base))
             .header("Authorization", &self.bearer)
             .header("Content-Type", "application/json")
             .send_json(serde_json::json!({"source":source}));

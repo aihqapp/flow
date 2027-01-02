@@ -8,7 +8,82 @@ the app is running. Include writing styles, app rules, custom Transform prompts
 and supported Labs. This supersedes the first manual backup design. The original
 Flow app and its account data are independent.
 
-## Setup and everyday use
+## Windows development build
+
+Open **Google sync** from the sidebar, tray or Ask workspace. Select
+**Sign in with Google**, choose a Desktop client JSON for the same project
+used by the Mac and authorize Drive app data access in your browser.
+A web client registered for a different application cannot be used here.
+Keep the file private. Windows stores the login in Credential Manager.
+Sign-in performs a read-only check. Flow verifies token refresh, confirms
+the Drive account, follows page tokens and validates the Mac v2 records.
+**Check Google connection** repeats the read-only inspection. A report of
+compatible keys describes the portable schema. Some keys may be unavailable
+or read-only on this particular Windows host.
+
+Two-way sync requires **Enable sync** and a separate
+confirmation. This can replace local values on first connection and publish
+this device's settings to Drive. While enabled, the workspace checks for
+local changes every three seconds and refreshes remote settings every
+minute. Closing the workspace stops the timer. Choose **Resume sync when I
+reopen the workspace** before enabling sync to restart it with the same
+linked account. Pause, sign out or a conflict clears automatic resume.
+Current Windows workspaces check the same account-specific authorization
+before every sync. Pausing or replacing it stops older sessions on their
+next check. Close older application versions before enabling sync.
+Changes to usage alone can take a minute to appear.
+Resolve conflicting settings on the Mac before retrying. If the account
+has only a legacy v1 file, migrate it by syncing on a Mac first.
+
+Windows sync covers supported sound, dictation, formatting, shortcut mode
+and Labs preferences, typing speed, volume, global and per-app modes,
+vocabulary, corrections and custom prompt text. Open **Synced prompts and
+usage** after syncing to manage prompts and view account totals. A prompt edit
+or deletion can reach other devices on the next sync. **Try Transform…**
+opens a preview. Check the instructions and text before sending to the
+named provider. No result is inserted automatically.
+
+The Windows engine uses the same writing presets as the Mac when the
+dictation style Lab is on. Per-mode overrides take priority. A Mac bundle
+identifier alone cannot identify a Windows process. Add a Windows app rule
+or use a shared site rule. Clearing an override returns to the global preset.
+The first connected account can import aggregate counts from retained
+Windows History. The next account starts fresh after sign-out. Windows
+contributes word, duration and dictation counts without transcripts. History
+that expires before sync, disabled History and cancelled entries cannot
+contribute. Deleting History does not subtract totals already contributed.
+Shortcut keys, history, permissions, provider settings, commands and credentials
+stay local. Each computer updates only its own v2 replica.
+If a remote update changes app rules or mode order while a local mode uses
+a custom command or an enabled rewrite provider, sync pauses before applying
+or publishing changes. Review routing and permissions locally before retrying.
+The Windows checkpoint and local preference backup use current-user DPAPI.
+A successful read-only check does not verify a live two-way transfer.
+With explicit opt-in, run `pwsh -File scripts/windows-live-drive.ps1 -Live`
+on a linked profile. It uses a unique test filename, two disposable device
+identities and synthetic settings, prompts and usage. It removes its test
+files and compares the original version listing. The fixture is compiled
+separately and never shipped in Flow.
+
+The live fixture interrupts the second device twice, after publication and
+after applying its patch. Reloading the serialized checkpoint must find the
+same replica, restore the target and count the contribution once. The test
+uses an in-memory settings host. A version change during upload requires an
+unchanged file set apart from the expected addition, identical contents for
+changed peers and a stable listing. The write is never replayed on that path.
+
+### Windows Home
+
+Choose **Home** in the workspace for this PC's retained dictation counts,
+time saved at your typing speed, and a separate view of the last synced
+account totals. These views overlap. The optional **Voice accuracy lab**
+scores the same five English sentences as the Mac. Captures use the private
+Ask path. Only a completed score and its timestamp are eligible to sync,
+and only under the account authorization active when the score is saved.
+The latest measurement wins, even if it has a lower score. The lab switch
+and the test text remain local.
+
+## Setup and everyday use on Mac
 
 1. Open the account control beside the bell in the top right of any pane. If necessary,
    choose a Google Desktop OAuth client file. Enable the Drive API for the
@@ -226,5 +301,5 @@ current settings, so check the account before proceeding.
 - macOS may request Keychain access again after a local signing change.
   Only approve prompts for the expected installed app and Google sign-in
   item. Keychain operations run outside the UI thread.
-- Sync across two physical Macs is a separate acceptance check. Windows
-  desktop support is still pending.
+- Sync across two physical Macs and live Mac-to-Windows convergence remain
+  separate acceptance checks.

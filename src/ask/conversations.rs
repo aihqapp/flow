@@ -4,14 +4,16 @@ use super::{ASK_TIMEOUT, Answer, ThreadSelection, Workspace};
 use crate::process::bounded_text;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::{
     collections::BTreeMap,
     env,
-    fs::{self, DirBuilder, File},
+    fs::{self, File},
     io::ErrorKind,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
+#[cfg(unix)]
 use tempfile::NamedTempFile;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +67,14 @@ struct Binding {
 }
 
 fn validate(name: &str) -> Result<()> {
+    #[cfg(windows)]
+    ensure!(
+        !matches!(name, "aux" | "con" | "nul" | "prn")
+            && !(name.len() == 4
+                && (name.starts_with("com") || name.starts_with("lpt"))
+                && name.as_bytes()[3].is_ascii_digit()),
+        "Reserved Windows device name"
+    );
     ensure!(
         (1..=64).contains(&name.len())
             && name.bytes().enumerate().all(|(i, c)| c.is_ascii_lowercase()
@@ -158,12 +168,20 @@ impl Store {
 
     fn open(dir: PathBuf) -> Result<Self> {
         ensure!(dir.is_absolute(), "FLOW_DATA_DIR must be absolute");
-        DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
-        let meta = dir.symlink_metadata()?;
-        ensure!(
-            meta.is_dir() && private(&meta),
-            "Use a private Flow data directory with mode 0700"
-        );
+        #[cfg(windows)]
+        crate::private_fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)?;
+            let meta = dir.symlink_metadata()?;
+            ensure!(
+                meta.is_dir() && private(&meta),
+                "Use a private Flow data directory with mode 0700"
+            );
+        }
         Ok(Self { dir })
     }
 
@@ -175,20 +193,32 @@ impl Store {
     ) -> Result<Option<T>> {
         validate(name)?;
         let path = self.dir.join(format!("{name}.{extension}"));
-        let file = match File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-        {
+        let opened = {
+            #[cfg(windows)]
+            {
+                crate::private_fs::read(&path)
+            }
+            #[cfg(unix)]
+            {
+                File::options()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(path)
+            }
+        };
+        let file = match opened {
             Ok(file) => file,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err.into()),
         };
-        let meta = file.metadata()?;
-        ensure!(
-            meta.is_file() && meta.nlink() == 1 && private(&meta),
-            "Unsafe conversation mapping"
-        );
+        #[cfg(unix)]
+        {
+            let meta = file.metadata()?;
+            ensure!(
+                meta.is_file() && meta.nlink() == 1 && private(&meta),
+                "Unsafe conversation mapping"
+            );
+        }
         let text = bounded_text(file, limit)?;
         serde_json::from_str(&text)
             .ok()
@@ -210,6 +240,9 @@ impl Store {
     fn lock(&self) -> Result<DirectoryLock> {
         // Hold a nonblocking lock through the provider call and commit, including
         // resume turns. Never queue another question behind a running turn.
+        #[cfg(windows)]
+        let lock = crate::private_fs::open_or_create(&self.dir.join(".conversations.lock"))?;
+        #[cfg(unix)]
         let lock = File::options()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
@@ -307,6 +340,7 @@ impl Store {
     }
 }
 
+#[cfg(unix)]
 fn private(meta: &fs::Metadata) -> bool {
     // SAFETY: geteuid takes no arguments and has no preconditions.
     meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0
@@ -341,6 +375,10 @@ impl Conversation {
             );
             return Ok(id);
         }
+        #[cfg(windows)]
+        let mut temp = tempfile::Builder::new()
+            .make_in(self.path.parent().unwrap(), crate::private_fs::create_new)?;
+        #[cfg(unix)]
         let mut temp = NamedTempFile::new_in(self.path.parent().unwrap())?;
         serde_json::to_writer(
             &mut temp,
@@ -446,10 +484,21 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ask::tests::{provider, repo};
-    use std::{os::unix::fs::symlink, time::Duration};
+    #[cfg(unix)]
+    use crate::ask::tests::provider;
+    use crate::ask::tests::repo;
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    use std::time::Duration;
     use tempfile::tempdir;
 
+    #[cfg(windows)]
+    fn fixture(dir: &Path) -> Result<Provider> {
+        let executable = crate::ask::tests::native_provider(dir, "conversation")?;
+        fs::create_dir(dir.join("home"))?;
+        Provider::resolve(&executable, &dir.join("home"))
+    }
+    #[cfg(unix)]
     fn fixture(dir: &Path) -> Result<Provider> {
         let executable = provider(dir, FAKE)?;
         symlink(&executable, dir.join("codex"))?;
@@ -457,6 +506,7 @@ mod tests {
         Provider::resolve(&dir.join("codex"), &dir.join("home"))
     }
 
+    #[cfg(unix)]
     const FAKE: &str = r#"
         test "$1 $2" = 'exec --json'
         shift 2
@@ -513,6 +563,8 @@ mod tests {
 
     #[test]
     fn separate_launches_resume_only_the_bound_checkout_and_directory() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let tmp = tempdir()?;
         let root = tmp.path().join("repo");
         repo(&root, "first")?;
@@ -531,6 +583,9 @@ mod tests {
                 && !saved.contains("private trace")
                 && !saved.contains("first-secret")
         );
+        #[cfg(windows)]
+        crate::private_fs::read(&mapping)?;
+        #[cfg(unix)]
         assert_eq!(mapping.metadata()?.mode() & 0o777, 0o600);
         let store = Store::open(data)?;
         let reopened = Workspace::open(&subdir)?;
@@ -560,19 +615,27 @@ mod tests {
 
     #[test]
     fn provider_resolution_rejects_drift_but_allows_workspace_cleanup() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let tmp = tempdir()?;
         let root = tmp.path().join("repo");
         repo(&root, "first")?;
         let workspace = Workspace::open(&root)?;
         let fake = fixture(tmp.path())?;
         let store = Store::open(tmp.path().join("data"))?;
+        #[cfg(unix)]
         let path = tmp.path().join("codex");
+        #[cfg(windows)]
+        let path = fake.command.clone();
         let home = tmp.path().join("home");
         assert!(Provider::resolve(Path::new("./codex"), &home).is_err());
         assert_eq!(Provider::resolve(&path, &home)?.command, fake.command);
         ask(&store, &fake, &workspace, "first-secret")?;
         fs::rename(&fake.command, tmp.path().join("old"))?;
+        #[cfg(unix)]
         provider(tmp.path(), FAKE)?;
+        #[cfg(windows)]
+        crate::ask::tests::native_provider(tmp.path(), "conversation")?;
         ask(
             &store,
             &Provider::resolve(&path, &home)?,
@@ -589,7 +652,11 @@ mod tests {
         );
         fs::remove_dir(&home)?;
         fs::rename(tmp.path().join("old-home"), &home)?;
+        #[cfg(windows)]
+        let path = tmp.path().join("old");
+        #[cfg(unix)]
         fs::remove_file(tmp.path().join("codex"))?;
+        #[cfg(unix)]
         symlink(tmp.path().join("old"), tmp.path().join("codex"))?;
         assert!(
             store
@@ -599,6 +666,7 @@ mod tests {
         fs::remove_dir(home)?;
         let broken = store.dir.join("broken.json");
         fs::write(&broken, "unreadable")?;
+        #[cfg(unix)]
         fs::set_permissions(&broken, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
         assert!(store.select(&workspace, "broken", &fake).is_err());
         assert_eq!(
@@ -612,6 +680,8 @@ mod tests {
 
     #[test]
     fn replacement_during_turn_never_binds_the_answer() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let tmp = tempdir()?;
         let root = tmp.path().join("repo");
         repo(&root, "original")?;
@@ -620,12 +690,14 @@ mod tests {
         let store = Store::open(tmp.path().join("data"))?;
         let error = ask(&store, &fake, &workspace, "replace").unwrap_err();
         assert!(error.to_string().contains("Workspace changed"));
-        assert_eq!(store.dir.read_dir()?.count(), 0);
+        assert_eq!(store.dir.read_dir()?.count(), usize::from(cfg!(windows)));
         Ok(())
     }
 
     #[test]
     fn releasing_a_turn_unlocks_even_with_a_duplicate_handle() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let tmp = tempdir()?;
         let root = tmp.path().join("repo");
         repo(&root, "first")?;
@@ -642,6 +714,8 @@ mod tests {
 
     #[test]
     fn errors_release_lock_and_never_change_or_recreate_a_binding() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let tmp = tempdir()?;
         let root = tmp.path().join("repo");
         repo(&root, "first")?;
@@ -651,7 +725,7 @@ mod tests {
         for question in ["invalid", "empty", "timeout", "truncated", "failed"] {
             let error = ask(&store, &fake, &workspace, question).unwrap_err();
             assert!(!format!("{error:#}").contains("private"));
-            assert_eq!(store.dir.read_dir()?.count(), 0);
+            assert_eq!(store.dir.read_dir()?.count(), usize::from(cfg!(windows)));
         }
         ask(&store, &fake, &workspace, "first-secret")?;
         let path = store.dir.join("review.json");
@@ -666,7 +740,7 @@ mod tests {
         assert!(store.forget(&workspace, "review", None).is_err());
         drop(busy);
         store.forget(&workspace, "review", None)?;
-        assert_eq!(store.dir.read_dir()?.count(), 0);
+        assert_eq!(store.dir.read_dir()?.count(), usize::from(cfg!(windows)));
         assert!(store.forget(&workspace, "review", None).is_err());
         let pending = store.select(&workspace, "review", &fake)?;
         fs::write(&path, "competing write")?;
@@ -675,18 +749,30 @@ mod tests {
         let events = format!("{event}\n{{\"type\":\"turn.completed\"}}");
         assert!(pending.finish(&workspace, &events).is_err());
         assert_eq!(fs::read_to_string(path)?, "competing write");
-        assert_eq!(store.dir.read_dir()?.count(), 1);
+        assert_eq!(
+            store.dir.read_dir()?.count(),
+            1 + usize::from(cfg!(windows))
+        );
         Ok(())
     }
 
     #[test]
     fn rejects_unsafe_names_symlinks_and_invalid_or_duplicate_ids() -> Result<()> {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         let tmp = tempdir()?;
         let store = Store::open(tmp.path().join("data"))?;
         for name in ["", "../other", "A", "-bad", "a/b", "a\nb", &"z".repeat(65)] {
             assert!(store.read(name).is_err());
         }
+        #[cfg(unix)]
         symlink(tmp.path().join("missing"), store.dir.join("bad.json"))?;
+        #[cfg(windows)]
+        {
+            let target = tmp.path().join("target");
+            fs::write(&target, "{}")?;
+            fs::hard_link(&target, store.dir.join("bad.json"))?;
+        }
         assert!(store.read("bad").is_err());
         assert!(Store::open(PathBuf::from("relative")).is_err());
         let valid =

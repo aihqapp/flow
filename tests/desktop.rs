@@ -1,31 +1,80 @@
 //! Desktop protocol with disposable providers only.
 use serde_json::{Value, json};
+#[path = "fixtures/scripts.rs"]
+mod scripts;
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(windows)]
+#[path = "../src/private_fs.rs"]
+#[allow(dead_code)]
+mod private_fs;
 use std::{
-    fs,
     io::{BufRead, BufReader, Write},
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
+fn fixture_home() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    private_fs::protect(tmp.path()).unwrap();
+    tmp
+}
+
+fn executable_path(dir: &Path, name: &str) -> std::path::PathBuf {
+    dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+}
+
+fn environment(dir: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
+    let mut vars = scripts::environment(dir);
+    #[cfg(unix)]
+    let path = format!("{}:/usr/bin:/bin", dir.display()).into();
+    #[cfg(windows)]
+    let path =
+        std::env::join_paths([dir, &Path::new(env!("ProgramFiles")).join("Git/cmd")]).unwrap();
+    vars.push(("PATH", path));
+    vars
+}
+
+fn interrupt(child: &Child) {
+    // SAFETY: this is our unreaped child in its own Windows process group.
+    #[cfg(unix)]
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::*;
+        assert_ne!(
+            unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.id()) },
+            0
+        );
+    }
+}
+
 fn start(dir: &Path, request: Value) -> Child {
     start_with_flags(dir, request, &[])
 }
 
 fn start_with_flags(dir: &Path, request: Value, flags: &[&str]) -> Child {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_flow"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_flow"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
+    }
+    let mut child = command
         .arg("desktop")
         .args(flags)
         .current_dir(dir)
         .env_clear()
+        .envs(environment(dir))
         .env("HOME", dir)
         .env("CODEX_HOME", dir)
         .env("FLOW_DATA_DIR", dir.join("links"))
         .env("FLOW_ENGINE_DIR", dir)
         .env("FLOW_ENGINE_PATH", std::env::current_exe().unwrap())
-        .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -55,7 +104,7 @@ fn finish(child: Child) -> Value {
 
 #[test]
 fn invalid_key_configuration_never_echoes_credentials_or_becomes_a_task() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fixture_home();
     // Rejection must happen before accessing a Keychain, even on macOS.
     let request = json!({"op":"byok","action":"save","host":"https://bad.invalid/path",
                          "model":"fixture","key":"disposable-private-marker"});
@@ -71,7 +120,7 @@ fn invalid_key_configuration_never_echoes_credentials_or_becomes_a_task() {
 
 #[test]
 fn a10_plans_only_never_dispatches_a_legacy_command() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fixture_home();
     let dir = tmp.path();
     // Empty text keeps even a broken dispatcher from opening a real browser.
     let browser = json!({"op":"browser","provider":"offline","text":""});
@@ -88,24 +137,25 @@ fn a10_plans_only_never_dispatches_a_legacy_command() {
 }
 
 fn script(dir: &Path, name: &str, body: &str) {
-    let path = dir.join(name);
+    let path = executable_path(dir, name);
     fs::write(
         &path,
         format!("#!/bin/sh\nset -eu\necho private >&2\n{body}"),
     )
     .unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    scripts::install(&path);
 }
 
 #[test]
 fn ask_requires_current_identity_trust_and_valid_text() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fixture_home();
     let dir = tmp.path();
     let init = || {
         assert!(
             Command::new("git")
                 .env_clear()
                 .env("HOME", dir)
+                .envs(environment(dir))
                 .current_dir(dir)
                 .args(["init", "-q"])
                 .status()
@@ -166,7 +216,12 @@ echo '{"type":"turn.completed"}'
     assert_eq!(run(ask.clone())["event"], "error");
     let mut replacement: Value = serde_json::from_slice(&original).unwrap();
     replacement["thread"] = json!("abcdef01-0123-0123-0123-0123456789ab");
+    #[cfg(windows)]
+    private_fs::create_new(&link).unwrap();
     fs::write(&link, replacement.to_string()).unwrap();
+    #[cfg(windows)]
+    private_fs::read(&link).unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&link, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(list()["threads"]["demo"], replacement["thread"]);
     let rejected = run(ask.clone());
@@ -184,14 +239,14 @@ echo '{"type":"turn.completed"}'
         thread::sleep(Duration::from_millis(10));
     }
     // SAFETY: This is our unreaped child.
-    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+    interrupt(&child);
     assert_eq!(finish(child), json!({"event":"cancelled"}));
     assert!(began.elapsed() < Duration::from_secs(5));
 }
 
 #[test]
 fn only_a_fresh_review_can_press() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fixture_home();
     let dir = tmp.path();
     script(
         dir,
@@ -215,7 +270,7 @@ while IFS= read -r line; do
 done
 "#,
     );
-    let controller = dir.join("peer");
+    let controller = executable_path(dir, "peer");
     let connected = finish(start(
         dir,
         json!({"op":"controller","controller":controller}),
@@ -244,11 +299,12 @@ done
     let (mut child, current) = preview();
     assert!(!dir.join("press").exists());
     send(&mut child, current);
-    assert_eq!(finish(child)["event"], "result");
+    let outcome = finish(child);
+    assert_eq!(outcome["event"], "result", "{outcome}");
     assert_eq!(fs::read_to_string(dir.join("press")).unwrap(), "8\n");
 
     script(dir, "replacement", r#"touch "$HOME/untrusted""#);
-    fs::rename(dir.join("replacement"), &controller).unwrap();
+    fs::rename(executable_path(dir, "replacement"), &controller).unwrap();
     let rejected = finish(start(
         dir,
         json!({"op":"computer","controller":controller,"identity":identity,"pid":42,"text":"Click blue."}),
@@ -260,21 +316,23 @@ done
 
 #[test]
 fn controller_change_during_health_check_requires_reconnection() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fixture_home();
     let dir = tmp.path();
     script(
         dir,
         "peer",
         r#"
 read -r line
-mv "$HOME/peer" "$HOME/old"
-cp "$HOME/old" "$HOME/peer"
+peer="$HOME/peer"
+if test -f "$peer.exe"; then peer="$peer.exe"; fi
+mv "$peer" "$HOME/old"
+cp "$HOME/old" "$peer"
 echo '{"id":1,"ok":true,"ax_trusted":true}'
 "#,
     );
     let rejected = finish(start(
         dir,
-        json!({"op":"controller","controller":dir.join("peer")}),
+        json!({"op":"controller","controller":executable_path(dir,"peer")}),
     ));
     assert_eq!(rejected["event"], "error");
     assert!(rejected["text"].as_str().unwrap().contains("Reconnect"));
@@ -317,7 +375,7 @@ fn interruptions_use_the_active_model_without_postprocessing_or_history() {
             assert!(!dir.join("links").exists());
         },
     );
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fixture_home();
     for invalid in [
         request(0),
         request(1),
@@ -343,7 +401,7 @@ fn ending_voice_chat_cancels_pending_interruption_inference() {
             let mut child = start(dir, json!({"op":"interruption","pcm":"Bwc="}));
             pending.recv_timeout(Duration::from_secs(3)).unwrap();
             // SAFETY: Our child has sent /finish and has not been reaped.
-            assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+            interrupt(&child);
             wait_for_voice_exit(&mut child);
             assert_eq!(finish(child), json!({"event":"cancelled"}));
         },
@@ -635,7 +693,7 @@ fn explicitly_finishing_an_empty_recording_never_reopens_the_mic() {
 
 #[test]
 fn after_playback_requires_voice_chat_before_contacting_the_engine() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fixture_home();
     for request in [
         json!({"op":"record","afterPlayback":true}),
         json!({"op":"record","afterPlayback":true,"autoFinish":false}),
@@ -647,34 +705,56 @@ fn after_playback_requires_voice_chat_before_contacting_the_engine() {
     }
 }
 
+// A parallel fork can briefly inherit the writable descriptor of a fixture
+// copy before exec closes it. Retry only a refused spawn, never a child that
+// started, and propagate a persistent error with its original OS details.
+fn spawn_bundle_fixture(command: &mut Command) -> Child {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match command.spawn() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            result => return result.unwrap(),
+        }
+    }
+}
+
 // The fixture runs under the engine's bundle filename. No installed app or
 // personal discovery document participates in this test.
 #[test]
 fn bundled_capture_checks_the_sibling_process_before_authentication() {
     use fixture::*;
     let executable = std::env::current_exe().unwrap();
-    if executable.ends_with("FlowVoice") {
+    if executable.ends_with(executable_path(Path::new(""), "FlowVoice")) {
         let bin = executable.parent().unwrap();
         with_host(&[HEALTH, CAPS, START, FINISH], |root, _| {
             let start = |path: &Path| {
-                let mut child = Command::new(path)
+                let mut command = Command::new(path);
+                command
                     .arg("desktop")
                     .env_clear()
                     .env("HOME", root)
+                    .envs(environment(root))
                     .env("FLOW_ENGINE_DIR", root)
                     .env("FLOW_ENGINE_PATH", &executable)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
+                    .stderr(Stdio::piped());
+                let mut child = spawn_bundle_fixture(&mut command);
                 send(&mut child, json!({"op":"record"}));
                 child
             };
-            let error = finish(start(&bin.join("Other.app/Contents/MacOS/flow")));
+            let error = finish(start(&executable_path(
+                bin,
+                "Other.app/Contents/MacOS/flow",
+            )));
             assert_eq!(error["event"], "error");
             assert!(error["text"].as_str().unwrap().contains("does not belong"));
-            let mut own = start(&bin.join("flow"));
+            let mut own = start(&executable_path(bin, "flow"));
             assert_eq!(event(&mut own)["event"], "recording");
             send(&mut own, json!({"op":"finish"}));
             assert_eq!(event(&mut own)["event"], "transcribing");
@@ -687,17 +767,22 @@ fn bundled_capture_checks_the_sibling_process_before_authentication() {
     let other = bin.join("Other.app/Contents/MacOS");
     fs::create_dir_all(&other).unwrap();
     for folder in [&bin, &other] {
-        fs::copy(env!("CARGO_BIN_EXE_flow"), folder.join("flow")).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_flow"), executable_path(folder, "flow")).unwrap();
     }
     script(&other, "FlowVoice", "exit 1");
-    let engine = bin.join("FlowVoice");
+    let engine = executable_path(&bin, "FlowVoice");
     fs::copy(executable, &engine).unwrap();
-    let result = Command::new(engine)
+    let mut command = Command::new(engine);
+    command
         .args([
             "--exact",
             "bundled_capture_checks_the_sibling_process_before_authentication",
         ])
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let result = spawn_bundle_fixture(&mut command)
+        .wait_with_output()
         .unwrap();
     assert!(
         result.status.success(),
@@ -708,14 +793,18 @@ fn bundled_capture_checks_the_sibling_process_before_authentication() {
 
 #[test]
 fn rewrite_returns_only_a_preview_and_rejects_invalid_inputs() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fixture_home();
     let dir = tmp.path();
     script(
         dir,
         "codex",
         r#"
 test "$1 $2" = 'exec --ephemeral'
-test "$PWD" = "$HOME/task"
+if command -v cygpath >/dev/null; then
+    test "$PWD" -ef "$HOME/task"
+else
+    test "$PWD" = "$HOME/task"
+fi
 case "$*" in *'--sandbox read-only'*'--disable shell_tool'*'--disable apps'*) ;; *) exit 3 ;; esac
 data=$(cat)
 case "$data" in *'Make brief'*'Draft only'*) ;; *) exit 4 ;; esac
@@ -750,7 +839,7 @@ echo '{"text":"private","steps":[1]}' > "$2""#,
 
 #[test]
 fn discovery_is_passive_and_an_unavailable_choice_never_falls_back() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fixture_home();
     let dir = tmp.path();
     let run = |request| finish(start(dir, request));
     let catalog = || run(json!({"op":"providers"}));
@@ -774,7 +863,7 @@ fn discovery_is_passive_and_an_unavailable_choice_never_falls_back() {
     assert_eq!(choose("/bin/sh")["event"], "error");
     // The picker order can change. Remove the explicitly selected executable.
     assert_eq!(choose("agy")["selected"], "agy");
-    fs::remove_file(dir.join("agy")).unwrap();
+    fs::remove_file(executable_path(dir, "agy")).unwrap();
     assert_eq!(choose("agy")["event"], "error");
     let current = catalog();
     assert_eq!(current["selected"], "agy");
@@ -798,7 +887,7 @@ fn discovery_is_passive_and_an_unavailable_choice_never_falls_back() {
 
 #[test]
 fn meetings_request_structured_fields_and_reject_plain_rewrites() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fixture_home();
     let dir = tmp.path();
     let run = |kind: &str| {
         finish(start(
@@ -838,10 +927,13 @@ printf '%s' '{"text":"Wrong shape"}' > "$2"
 
 #[test]
 fn ask_keeps_the_live_count_current_after_a_burst_and_ignores_replays() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fixture_home();
     let dir = tmp.path();
     assert!(
         Command::new("git")
+            .env_clear()
+            .env("HOME", dir)
+            .envs(environment(dir))
             .args(["init", "-q"])
             .current_dir(dir)
             .status()
@@ -892,10 +984,13 @@ printf 'Answer' > "$2"
 
 #[test]
 fn ask_streams_safe_activity_before_the_answer_only_when_requested() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fixture_home();
     let dir = tmp.path();
     assert!(
         Command::new("git")
+            .env_clear()
+            .env("HOME", dir)
+            .envs(environment(dir))
             .args(["init", "-q"])
             .current_dir(dir)
             .status()
@@ -959,10 +1054,13 @@ printf 'Only the final answer' > "$2"
 
 #[test]
 fn ask_sends_only_append_only_final_speech_before_the_cli_exits() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fixture_home();
     let dir = tmp.path();
     assert!(
         Command::new("git")
+            .env_clear()
+            .env("HOME", dir)
+            .envs(environment(dir))
             .args(["init", "-q"])
             .current_dir(dir)
             .status()

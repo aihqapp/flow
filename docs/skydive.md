@@ -80,6 +80,121 @@ These examples illustrate [ADR 0002](adr/0002-floating-conversation.md), which g
 
 ## Current checkpoint
 
+**Windows 0.1.33, 2 January 2027.** On a disposable profile the System32
+Notepad launcher opened classic Notepad. Flow rejected it. The new route
+activates packaged Notepad directly and waits for stable window identity.
+A typed floating command computed 125 times 8 in Calculator, cleared
+Calculator and opened a verified new blank tab in packaged Notepad. The
+new test window had two blank tabs. A separate existing window was left
+open. The extracted package passed. A fully stopped Notepad restoring
+synthetic nonblank tabs and physical voice interruption still need testing.
+
+**Windows 0.1.31 workspace.** The Computer Use entry now leads into a
+floating mark, status, Stop and expandable composer. In a disposable
+desktop session, named and unpinned app switches, an interrupted task,
+verified return, plan review, and stale destination rejection passed.
+The physical spoken session below and unseen-workflow acceptance remain open.
+
+**Windows 0.1.30 development build, 2 January.** One typed session in the
+floating workspace opened Windows Calculator, computed 125 × 8, read back
+1,000, cleared it to zero and opened Notepad as the Windows notes app.
+It verified maximization, marked New tab, accepted “Click it” once, checked
+the new blank tab, recapped verified effects and stopped. A second expression
+(13 + 17) and cancelled and repeated button invocations were checked
+separately. The first Calculator probe failed because the expression control
+disappears when cleared. An operation still needs a readable equation.
+The arrow is short-lived and bound to the original window and tab selection.
+This covers Standard mode binary arithmetic and the packaged Windows 11
+Notepad. It does not certify arbitrary expressions or other notes editors.
+Next repeat with a physical microphone, audible interruption, target
+correction and takeover on an isolated Windows desktop.
+
+**Windows 0.1.28 development build.** The floating workspace resolved a
+request to inspect controls in an unpinned WinForms app, switch to a WPF
+app, inspect its controls and return to the first app. Both sets of
+controls and the final foreground window were checked. The playback
+fixture used the Windows synthesizer and a generated microphone WAV.
+A sustained voice paused the reply, confirmed interruption after output
+paused and released capture after silence. A short pulse paused and
+resumed the same utterance. Next test a real speaker, room echo, headset
+and a person correcting an active Calculator-to-Notes conversation.
+
+**Windows 0.1.27 development build.** On 2 January the user chose
+automatic listening after interruption while Hands-free remains enabled.
+A generated WAV interrupted a running focus sequence between disposable
+apps. Flow stopped switching, detected quiet, released the meter and
+recognized a fresh “Pause listening” without a click. Stop, uncheck and
+typed takeover also prevented rearm in separate runs. The interrupted
+audio is discarded. Next repeat with a real microphone, a correction
+and Calculator-to-Notes. Voice takeover during playback is still open.
+
+**Windows 0.1.26 development build.** The floating fixture switched to
+a named WinForms app, inspected its controls, switched to a named WPF
+app, inspected that app and returned to the first window. A separate
+live Codex run proposed a search for the middle word in a painted heading
+and a switch to the destination. The reviewed plan passed local OCR and
+foreground checks without changing the destination. Another live test
+passed text planning and a separately approved two-app transfer. These
+were synthetic fixtures. Next verify spoken interruption with physical
+input during a long operation and the Calculator-to-Notes session.
+No new Mac session was run on this machine.
+
+**Windows 0.1.23.** The standalone WinForms fixture passed edit, read,
+toggle, selection, stale state, replay, cancellation and password rejection
+after requesting activation when shown. It still requires the fixture's
+own root window to be in front. This does not qualify a continuous spoken
+session across real applications.
+
+**Windows 0.1.20 development build.** The local desktop fixture passed
+direct selection by explicit process name without prior window selection,
+a nine-step floating workflow, follow-ups, a unique control search and
+Stop. The WinForms and WPF windows were disposable. Provider-proposed
+geometry and focus operations only run directly for exact positive
+sequences. Negation, duplicate actions and reordering require review.
+This still needs a continuous spoken session spanning real applications
+with interruptions, target changes and independent effect checks.
+
+**1 January 2027 · Windows 0.1.18.** The signed-in Codex CLI recognized
+two labeled shapes on a generated image. A second request used the label
+under the blue shape to propose a search in window 1 and focus on window 2.
+The installed helper repeated both checks after the MSI upgrade. Separately,
+the packaged workspace ran a reviewed live text plan across disposable
+WinForms and WPF windows. A mock image planner exercised the preview,
+approval and local OCR path on a painted board. No live desktop image
+went to the provider. Plans stay within eight supported operations on
+selected windows. A final field replacement needs its own confirmation.
+General autonomous control and spoken cross-app follow-ups remain open.
+
+**1 January 2027 · Windows 0.1.16 development package.** One approved
+sequence listed controls in a WinForms app, maximized and restored a WPF
+window and focused the first app. The progress question recalled the
+observed effects. Initial runs lost foreground permission or triggered
+takeover. The test now sends the actual Run workflow gesture and avoids
+assigning foreground rights during execution. The app preserves input
+checks. A disposable CLI exercised a second plan, one image reply and
+delayed cancellation. These tests do not establish live provider accuracy.
+D04, D06, D14–D16 and D18 still need the uninterrupted real session,
+including physical takeover, general planning and critical-effect review.
+Keep the Mac checkpoint below separate.
+
+
+**1 January 2027 · Windows development build 0.1.14.** The reviewed
+editor read painted text and located a line using local OCR. A transfer
+between two selected test processes produced one destination change.
+A stale field, a closed target and Stop during a delayed provider
+prevented further writes. These are bounded editor exercises. The
+continuous floating conversation, open-ended cross-app planning, physical
+speech interruption and D16 remain unverified on Windows. Resume the
+Mac session at its existing checkpoint below.
+
+**1 January 2027 · Windows development build 0.1.7.** On Windows x64,
+Start on desktop opened a pinned reviewed task window and closing it
+returned to the workspace. The installed reviewed editor read a local
+browser fixture after approval and pressed one foreground Win32 button
+exactly once. This provides no evidence for autonomous floating execution,
+cross-app grounding, independent effect verification, spoken interruption
+or D16. Keep the Mac checkpoint and acceptance gates below intact.
+
 **1 January 2027 · Single build.** The user approved the integrated
 desktop conversation and reviewed editor for every build. A clean export
 with all 165 audio fixtures produced a signed app without a feature flag.

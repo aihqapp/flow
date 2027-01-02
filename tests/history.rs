@@ -1,15 +1,30 @@
 //! Reopen a pre-existing Codex CLI 0.174 session via separate desktop processes.
+#[cfg(windows)]
+#[path = "fixtures/windows_history.rs"]
+mod native;
+#[cfg(windows)]
+#[path = "../src/private_fs.rs"]
+mod private_fs;
 use serde_json::{Value, json};
+#[cfg(windows)]
+use std::fs::hard_link as unsafe_link;
+#[cfg(unix)]
+use std::os::unix::fs::{PermissionsExt, symlink as unsafe_link};
 use std::{
     fs,
     io::Write,
-    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 const ID: &str = "01234567-0123-0123-0123-0123456789ab";
 
+#[cfg(unix)]
+fn environment(root: &Path) -> [(&str, String); 1] {
+    [("PATH", format!("{}:/usr/bin:/bin", root.display()))]
+}
+#[cfg(windows)]
+use native::environment;
 fn run(root: &Path, request: &Value) -> Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_flow"))
         .arg("desktop")
@@ -18,7 +33,7 @@ fn run(root: &Path, request: &Value) -> Value {
         .env("HOME", root)
         .env("CODEX_HOME", root.join("home"))
         .env("FLOW_DATA_DIR", root.join("links"))
-        .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+        .envs(environment(root))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -32,7 +47,14 @@ fn run(root: &Path, request: &Value) -> Value {
     event
 }
 
+fn write_private(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> std::io::Result<()> {
+    #[cfg(windows)]
+    private_fs::open_or_create(path.as_ref())?;
+    fs::write(path, data)
+}
 fn setup(root: &Path) -> (Value, PathBuf, String) {
+    #[cfg(windows)]
+    private_fs::create_dir_all(&root.join("home")).unwrap();
     let dir = root.join("home/sessions/2026/12/27");
     fs::create_dir_all(&dir).unwrap();
     let repo = root.join("project");
@@ -41,13 +63,17 @@ fn setup(root: &Path) -> (Value, PathBuf, String) {
         Command::new("git")
             .env_clear()
             .env("HOME", root)
+            .envs(environment(root))
             .args(["init", "-q"])
             .current_dir(&repo)
             .status()
             .unwrap()
             .success()
     );
-    let codex = root.join("codex");
+    let codex = root.join(format!("codex{}", std::env::consts::EXE_SUFFIX));
+    #[cfg(windows)]
+    native::install(&codex);
+    #[cfg(unix)]
     fs::write(
         &codex,
         format!(
@@ -73,6 +99,7 @@ echo '{{"type":"turn.completed"}}'
         ),
     )
     .unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
     let list = run(root, &json!({"op":"list","repo":repo}));
     let mut request =
@@ -82,7 +109,8 @@ echo '{{"type":"turn.completed"}}'
     ask["op"] = json!("ask");
     ask["trust"] = json!(true);
     ask["text"] = json!("Question\nQuestion:\nTwo");
-    assert_eq!(run(root, &ask)["thread"], ID);
+    let result = run(root, &ask);
+    assert_eq!(result["thread"], ID, "{result}");
     let question = fs::read_to_string(root.join("input")).unwrap();
     fs::remove_file(root.join("input")).unwrap();
     request["repo"] = json!(repo.canonicalize().unwrap());
@@ -126,7 +154,7 @@ fn previous_and_current_ask_turns_reopen_together_without_prompt_instructions() 
     let transcript = session(repo)
         + &turn(repo, 1, old, "First answer")
         + &turn(repo, 2, &current, "Second answer");
-    fs::write(path, transcript).unwrap();
+    write_private(path, transcript).unwrap();
     assert_eq!(
         run(root, &history)["turns"],
         json!([
@@ -168,7 +196,8 @@ fn codex_grill_reopens_clean_questions_with_their_interview_actions() {
     ] {
         ask["text"] = json!(text);
         ask["grill"] = action.clone();
-        assert_eq!(run(root, &ask)["thread"], ID);
+        let result = run(root, &ask);
+        assert_eq!(result["thread"], ID, "{result}");
         ask["expected"] = json!(ID);
         let input = fs::read_to_string(root.join("input")).unwrap();
         assert!(input.starts_with(ordinary.split_once("Question\nQuestion:").unwrap().0));
@@ -187,7 +216,7 @@ fn codex_grill_reopens_clean_questions_with_their_interview_actions() {
         transcript += &turn(&repo, turns.len() + 1, &input, answer);
         turns.push(json!({"question":text, "answer":answer, "grill":action}));
     }
-    fs::write(path, transcript).unwrap();
+    write_private(path, transcript).unwrap();
     assert_eq!(run(root, &history)["turns"], json!(turns));
     let list = run(root, &json!({"op":"list","repo":repo,"previews":true}));
     assert_eq!(
@@ -219,7 +248,7 @@ fn reads_only_ask_turns_in_order_without_starting_codex_or_copying_content() {
         "Second",
     );
     text += "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"unfinished\"}}\n";
-    fs::write(path, text).unwrap();
+    write_private(path, text).unwrap();
     assert_eq!(
         run(root, &request),
         json!({"event":"history","thread":ID,"turns":[{"question":"Question\nQuestion:\nTwo","answer":"First\nanswer"},{"question":"Follow-up","answer":"Second"}]})
@@ -236,7 +265,10 @@ fn reads_only_ask_turns_in_order_without_starting_codex_or_copying_content() {
     assert_eq!(run(root, &delete)["event"], "error");
     assert!(!root.join("input").exists());
     assert_eq!(fs::read(root.join("links/review.json")).unwrap(), original);
-    assert_eq!(fs::read_dir(root.join("links")).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_dir(root.join("links")).unwrap().count(),
+        1 + usize::from(cfg!(windows))
+    );
 }
 
 #[test]
@@ -246,8 +278,8 @@ fn deleting_a_reviewed_codex_link_keeps_the_session_even_without_codex_installed
     let (mut delete, path, question) = setup(root);
     let repo = delete["repo"].clone();
     let transcript = session(&repo) + &turn(&repo, 1, &question, "SECRET_SENTINEL");
-    fs::write(&path, &transcript).unwrap();
-    fs::remove_file(root.join("codex")).unwrap();
+    write_private(&path, &transcript).unwrap();
+    fs::remove_file(root.join(format!("codex{}", std::env::consts::EXE_SUFFIX))).unwrap();
     delete["op"] = json!("delete");
     assert_eq!(run(root, &delete), json!({"event":"deleted","thread":ID}));
     assert_eq!(
@@ -282,6 +314,9 @@ fn stale_or_unsafe_codex_deletions_leave_the_link_in_place() {
     wrong["key"] = run(root, &json!({"op":"list","repo":other}))["key"].clone();
     reject(&wrong);
 
+    #[cfg(windows)]
+    let lock = fs::File::open(root.join("links/.conversations.lock")).unwrap();
+    #[cfg(unix)]
     let lock = fs::File::open(root.join("links")).unwrap();
     lock.lock().unwrap();
     reject(&delete);
@@ -289,9 +324,12 @@ fn stale_or_unsafe_codex_deletions_leave_the_link_in_place() {
 
     let target = root.join("target");
     fs::rename(&link, &target).unwrap();
-    symlink(&target, &link).unwrap();
+    unsafe_link(&target, &link).unwrap();
     reject(&delete);
+    #[cfg(unix)]
     assert!(link.is_symlink());
+    #[cfg(windows)]
+    assert!(link.exists());
     assert_eq!(fs::read(&target).unwrap(), original);
     fs::remove_file(&link).unwrap();
     fs::rename(&target, &link).unwrap();
@@ -300,7 +338,10 @@ fn stale_or_unsafe_codex_deletions_leave_the_link_in_place() {
     let mut replacement: Value = serde_json::from_slice(&original).unwrap();
     replacement["thread"] = json!("11234567-0123-0123-0123-0123456789ab");
     fs::write(root.join("replacement"), replacement.to_string()).unwrap();
-    let git = root.join("git");
+    let git = root.join(format!("git{}", std::env::consts::EXE_SUFFIX));
+    #[cfg(windows)]
+    native::install(&git);
+    #[cfg(unix)]
     fs::write(
         &git,
         r#"#!/bin/sh
@@ -314,6 +355,7 @@ exec /usr/bin/git "$@"
 "#,
     )
     .unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
     reject(&delete);
     fs::remove_file(git).unwrap();
@@ -329,7 +371,7 @@ fn preview_batch_verifies_the_checkout_once_and_isolates_ambiguous_sessions() {
     let (request, path, question) = setup(root);
     let cwd = &request["repo"];
     let text = session(cwd) + &turn(cwd, 1, &question, "SECRET_SENTINEL");
-    fs::write(&path, &text).unwrap();
+    write_private(&path, &text).unwrap();
     let binding = root.join("links/review.json");
     let mut link: Value = serde_json::from_slice(&fs::read(&binding).unwrap()).unwrap();
     for i in 1..=4 {
@@ -338,12 +380,13 @@ fn preview_batch_verifies_the_checkout_once_and_isolates_ambiguous_sessions() {
         let target = root.join(format!("links/{name}.json"));
         link["name"] = json!(name);
         link["thread"] = json!(id);
+        #[cfg(unix)]
         fs::copy(&binding, &target).unwrap();
-        fs::write(target, link.to_string()).unwrap();
+        write_private(target, link.to_string()).unwrap();
         let day = root.join(format!("home/sessions/2025/01/{i:02}"));
         fs::create_dir_all(&day).unwrap();
         let rollout = day.join(format!("rollout-saved-{id}.jsonl"));
-        fs::write(&rollout, text.replace(ID, &id).replace("Two", &name)).unwrap();
+        write_private(&rollout, text.replace(ID, &id).replace("Two", &name)).unwrap();
         if i == 3 {
             for n in [1, 2] {
                 fs::copy(
@@ -353,15 +396,22 @@ fn preview_batch_verifies_the_checkout_once_and_isolates_ambiguous_sessions() {
                 .unwrap();
             }
         } else if i == 4 {
+            #[cfg(windows)]
+            set_public_read(&rollout, true);
+            #[cfg(unix)]
             fs::set_permissions(&rollout, fs::Permissions::from_mode(0o666)).unwrap();
         }
     }
-    let git = root.join("git");
+    let git = root.join(format!("git{}", std::env::consts::EXE_SUFFIX));
+    #[cfg(windows)]
+    native::install(&git);
+    #[cfg(unix)]
     fs::write(
         &git,
         "#!/bin/sh\nprintf . >> \"$HOME/probes\"\nexec /usr/bin/git \"$@\"\n",
     )
     .unwrap();
+    #[cfg(unix)]
     fs::set_permissions(git, fs::Permissions::from_mode(0o700)).unwrap();
     let list = run(root, &json!({"op":"list","repo":cwd,"previews":true}));
     assert_eq!(list["threads"].as_object().unwrap().len(), 5);
@@ -404,29 +454,45 @@ fn rejects_wrong_or_unsafe_session_and_stale_selection() {
         text.clone() + "SECRET_SENTINEL malformed JSON\n",
         text.clone() + &session(cwd),
     ] {
-        fs::write(&path, invalid).unwrap();
+        write_private(&path, invalid).unwrap();
         reject();
     }
     let other = root.join("other");
     fs::write(&other, &text).unwrap();
     fs::remove_file(&path).unwrap();
-    symlink(&other, &path).unwrap();
+    unsafe_link(&other, &path).unwrap();
     reject();
     fs::remove_file(&path).unwrap();
-    fs::write(&path, text).unwrap();
+    write_private(&path, text).unwrap();
     for field in ["expected", "conversation", "key"] {
         let mut changed = request.clone();
         changed[field] = json!("wrong");
         assert_eq!(run(root, &changed)["event"], "error");
     }
+    #[cfg(windows)]
+    let lock = fs::File::open(root.join("links/.conversations.lock")).unwrap();
+    #[cfg(unix)]
     let lock = fs::File::open(root.join("links")).unwrap();
     lock.lock().unwrap();
     reject();
     lock.unlock().unwrap();
-    fs::rename(root.join("codex"), root.join("other-codex")).unwrap();
-    symlink(root.join("other-codex"), root.join("codex")).unwrap();
+    fs::rename(
+        root.join(format!("codex{}", std::env::consts::EXE_SUFFIX)),
+        root.join("other-codex"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    unsafe_link(
+        root.join("other-codex"),
+        root.join(format!("codex{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
     reject();
-    fs::rename(root.join("other-codex"), root.join("codex")).unwrap();
+    fs::rename(
+        root.join("other-codex"),
+        root.join(format!("codex{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
     fs::rename(root.join("home"), root.join("original")).unwrap();
     fs::create_dir(root.join("home")).unwrap();
     fs::rename(root.join("original/sessions"), root.join("home/sessions")).unwrap();
@@ -439,6 +505,9 @@ fn large_histories_continue_on_turn_boundaries() {
     let root = tmp.path();
     let (mut request, path, q) = setup(root);
     let cwd = &request["repo"];
+    #[cfg(windows)]
+    let mut file = private_fs::create_new(&path).unwrap();
+    #[cfg(unix)]
     let mut file = fs::File::create(path).unwrap();
     write!(file, "{}", session(cwd)).unwrap();
     for i in 0..13 {
@@ -512,7 +581,25 @@ fn reviewed_still_goes_only_to_selected_codex_chat_and_history_stays_text_only()
             &format!(r#""content":[{image},{{"text""#),
         );
         assert!(text.contains(&image.to_string()));
-        fs::write(&path, session(cwd) + &text).unwrap();
+        write_private(&path, session(cwd) + &text).unwrap();
         assert_eq!(run(root, &history)["turns"][0]["answer"], "Answer");
     }
+}
+
+#[cfg(windows)]
+fn set_public_read(path: &std::path::Path, enable: bool) {
+    let args = if enable {
+        ["/grant", "*S-1-1-0:(R)"]
+    } else {
+        ["/remove:g", "*S-1-1-0"]
+    };
+    assert!(
+        std::process::Command::new("icacls.exe")
+            .arg(path)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
 }

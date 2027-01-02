@@ -1,5 +1,5 @@
 //! The host and bundled helper share one local CLI id, never a command string.
-use std::{env, fs, io, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{env, fs, io, path::PathBuf};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cli {
     Codex,
@@ -52,7 +52,16 @@ impl Cli {
         let mut paths: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
             .filter(|p| p.is_absolute())
             .collect();
-        if let Some(home) = dirs::home_dir() {
+        // The Windows shell reports the signed-in account even when a
+        // disposable process has an explicitly isolated user profile.
+        #[cfg(windows)]
+        let home = env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(dirs::home_dir);
+        #[cfg(unix)]
+        let home = dirs::home_dir();
+        if let Some(home) = home {
             // Claude Mode changes profiles. Use the underlying native CLI.
             if self == Self::Claude {
                 paths.retain(|p| *p != home.join(".local/share/claude-mode/bin"));
@@ -68,15 +77,22 @@ impl Cli {
                 paths.push(home.join(folder));
             }
         }
+        #[cfg(unix)]
         if env::var_os(crate::flow_profile::OVERRIDE).is_none() {
             paths.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
         }
         paths
             .into_iter()
-            .map(|p| p.join(self.id()))
+            .map(|p| p.join(format!("{}{}", self.id(), env::consts::EXE_SUFFIX)))
             .find(|p| {
-                p.metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    p.metadata()
+                        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                }
+                #[cfg(windows)]
+                p.is_file()
             })
             .ok_or_else(|| {
                 io::Error::other(format!(

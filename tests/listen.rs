@@ -2,6 +2,9 @@
 //! fixture owns all mic routes, including in the synthetic engine CLI pass.
 #[path = "../src/hex/fixture.rs"]
 mod fixture;
+#[cfg(windows)]
+#[path = "../src/private_fs.rs"]
+mod private_fs;
 use fixture::*;
 use serde_json::{Value, json};
 use std::{
@@ -27,9 +30,17 @@ struct Listener {
 
 impl Listener {
     fn start(dir: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_flow"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_flow"));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
+        }
+        command.env_clear();
+        #[cfg(windows)]
+        command.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
+        let mut child = command
             .arg("desktop")
-            .env_clear()
             .env("FLOW_ENGINE_DIR", dir)
             .env("FLOW_ENGINE_PATH", std::env::current_exe().unwrap())
             .env("HOME", dir)
@@ -307,6 +318,16 @@ fn closing_the_pipe_or_interrupting_recording_releases_lease() {
             let mut listener = Listener::start(dir);
             listener.event("recording");
             if signal {
+                #[cfg(windows)]
+                {
+                    use windows_sys::Win32::System::Console::*;
+                    // SAFETY: only this fixture's newly created child process group is targeted.
+                    assert_ne!(
+                        unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, listener.child.id()) },
+                        0
+                    );
+                }
+                #[cfg(unix)]
                 // SAFETY: the child remains owned and unreaped by the fixture.
                 assert_eq!(
                     unsafe { libc::kill(listener.child.id() as i32, libc::SIGTERM) },

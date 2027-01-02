@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compile real modules separately until the runtime has Windows process and file adapters.
+# Keep standalone checks independent of the full runtime build.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)

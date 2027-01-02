@@ -28,6 +28,7 @@ jobs:
       - name: Check the source pin and commit gate
         run: |
           integration/source.sh verify
+          python3 integration/export.py "$RUNNER_TEMP/verified-source"
           node .githooks/commit-gate.mjs --self-test
       - &fmt
         run: cargo +stable fmt --all -- --check
@@ -35,8 +36,12 @@ jobs:
         run: cargo +stable clippy --locked --all-targets -- -D warnings
       - &test
         run: cargo +stable test --locked
+      - name: Check isolated browser guards and editor integrity
+        run: node --test src/computer/browser/planned/guard.test.js
       - name: Build Linux helpers
         run: cargo +stable build --locked --release
+      - name: Smoke test isolated Linux helpers
+        run: python3 scripts/helper-smoke.py target/release
 
   builds:
     name: macOS builds
@@ -131,3 +136,138 @@ jobs:
       - name: Test portable Rust modules on Windows
         shell: bash
         run: bash .github/scripts/test-portable.sh
+
+  msvc:
+    name: Windows runtime (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 65
+    steps:
+      - *checkout
+      - *rust
+      - name: Verify clean desktop source and audio
+        run: python integration/export.py "$env:RUNNER_TEMP/verified-source"
+      - *fmt
+      - *clippy
+      - *test
+      - name: Check isolated browser guards and editor integrity
+        run: node --test src/computer/browser/planned/guard.test.js
+      - name: Build both MSVC helpers
+        run: cargo +stable build --release --locked --bins
+      - name: Smoke test isolated Windows helpers
+        run: python scripts/helper-smoke.py target/release
+
+  linux-package:
+    name: Linux voice host and package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      HEX_LOCAL_BUILD: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - *checkout
+      - *rust
+      - name: Install native build and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libssl-dev libwayland-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libvulkan-dev glslc glslang-tools libx11-dev libx11-xcb-dev spirv-headers \
+            libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev libfontconfig1-dev \
+            libfreetype6-dev libdbus-1-dev libudev-dev libpipewire-0.3-dev clang libclang-dev \
+            libopenblas-dev cmake ninja-build pkg-config dpkg-dev desktop-file-utils xvfb xauth mesa-vulkan-drivers
+      - name: Build Flow and its verified speech host
+        run: |
+          cargo +stable build --release --locked --bins
+          python3 integration/native.py target/voice
+          export HEX_COMMIT=$(sed -n 's/^commit=//p' integration/source.lock)
+          cd target/voice
+          cargo +stable build --locked --bin hex
+          cp target/debug/hex ../FlowVoice
+      - name: Assemble, extract and smoke test the Debian package
+        run: bash scripts/linux-package.sh target/FlowVoice target/release/flow target/release/flow-control
+
+      - name: Install, render, upgrade and remove on the disposable runner
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: bash .github/scripts/deb-smoke.sh target/flow-voice_*.deb
+
+  windows-package:
+    name: Windows voice host and MSIX
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      HEX_LOCAL_BUILD: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - *checkout
+      - *rust
+      - name: Stage the pinned Vulkan compiler without installing it
+        run: |
+          curl.exe --fail --location --retry 3 https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkansdk-windows-X64-1.4.370.0.exe -o "$env:RUNNER_TEMP/sdk.exe"
+          if ($LASTEXITCODE) { throw "SDK download failed" }
+          python .github/scripts/vulkan.py "$env:RUNNER_TEMP/sdk.exe" "$env:RUNNER_TEMP/sdk"
+      - run: cargo +stable build --release --locked --bins
+      - name: Check Windows workspace and typed Finish before building the voice host
+        run: |
+          ./scripts/windows-workspace.ps1 -Output target/release/FlowWorkspace.exe
+          pwsh -NoProfile -File scripts/windows-login-smoke.ps1 -Layout target/release
+          if ($LASTEXITCODE) { throw "Isolated CLI fixture failed" }
+          pwsh -NoProfile -File scripts/windows-workspace-smoke.ps1 target/release -TypedFinish
+      - run: python integration/native.py target/voice
+      - name: Compile the staged Windows host
+        run: |
+          $env:VULKAN_SDK = "$env:RUNNER_TEMP/sdk"
+          $env:CMAKE_PREFIX_PATH = $env:VULKAN_SDK
+          $env:Path = "$env:VULKAN_SDK/Bin;$env:Path"
+          $env:HEX_COMMIT = (Get-Content integration/source.lock | Select-String '^commit=').Line.Substring(7)
+          Set-Location target/voice
+          cargo +stable build --locked --bin hex
+          if ($LASTEXITCODE) { throw "Windows host compilation failed" }
+          cargo +stable test --locked --bin hex -- voice_ speech_watch_ flow_recovery dictation_recovery
+      - name: Validate unsigned MSIX and every extracted payload
+        run: |
+          foreach ($version in "0.1.0.0","0.1.0.1") {
+            ./scripts/windows-package.ps1 -HostBinary target/voice/target/debug/hex.exe -Destination "target/$version" -Version $version
+          }
+      - name: Check Windows attachment privacy
+        shell: powershell
+        run: ./scripts/windows-annotation-smoke.ps1 target/0.1.0.1/expanded
+      - name: Check packaged Ask formatting, streaming and speech selection
+        shell: powershell
+        run: ./scripts/windows-format-smoke.ps1 target/0.1.0.1/expanded
+      - name: Validate Google callback and two-device settings merge without credentials
+        shell: powershell
+        run: |
+          ./scripts/windows-google-smoke.ps1 target/0.1.0.1/expanded
+          ./scripts/windows-schema-smoke.ps1 target/0.1.0.1/expanded
+          ./scripts/windows-usage-smoke.ps1 target/0.1.0.1/expanded
+          ./scripts/windows-home-smoke.ps1 target/0.1.0.1/expanded
+          ./scripts/windows-conversation-smoke.ps1 target/0.1.0.1/expanded
+          ./scripts/windows-workflow-smoke.ps1 target/0.1.0.1/expanded
+      - name: Check Windows Calculator grammar without launching apps
+        run: ./scripts/windows-calculator-smoke.ps1
+      - name: Check selection of a new Notepad tab after session restoration
+        run: pwsh -NoProfile -STA -File scripts/windows-notes-offline.ps1 target/0.1.0.1/expanded/FlowWorkspace.exe
+      - name: Check embedded voice settings and return to the original workspace
+        run: pwsh -NoProfile -STA -File scripts/windows-navigation-smoke.ps1 target/0.1.0.1/expanded
+      - name: Check Calculator grammar under Windows PowerShell 5.1
+        shell: powershell
+        run: ./scripts/windows-calculator-smoke.ps1
+      - name: Verify separate Codex account isolation using a disposable CLI
+        run: pwsh -NoProfile -File scripts/windows-login-smoke.ps1 -Layout target/0.1.0.1/expanded
+      - name: Exercise Windows navigation and drafts in both themes
+        run: pwsh -NoProfile -STA -File scripts/windows-shell-smoke.ps1 target/0.1.0.1/expanded
+      - name: Exercise packaged Windows Ask with a disposable provider
+        run: pwsh -NoProfile -File scripts/windows-workspace-smoke.ps1 target/0.1.0.1/expanded
+      - name: Test temporary signing, registration, upgrade and removal
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        shell: powershell
+        run: ./.github/scripts/msix-smoke.ps1

@@ -2,19 +2,22 @@
 
 #[path = "cli_adapter.rs"]
 pub(crate) mod cli_adapter;
+#[cfg(windows)]
+#[path = "isolated_login.rs"]
+pub(crate) mod login;
 use crate::process::{bounded_text, command, terminate_group};
 use crate::provider::Cli;
 use crate::providers::Options;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::{
     env,
     fs::{self, File},
     io::{Seek, Write},
-    os::unix::{
-        fs::{OpenOptionsExt, PermissionsExt, symlink},
-        process::CommandExt,
-    },
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -42,9 +45,13 @@ pub(crate) fn codex_home() -> Result<PathBuf> {
 // Import only model and reasoning preferences. Never import tools, startup
 // hooks, trusted directories, custom endpoints or permissions into isolated jobs.
 fn codex_config(home: &Path) -> Result<toml::Table> {
+    #[cfg(unix)]
+    let flags = libc::O_NONBLOCK;
+    #[cfg(windows)]
+    let flags = windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     let config = match File::options()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(flags)
         .open(home.join("config.toml"))
     {
         Ok(file) => file,
@@ -139,9 +146,12 @@ pub(crate) fn request_for(
     png: Option<&str>,
     cancelled: &AtomicBool,
 ) -> Result<String> {
-    let scratch = tempfile::Builder::new()
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()?;
+    let builder = &mut tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(fs::Permissions::from_mode(0o700));
+    let scratch = builder.tempdir()?;
+    #[cfg(windows)]
+    crate::private_fs::protect(scratch.path())?;
     let dir = scratch.path();
     let work = dir.join("task");
     fs::create_dir(&work)?;
@@ -151,11 +161,23 @@ pub(crate) fn request_for(
         return cli_adapter::structured(cli, &work, instructions, data, &schema, cancelled);
     }
     let home = codex_home()?;
-    let auth = home.join("auth.json");
-    if auth.is_file() {
-        symlink(auth, dir.join("auth.json"))?;
+    #[cfg(windows)]
+    let session = login::active()?;
+    #[cfg(windows)]
+    let account = session.as_ref().map(|s| s.home.as_path());
+    #[cfg(unix)]
+    let account: Option<&Path> = None;
+    // An explicit key needs no access to the account file. Never copy
+    // a refresh token into temporary storage to work around Windows policy.
+    #[cfg(unix)]
+    if account.is_none()
+        && home.join("auth.json").is_file()
+        && env::var_os("CODEX_API_KEY").is_none_or(|key| key.is_empty())
+    {
+        symlink(home.join("auth.json"), dir.join("auth.json")).context(
+            "Could not link Codex authentication. Check symlink permissions or use CODEX_API_KEY.",
+        )?;
     }
-    let path = env::var_os("PATH").unwrap_or_default();
     let executable = cli.executable()?;
     let mut input = tempfile::tempfile()?;
     writeln!(input, "{instructions}\n{data}")?;
@@ -164,37 +186,38 @@ pub(crate) fn request_for(
     let spec = dir.join("schema.json");
     fs::write(&spec, schema.to_string())?;
     let mut cmd = command(&executable, &work);
-    // Isolate HOME too: Codex can otherwise discover skills outside CODEX_HOME.
-    // Permit account auth via the link above or the CLI's API key environment.
-    cmd.env_clear()
-        .env("HOME", dir)
-        .env("PATH", path)
-        .env("PWD", &work);
-    if let Some(key) = env::var_os("CODEX_API_KEY") {
+    environment(&mut cmd, dir, &work, account)?;
+    if account.is_none()
+        && let Some(key) = env::var_os("CODEX_API_KEY")
+    {
         cmd.env("CODEX_API_KEY", key);
     }
-    cmd.env("CODEX_HOME", dir)
-        .args([
-            "exec",
-            "--ephemeral",
-            "--ignore-user-config",
-            "--ignore-rules",
-            "--skip-git-repo-check",
-            "--sandbox",
-            "read-only",
-            "-c",
-            "approval_policy=\"never\"",
-            "-c",
-            "web_search=\"disabled\"",
-            "-c",
-            "history.persistence=\"none\"",
-            "-c",
-            "project_doc_max_bytes=0",
-        ])
-        .arg("--output-schema")
-        .arg(&spec)
-        .arg("--output-last-message")
-        .arg(&response);
+    cmd.args([
+        "exec",
+        "--ephemeral",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+        "-c",
+        "approval_policy=\"never\"",
+        "-c",
+        "web_search=\"disabled\"",
+        "-c",
+        "history.persistence=\"none\"",
+        "-c",
+        "project_doc_max_bytes=0",
+    ])
+    .arg("--output-schema")
+    .arg(&spec)
+    .arg("--output-last-message")
+    .arg(&response);
+    // Only exec receives this override. Login/logout always use Flow's account.
+    #[cfg(windows)]
+    if account.is_none() && env::var_os("CODEX_API_KEY").is_none_or(|key| key.is_empty()) {
+        existing_session(&mut cmd, &home);
+    }
     codex_model(&mut cmd, &home)?;
     for feature in [
         "shell_tool",
@@ -214,6 +237,10 @@ pub(crate) fn request_for(
     }
     if let Some(encoded) = png {
         let image = dir.join("window.png");
+        anyhow::ensure!(
+            !image.as_os_str().as_encoded_bytes().contains(&b','),
+            "Unsupported temporary folder"
+        );
         fs::write(
             &image,
             STANDARD.decode(encoded).context("Invalid window image")?,
@@ -229,13 +256,69 @@ pub(crate) fn request_for(
     )
 }
 
+#[cfg(windows)]
+fn existing_session(cmd: &mut std::process::Command, home: &Path) {
+    // Let exec resolve credentials without linking or copying tokens.
+    // Paired with --ignore-user-config, --ignore-rules and --ephemeral.
+    cmd.env("CODEX_HOME", home).args([
+        "-c",
+        "skills.bundled.enabled=false",
+        "-c",
+        "skills.include_instructions=false",
+        "-c",
+        "memories.use_memories=false",
+        "-c",
+        "memories.generate_memories=false",
+        "--disable",
+        "external_agent_memory_import",
+        "--disable",
+        "computer_use",
+        "--disable",
+        "memories",
+    ]);
+}
+
+fn environment(
+    cmd: &mut std::process::Command,
+    dir: &Path,
+    work: &Path,
+    account: Option<&Path>,
+) -> Result<()> {
+    cmd.env_clear()
+        .env("HOME", dir)
+        .env("PATH", env::var_os("PATH").unwrap_or_default())
+        .env("PWD", work)
+        .env("CODEX_HOME", account.unwrap_or(dir));
+    #[cfg(windows)]
+    {
+        for name in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMP", "TEMP"] {
+            cmd.env(name, dir);
+        }
+        cmd.env(
+            "SystemRoot",
+            env::var_os("SystemRoot").context("Missing SystemRoot")?,
+        );
+        if account.is_some() {
+            cmd.args([
+                "-c",
+                "cli_auth_credentials_store=\"keyring\"",
+                "-c",
+                "skills.bundled.enabled=false",
+                "-c",
+                "skills.include_instructions=false",
+            ]);
+        }
+    }
+    Ok(())
+}
+
 fn supervise(
     cmd: &mut std::process::Command,
     cancelled: &AtomicBool,
     timeout: Duration,
 ) -> Result<()> {
     check(cancelled)?;
-    let mut child = cmd.process_group(0).spawn().context("Cannot start Codex")?;
+    let mut child = crate::process::spawn_group(cmd).context("Cannot start Codex")?;
     let start = Instant::now();
     let result = loop {
         if let Err(error) = check(cancelled) {
@@ -266,9 +349,11 @@ mod tests {
 
     #[test]
     fn interrupts_and_reaps_planner() {
+        #[cfg(windows)]
+        let _slot = crate::process::fixture_slot();
         for stop in [false, true] {
-            let mut cmd = std::process::Command::new("/bin/sleep");
-            cmd.arg("10");
+            let mut cmd = crate::process::test_shell();
+            cmd.args(["-c", "sleep 10"]);
             let start = Instant::now();
             let error =
                 supervise(&mut cmd, &AtomicBool::new(stop), Duration::from_millis(50)).unwrap_err();

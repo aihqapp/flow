@@ -7,7 +7,11 @@ mod flow_profile;
 mod hex;
 mod input;
 mod isolated;
+#[cfg(windows)]
+mod local_pipe;
 mod privacy;
+#[cfg(windows)]
+mod private_fs;
 mod process;
 mod provider;
 mod providers;

@@ -1,5 +1,7 @@
 use super::*;
-use std::{os::unix::fs::PermissionsExt, time::Instant};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::time::Instant;
 
 pub(super) fn repo(directory: &Path, condition: &str) -> Result<()> {
     fs::create_dir_all(directory)?;
@@ -21,6 +23,29 @@ fn instructions(directory: &Path, condition: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+pub(super) fn native_provider(dir: &Path, mode: &str) -> Result<PathBuf> {
+    static CHILD: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let bytes = CHILD.get_or_init(|| {
+        let temp = tempdir().unwrap();
+        let output = temp.path().join("test.exe");
+        assert!(
+            std::process::Command::new("rustc")
+                .args(["--edition=2024", "tests/fixtures/ask_child.rs", "-o"])
+                .arg(&output)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::read(output).unwrap()
+    });
+    let path = dir.join("fake codex.exe");
+    fs::write(path.with_extension("mode"), mode)?;
+    fs::write(&path, bytes)?;
+    Ok(path)
+}
+
+#[cfg(unix)]
 pub(super) fn provider(directory: &Path, body: &str) -> Result<PathBuf> {
     let path = directory.join("fake codex");
     fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n"))?;
@@ -30,7 +55,12 @@ pub(super) fn provider(directory: &Path, body: &str) -> Result<PathBuf> {
 
 #[test]
 fn same_question_uses_each_worktrees_own_files_and_skills() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let scratch = tempdir()?;
+    #[cfg(windows)]
+    let fake = native_provider(scratch.path(), "workspace")?;
+    #[cfg(unix)]
     let fake = provider(
         scratch.path(),
         r#"
@@ -76,6 +106,8 @@ fn same_question_uses_each_worktrees_own_files_and_skills() -> Result<()> {
 
 #[test]
 fn rejects_missing_non_repo_and_replaced_worktrees() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let scratch = tempdir()?;
     let root = scratch.path().join("repo");
     assert!(Workspace::open(&root).is_err());
@@ -84,6 +116,9 @@ fn rejects_missing_non_repo_and_replaced_worktrees() -> Result<()> {
     let workspace = Workspace::open(&root)?;
     fs::rename(&root, scratch.path().join("old"))?;
     repo(&root, "sign-in")?;
+    #[cfg(windows)]
+    let fake = native_provider(scratch.path(), "touch")?;
+    #[cfg(unix)]
     let fake = provider(scratch.path(), "touch invoked")?;
     let err = workspace
         .turn(&fake, scratch.path(), "why?", ASK_TIMEOUT, None, None)
@@ -95,14 +130,22 @@ fn rejects_missing_non_repo_and_replaced_worktrees() -> Result<()> {
 
 #[test]
 fn provider_errors_are_private_and_wait_is_bounded() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let scratch = tempdir()?;
     repo(scratch.path(), "project")?;
     let workspace = Workspace::open(scratch.path())?;
+    #[cfg(windows)]
+    let fake = native_provider(scratch.path(), "error")?;
+    #[cfg(unix)]
     let fake = provider(scratch.path(), "echo private >&2; exit 7")?;
     let err = workspace
         .turn(&fake, scratch.path(), "private", ASK_TIMEOUT, None, None)
         .unwrap_err();
     assert!(!format!("{err:#}").contains("private"));
+    #[cfg(windows)]
+    let fake = native_provider(scratch.path(), "timeout")?;
+    #[cfg(unix)]
     let fake = provider(scratch.path(), "sleep 15")?;
     let start = Instant::now();
     let err = workspace
@@ -122,10 +165,15 @@ fn provider_errors_are_private_and_wait_is_bounded() -> Result<()> {
 
 #[test]
 fn codex_idle_timeout_tracks_verified_activity_even_when_the_stage_repeats() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let scratch = tempdir()?;
     repo(scratch.path(), "project")?;
     let workspace = Workspace::open(scratch.path())?;
     let ask = |event: &str| {
+        #[cfg(windows)]
+        let fake = native_provider(scratch.path(), event)?;
+        #[cfg(unix)]
         let fake = provider(
             scratch.path(),
             &format!(
@@ -157,6 +205,8 @@ fn codex_idle_timeout_tracks_verified_activity_even_when_the_stage_repeats() -> 
 
 #[test]
 fn rejects_replaced_subdirectory_even_in_same_worktree() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let scratch = tempdir()?;
     repo(scratch.path(), "default")?;
     let nested = scratch.path().join("frontend");
@@ -164,6 +214,9 @@ fn rejects_replaced_subdirectory_even_in_same_worktree() -> Result<()> {
     let workspace = Workspace::open(&nested)?;
     fs::rename(&nested, scratch.path().join("old"))?;
     fs::create_dir(&nested)?;
+    #[cfg(windows)]
+    let fake = native_provider(scratch.path(), "touch")?;
+    #[cfg(unix)]
     let fake = provider(scratch.path(), "touch invoked")?;
     let err = workspace
         .turn(&fake, scratch.path(), "why?", ASK_TIMEOUT, None, None)
@@ -175,6 +228,8 @@ fn rejects_replaced_subdirectory_even_in_same_worktree() -> Result<()> {
 
 #[test]
 fn named_questions_cannot_be_redirected_to_another_cli() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let scratch = tempdir()?;
     repo(scratch.path(), "project")?;
     let workspace = Workspace::open(scratch.path())?;

@@ -1,5 +1,5 @@
 use super::*;
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{fs, path::PathBuf};
 use tempfile::TempDir;
 
 fn replies() -> Vec<Value> {
@@ -22,6 +22,34 @@ fn replies() -> Vec<Value> {
     ]
 }
 
+#[cfg(unix)]
+pub(super) fn install_controller(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let script = format!("#!/bin/sh\nif [ \"$1\" = --probe ]; then exit 0; fi\n{body}");
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+
+    // A concurrent fork may still hold our writable descriptor until exec.
+    // Probe before opening a session. Never replay a protocol request.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match std::process::Command::new(path).arg("--probe").spawn() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => {
+                assert!(result.unwrap().wait().unwrap().success());
+                break;
+            }
+        }
+    }
+}
+
 struct Fixture {
     _dir: TempDir,
     executable: PathBuf,
@@ -32,23 +60,30 @@ impl Fixture {
     fn new(mut replies: Vec<Value>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let executable = dir.path().join("controller");
+        #[cfg(unix)]
         let log = dir.path().join("log");
-        let mut script = String::from("#!/bin/sh\nset -e\n");
-        for (index, reply) in replies.iter_mut().enumerate() {
-            reply["id"] = json!(index + 1);
-            if reply["ok"].is_null() {
-                reply["ok"] = json!(true);
-            }
-            script.push_str(&format!(
-                r#"IFS= read -r line
+        #[cfg(windows)]
+        let log = executable.with_extension("requests");
+        #[cfg(windows)]
+        install_controller(&executable, &mut replies);
+        #[cfg(unix)]
+        {
+            let mut script = String::from("set -e\n");
+            for (index, reply) in replies.iter_mut().enumerate() {
+                reply["id"] = json!(index + 1);
+                if reply["ok"].is_null() {
+                    reply["ok"] = json!(true);
+                }
+                script.push_str(&format!(
+                    r#"IFS= read -r line
 printf '%s\n' "$line" >> "${{0%/*}}/log"
 printf '%s\n' '{reply}'
 "#
-            ));
+                ));
+            }
+            script.push_str("IFS= read -r line\nexit 1\n");
+            install_controller(&executable, &script);
         }
-        script.push_str("IFS= read -r line\nexit 1\n");
-        fs::write(&executable, script).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         Self {
             _dir: dir,
             executable,
@@ -78,6 +113,8 @@ printf '%s\n' '{reply}'
 
 #[test]
 fn exact_scoped_protocol_and_single_approval() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     assert_eq!(label("Press Save")?, "Save");
     assert!(label("Do not press Save").is_err());
     let fake = Fixture::new(replies());
@@ -89,16 +126,23 @@ fn exact_scoped_protocol_and_single_approval() -> Result<()> {
     assert_eq!(fake.presses(), 0);
     task.approve()?;
     assert!(task.approve().is_err());
+    let list = |id: u32| {
+        #[cfg(windows)]
+        let frame = json!({"cmd":"ax_windows","id":id,"pid":42});
+        #[cfg(unix)]
+        let frame = json!({"cmd":"ax_windows","id":id});
+        frame
+    };
     assert_eq!(
         fake.requests(),
         vec![
             json!({"cmd":"health","id":1}),
-            json!({"cmd":"ax_windows","id":2}),
+            list(2),
             json!({"cmd":"ax_snapshot","pid":42,"max_nodes":MAX_NODES,"id":3}),
-            json!({"cmd":"ax_windows","id":4}),
-            json!({"cmd":"ax_windows","id":5}),
+            list(4),
+            list(5),
             json!({"cmd":"ax_snapshot","pid":42,"max_nodes":MAX_NODES,"id":6}),
-            json!({"cmd":"ax_windows","id":7}),
+            list(7),
             json!({"cmd":"ax_press","ref":"c2","id":8}),
         ]
     );
@@ -107,6 +151,8 @@ fn exact_scoped_protocol_and_single_approval() -> Result<()> {
 
 #[test]
 fn stopped_task_cannot_dispatch() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let fake = Fixture::new(replies());
     let mut task = fake.propose()?;
     task.stop();
@@ -118,6 +164,8 @@ fn stopped_task_cannot_dispatch() -> Result<()> {
 
 #[test]
 fn ambiguous_or_changed_target_consumes_approval() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     for case in 0..6 {
         let mut data = replies();
         match case {
@@ -142,6 +190,8 @@ fn ambiguous_or_changed_target_consumes_approval() -> Result<()> {
 
 #[test]
 fn permission_check_and_uncertain_dispatch_do_not_leak_or_retry() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let denied = Fixture::new(vec![json!({"ax_trusted":false})]);
     assert!(check(&denied.executable).is_err());
     assert_eq!(denied.requests().len(), 1);
@@ -158,6 +208,8 @@ fn permission_check_and_uncertain_dispatch_do_not_leak_or_retry() -> Result<()> 
 
 #[test]
 fn empty_accessibility_outline_blocks_review_and_invalidates_approval() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     for index in [2, 5] {
         let mut data = replies();
         data[index]["outline"] = json!([]);
@@ -178,6 +230,8 @@ fn empty_accessibility_outline_blocks_review_and_invalidates_approval() -> Resul
 
 #[test]
 fn reject_unscoped_or_incomplete_proposals() {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     for case in 0..3 {
         let mut data = replies();
         match case {
@@ -200,6 +254,8 @@ fn reject_unscoped_or_incomplete_proposals() {
 
 #[test]
 fn reject_overlapping_panels_and_missing_or_ambiguous_window_evidence() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     for case in 0..9 {
         let mut data = replies();
         let nodes = data[5]["outline"].as_array_mut().unwrap();
@@ -227,6 +283,8 @@ fn reject_overlapping_panels_and_missing_or_ambiguous_window_evidence() -> Resul
 
 #[test]
 fn missing_visible_title_still_requires_stable_accessibility_title() -> Result<()> {
+    #[cfg(windows)]
+    let _slot = crate::process::fixture_slot();
     let mut data = replies();
     for index in [1, 3, 4, 6] {
         data[index]["roots"][0]["title"] = json!("");
@@ -240,4 +298,33 @@ fn missing_visible_title_still_requires_stable_accessibility_title() -> Result<(
     assert!(task.approve().is_err());
     assert_eq!(fake.presses(), 0);
     Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn install_controller(path: &std::path::Path, replies: &mut [Value]) {
+    static EXE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let bytes = EXE.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("controller.exe");
+        assert!(
+            std::process::Command::new("rustc")
+                .args(["--edition=2024", "tests/fixtures/controller.rs", "-o"])
+                .arg(&out)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::read(out).unwrap()
+    });
+    let mut lines = String::new();
+    for (index, reply) in replies.iter_mut().enumerate() {
+        reply["id"] = json!(index + 1);
+        if reply["ok"].is_null() {
+            reply["ok"] = json!(true);
+        }
+        lines.push_str(&reply.to_string());
+        lines.push('\n');
+    }
+    fs::write(path.with_extension("replies"), lines).unwrap();
+    fs::write(path, bytes).unwrap();
 }

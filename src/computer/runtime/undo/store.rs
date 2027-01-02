@@ -2,12 +2,14 @@
 use super::{Entry, history, now};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::{
-    fs::{DirBuilder, File},
+    fs::File,
     io::{ErrorKind, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::PathBuf,
 };
+#[cfg(unix)]
 use tempfile::NamedTempFile;
 
 #[derive(Default, Serialize, Deserialize)]
@@ -25,27 +27,44 @@ pub(super) struct Locked {
 impl Locked {
     fn open() -> Result<Self> {
         let dir = history::private_dir()?.join("undo");
-        match DirBuilder::new().mode(0o700).create(&dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
+        #[cfg(windows)]
+        crate::private_fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        {
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
+            let meta = dir.symlink_metadata()?;
+            ensure!(
+                meta.is_dir() && history::private(&meta),
+                "Unsafe undo directory."
+            );
         }
-        let meta = dir.symlink_metadata()?;
-        ensure!(
-            meta.is_dir() && history::private(&meta),
-            "Unsafe undo directory."
-        );
         let lock = history::open_private(&dir.join("lock"), true)?;
         lock.lock()?;
-        let mut data: Ledger = match File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(dir.join("actions.json"))
-        {
+        let opened = {
+            #[cfg(windows)]
+            {
+                crate::private_fs::read(&dir.join("actions.json"))
+            }
+            #[cfg(unix)]
+            {
+                File::options()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(dir.join("actions.json"))
+            }
+        };
+        let mut data: Ledger = match opened {
             Err(e) if e.kind() == ErrorKind::NotFound => Ledger::default(),
             Err(e) => return Err(e.into()),
             Ok(file) => {
                 let meta = file.metadata()?;
+                #[cfg(windows)]
+                ensure!(meta.len() < 4 * 1024 * 1024, "Unsafe undo file.");
+                #[cfg(unix)]
                 ensure!(
                     meta.is_file()
                         && meta.nlink() == 1
@@ -70,6 +89,10 @@ impl Locked {
     }
 
     fn save(&self) -> Result<()> {
+        #[cfg(windows)]
+        let mut next =
+            tempfile::Builder::new().make_in(&self.dir, crate::private_fs::create_new)?;
+        #[cfg(unix)]
         let mut next = NamedTempFile::new_in(&self.dir)?;
         next.write_all(&serde_json::to_vec(&self.data)?)?;
         next.as_file().sync_all()?;

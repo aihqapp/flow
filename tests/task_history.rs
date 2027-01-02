@@ -1,19 +1,35 @@
 //! Real desktop subprocesses with isolated task storage and synthetic windows.
+#[cfg(windows)]
+#[path = "fixtures/windows_history.rs"]
+mod native;
+#[cfg(windows)]
+#[path = "../src/private_fs.rs"]
+mod private_fs;
 use serde_json::{Value, json};
+#[cfg(windows)]
+use std::fs::hard_link as unsafe_link;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink as unsafe_link};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::Path,
     process::{Child, Command, Stdio},
 };
 
+#[cfg(unix)]
+fn environment(_: &Path) -> [(&str, &str); 0] {
+    []
+}
+#[cfg(windows)]
+use native::environment;
 fn start(dir: &Path, request: Value) -> Child {
     let mut child = Command::new(env!("CARGO_BIN_EXE_flow"))
         .arg("desktop")
         .env_clear()
         .current_dir(dir)
         .env("HOME", dir)
+        .envs(environment(dir))
         .env("FLOW_DATA_DIR", dir.join("data"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -75,7 +91,10 @@ fn failed(dir: &Path, text: &str) {
 }
 
 fn fixture(dir: &Path) -> Value {
-    let path = dir.join("controller");
+    let path = dir.join(format!("controller{}", std::env::consts::EXE_SUFFIX));
+    #[cfg(windows)]
+    native::install(&path);
+    #[cfg(unix)]
     fs::write(&path,r#"#!/bin/sh
 n=0
 box='{"x":0,"y":0,"width":500,"height":500}'
@@ -92,6 +111,7 @@ while IFS= read -r request; do
  printf '{"id":%s,"ok":true,%s}\n' "$n" "$data"
 done
 "#).unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     let ready = call(dir, json!({"op":"controller","controller":path}));
     assert_eq!(ready["event"], "ready");
@@ -124,8 +144,14 @@ fn history_is_opt_in_searchable_paged_and_private() {
     assert_eq!(detail["task"]["status"], "failed");
     assert_eq!(detail["timeline"][0]["kind"], "error");
     let root = dir.join("data/tasks");
+    #[cfg(unix)]
     assert_eq!(root.metadata().unwrap().mode() & 0o777, 0o700);
     for entry in fs::read_dir(&root).unwrap() {
+        #[cfg(windows)]
+        {
+            private_fs::read(&entry.unwrap().path()).unwrap();
+        }
+        #[cfg(unix)]
         assert_eq!(entry.unwrap().metadata().unwrap().mode() & 0o077, 0);
     }
     query(dir, json!({"action":"delete","id":id}));
@@ -228,7 +254,7 @@ fn goals_with_sensitive_data_never_reach_the_journal() {
 }
 
 #[test]
-fn symlinked_catalog_and_task_files_are_refused() {
+fn linked_catalog_and_task_files_are_refused() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     enable(dir);
@@ -236,11 +262,11 @@ fn symlinked_catalog_and_task_files_are_refused() {
     let outside = dir.join("other");
     fs::write(&outside, "untouched").unwrap();
     let id = "f".repeat(48);
-    symlink(&outside, root.join(format!("{id}.jsonl"))).unwrap();
+    unsafe_link(&outside, root.join(format!("{id}.jsonl"))).unwrap();
     rejected(dir, json!({"action":"detail","id":id}));
     rejected(dir, json!({"action":"clear"}));
     fs::remove_file(root.join(".catalog")).unwrap();
-    symlink(&outside, root.join(".catalog")).unwrap();
+    unsafe_link(&outside, root.join(".catalog")).unwrap();
     rejected(dir, json!({"action":"list"}));
     assert_eq!(fs::read_to_string(outside).unwrap(), "untouched");
 }
@@ -253,7 +279,10 @@ fn retention_prunes_expired_tasks_and_leaves_other_files_alone() {
     failed(dir, "Click Blue");
     let root = dir.join("data/tasks");
     let old = root.join(format!("{}.jsonl", "0".repeat(48)));
+    #[cfg(windows)]
+    private_fs::create_new(&old).unwrap();
     fs::write(&old, "expired").unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&old, fs::Permissions::from_mode(0o600)).unwrap();
     fs::write(root.join("notes.jsonl"), "untouched").unwrap();
     assert_eq!(list(dir)["tasks"].as_array().unwrap().len(), 1);

@@ -1,9 +1,10 @@
 //! Desktop protocol with disposable providers only.
+#[path = "fixtures/scripts.rs"]
+mod scripts;
 use serde_json::{Value, json};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Child, Command, Stdio},
 };
@@ -18,6 +19,7 @@ fn start(dir: &Path, request: Value) -> Child {
         .env("FLOW_DATA_DIR", dir.join("links"))
         .env("FLOW_ENGINE_DIR", dir)
         .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+        .envs(scripts::environment(dir))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -84,7 +86,7 @@ while IFS= read -r line; do
     printf '{"id":%s,"ok":true,%s}\n' "$id" "$data"
 done
 "#).unwrap();
-        fs::set_permissions(&controller, fs::Permissions::from_mode(0o700)).unwrap();
+        scripts::install(&controller);
         let connected = finish(start(
             dir.path(),
             json!({"op":"controller","controller":controller}),

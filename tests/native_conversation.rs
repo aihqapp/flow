@@ -1,13 +1,18 @@
 //! Drive the real personal desktop protocol against disposable accessibility
 //! observations. No app, remote planner, microphone or OS input is involved.
+#[cfg(windows)]
+#[path = "../src/local_pipe.rs"]
+mod local_pipe;
+#[cfg(unix)]
+use std::os::{fd::OwnedFd, unix::net::UnixStream};
+#[cfg(windows)]
+use {local_pipe::Endpoint as UnixStream, std::os::windows::io::OwnedHandle as OwnedFd};
+#[path = "fixtures/scripts.rs"]
+mod scripts;
 use serde_json::{Value, json};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    os::{
-        fd::OwnedFd,
-        unix::{fs::PermissionsExt, net::UnixStream},
-    },
     path::Path,
     process::{Command, Stdio},
 };
@@ -21,9 +26,13 @@ while IFS= read -r line; do
  *'"cmd":"health"'*) body='"ax_trusted":true,"protocol":2,"interrupt":true' ;;
  *'"cmd":"ax_snapshot"'*)
    frame=0
-   if test -f "$HOME/actions"; then frame=$(($(wc -l < "$HOME/actions"))); fi
+   # Keep the actual dispatch log authoritative, without spawning wc and
+   # cat inside each time-limited observation on Windows.
+   if test -f "$HOME/actions"; then
+     while IFS= read -r action; do frame=$((frame+1)); done < "$HOME/actions"
+   fi
    printf '%s\n' "$frame" >> "$HOME/observations"
-   body=$(cat "$HOME/$frame")
+   IFS= read -r body < "$HOME/$frame"
    ;;
  *'"cmd":"act"'*)
    printf '%s\n' "$line" >> "$HOME/actions"
@@ -41,6 +50,7 @@ fn exchange(dir: &Path, request: Value, decision: Option<&str>) -> Value {
         .arg("desktop")
         .args((request["op"] == "start").then_some("--plans-only"))
         .env_clear()
+        .envs(scripts::environment(dir))
         .env("HOME", dir)
         .env("FLOW_ENGINE_DIR", dir)
         .env("FLOW_DATA_DIR", dir.join("data"))
@@ -120,7 +130,7 @@ fn traced(
     let dir = temp.path();
     let controller = dir.join("controller");
     fs::write(&controller, CONTROLLER).unwrap();
-    fs::set_permissions(&controller, fs::Permissions::from_mode(0o700)).unwrap();
+    scripts::install(&controller);
     let bounds = json!({"x":0,"y":0,"width":500,"height":500});
     let frames = frames
         .into_iter()
@@ -137,7 +147,11 @@ fn traced(
             .unwrap()
             .extend(nodes.as_array().unwrap().iter().cloned());
         let message = frame.to_string();
-        fs::write(dir.join(file), &message[1..message.len() - 1]).unwrap();
+        fs::write(
+            dir.join(file),
+            format!("{}\n", &message[1..message.len() - 1]),
+        )
+        .unwrap();
     }
     let ready = exchange(
         dir,

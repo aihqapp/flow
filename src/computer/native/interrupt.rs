@@ -1,12 +1,15 @@
 //! One private, one-shot cancellation socket per controller. No messages
 //! on this channel can authorize input. IDs are local to this child.
+#[cfg(windows)]
+use crate::local_pipe::Endpoint;
+#[cfg(unix)]
+use std::os::{
+    fd::AsRawFd,
+    unix::{net::UnixStream as Endpoint, process::CommandExt},
+};
 use std::{
     io::{self, Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::{net::UnixStream, process::CommandExt},
-    },
-    process::{Child, Command},
+    process::Command,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -32,30 +35,40 @@ pub struct Interrupt {
 }
 
 impl Interrupt {
-    pub fn spawn(command: &mut Command, cancel: Arc<AtomicBool>) -> io::Result<(Child, Self)> {
-        let (socket, peer) = UnixStream::pair()?;
+    pub fn spawn<C>(
+        command: &mut Command,
+        cancel: Arc<AtomicBool>,
+        spawn: impl FnOnce(&mut Command) -> io::Result<C>,
+    ) -> io::Result<(C, Self)> {
+        let (socket, peer) = Endpoint::pair()?;
         let interrupt = Self::watch(socket, cancel)?;
-        let fd = peer.as_raw_fd();
-        if fd <= 2 {
-            return Err(io::Error::other("Missing standard streams"));
+        #[cfg(unix)]
+        {
+            let fd = peer.as_raw_fd();
+            if fd <= 2 {
+                return Err(io::Error::other("Missing standard streams"));
+            }
+            command.arg("--interrupt-fd").arg(fd.to_string());
+            // SAFETY: peer lives through spawn. Only the new child clears its
+            // copy's close-on-exec bit. fcntl is async-signal-safe.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
         }
-        command.arg("--interrupt-fd").arg(fd.to_string());
-        // SAFETY: peer lives through spawn. Only the new child clears its
-        // copy's close-on-exec bit. fcntl is async-signal-safe.
-        unsafe {
-            command.pre_exec(move || {
-                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let child = command.spawn()?;
+        #[cfg(windows)]
+        command.stderr(peer.duplicate()?);
+        let child = spawn(command)?;
         drop(peer);
         Ok((child, interrupt))
     }
 
-    pub fn watch(socket: UnixStream, cancel: Arc<AtomicBool>) -> io::Result<Self> {
+    pub fn watch(socket: Endpoint, cancel: Arc<AtomicBool>) -> io::Result<Self> {
+        #[cfg(unix)]
         socket.set_write_timeout(Some(Duration::from_millis(1)))?;
         let active = Arc::new(AtomicU64::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -119,7 +132,7 @@ impl Drop for Interrupt {
     }
 }
 
-fn revoke(mut socket: UnixStream, request: u64) -> io::Result<Cleanup> {
+fn revoke(mut socket: Endpoint, request: u64) -> io::Result<Cleanup> {
     let deadline = Instant::now() + GRACE;
     socket.write_all(&request.to_be_bytes())?;
     let mut response = [0; 9];

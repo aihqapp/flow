@@ -1,12 +1,17 @@
 //! Protocol 2 subprocess tests with disposable files and no OS input.
+#[cfg(windows)]
+#[path = "../src/local_pipe.rs"]
+mod local_pipe;
+#[cfg(unix)]
+use std::os::{fd::OwnedFd, unix::net::UnixStream};
+#[cfg(windows)]
+use {local_pipe::Endpoint as UnixStream, std::os::windows::io::OwnedHandle as OwnedFd};
+#[path = "fixtures/scripts.rs"]
+mod scripts;
 use serde_json::{Value, json};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
-    os::{
-        fd::OwnedFd,
-        unix::{fs::PermissionsExt, net::UnixStream},
-    },
     path::Path,
     process::{Child, Command, Stdio},
 };
@@ -26,10 +31,18 @@ impl Peer {
         let child = Command::new(env!("CARGO_BIN_EXE_flow"))
             .arg("desktop")
             .env_clear()
+            .envs(scripts::environment(dir))
             .env("HOME", dir)
             .env("FLOW_ENGINE_DIR", dir)
             .env("FLOW_DATA_DIR", dir.join("data"))
-            .env("PATH", "/usr/bin:/bin")
+            .env(
+                "PATH",
+                if cfg!(windows) {
+                    dir.join(".local/bin")
+                } else {
+                    "/usr/bin:/bin".into()
+                },
+            )
             .current_dir(dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -86,7 +99,7 @@ while IFS= read -r line; do
  printf '{"id":%s,"ok":true,%s}\n' "$i" "$body"
 done
 "#).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    scripts::install(&path);
     let ready = Peer::open(dir, json!({"op":"controller","controller":path})).read();
     assert_eq!(ready["event"], "ready");
     json!({"op":"computer","pid":42,"text":"Click Canary","controller":path,"identity":ready["identity"],"protocol":2,"review_mode":"plan"})
@@ -126,9 +139,9 @@ fn a01_a11_local_first_and_no_cli_switch_during_review() {
     let bin = dir.join(".local/bin");
     fs::create_dir_all(&bin).unwrap();
     for cli in ["codex", "claude"] {
-        let file = bin.join(cli);
+        let file = bin.join(format!("{cli}{}", std::env::consts::EXE_SUFFIX));
         fs::write(&file, "#!/bin/sh\ntouch \"$HOME/called\"\nexit 1\n").unwrap();
-        fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+        scripts::install(&file);
     }
     let mut peer = Peer::open(dir, req);
     let share = peer.read();
@@ -420,11 +433,11 @@ fn routine_eligibility_requires_an_exact_application_name_and_live_pin() {
         let canonical = home.path().canonicalize().unwrap();
         let dir = canonical.as_path();
         let contents = dir.join("Applications/VerdantFolio.app/Contents");
-        let executable = contents.join("MacOS/Invalid");
+        let executable = contents.join(format!("MacOS/Invalid{}", std::env::consts::EXE_SUFFIX));
         fs::create_dir_all(executable.parent().unwrap()).unwrap();
         fs::write(contents.join("Info.plist"), "fixture only").unwrap();
         fs::write(&executable, "fixture only").unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        scripts::install(&executable);
         let mut peer = Peer::open(
             dir,
             json!({"op":"applications","protocol":2,

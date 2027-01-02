@@ -1,0 +1,579 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index fec00f7..ef2aaf5 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2538,6 +2538,7 @@ dependencies = [
+  "serde_path_to_error",
+  "sha2 0.11.0",
+  "symphonia",
++ "tempfile",
+  "tokio",
+  "tracing",
+  "tracing-subscriber",
+diff --git a/Cargo.toml b/Cargo.toml
+index c6bd160..e3ac001 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -21,6 +21,9 @@ exclude = ["crates/capture", "crates/capture-core"]
+ name = "keyboard_layout"
+ harness = false
+ 
++[dev-dependencies]
++tempfile = "3.27.0"
++
+ [build-dependencies]
+ cc = "1"
+ 
+diff --git a/src/dictation.rs b/src/dictation.rs
+index 8dab3af..7fb9371 100644
+--- a/src/dictation.rs
++++ b/src/dictation.rs
+@@ -11,6 +11,7 @@ pub(crate) mod caret_prompt;
+ pub(crate) mod caret_text;
+ pub(crate) mod cleanup;
+ pub(crate) mod clipboard_phrase;
++mod voice_chat;
+ #[cfg(target_os = "macos")]
+ pub(crate) mod config;
+ #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
+@@ -348,6 +349,10 @@ impl DictationClip {
+ 
+     #[cfg(test)]
+     pub fn for_test(samples: Vec<f32>) -> Self {
++        Self::from_pcm(samples)
++    }
++
++    fn from_pcm(samples: Vec<f32>) -> Self {
+         Self {
+             samples,
+             tail_samples: 0,
+@@ -1305,7 +1310,6 @@ impl DictationCapture {
+     /// 16 kHz audio recorded so far, from `start` in final-clip coordinates.
+     /// The resampler's tail is only flushed by finishing, so the clip may end
+     /// slightly later than what this has returned.
+-    #[cfg(test)]
+     pub fn recorded_from(&self, start: usize) -> &[f32] {
+         let Some(recording) = &self.recording else {
+             return &[];
+diff --git a/src/dictation/service.rs b/src/dictation/service.rs
+index 6a24a82..03776c3 100644
+--- a/src/dictation/service.rs
++++ b/src/dictation/service.rs
+@@ -24,6 +24,11 @@ const LEVEL_INTERVAL: Duration = Duration::from_millis(30);
+ /// token its start issued; a mismatched token is `dictation-not-active`.
+ #[derive(Debug)]
+ pub enum DictationControl {
++    VoicePause {
++        id: u64,
++        owner_token: String,
++        reply: SyncSender<Result<String, String>>,
++    },
+     Start {
+         source: String,
+         owner_token: String,
+@@ -245,6 +250,7 @@ mod owner {
+     /// What the capture loop does after [`ServiceDictations::control`].
+     #[derive(Debug, Eq, PartialEq)]
+     pub(crate) enum Effect {
++        VoicePause(u64),
+         None,
+         /// Start recording for the client, then answer through
+         /// [`ServiceDictations::started`] once the sample rate is known.
+@@ -257,7 +263,15 @@ mod owner {
+         Cancel,
+     }
+ 
++    impl Active {
++        fn watches_speech(&self) -> bool {
++            cfg!(windows) && self.source == "Flow speech watch"
++        }
++    }
++
+     struct Active {
++        checked: usize,
++        pause: Option<SyncSender<Result<String, String>>>,
+         id: u64,
+         owner_token: String,
+         source: String,
+@@ -300,6 +314,45 @@ mod owner {
+     }
+ 
+     impl ServiceDictations {
++        #[cfg(windows)]
++        pub(crate) fn watches_speech(&self) -> bool {
++            self.active.as_ref().is_some_and(Active::watches_speech)
++        }
++
++        #[cfg(windows)]
++        pub(crate) fn streams_voice(&self) -> bool {
++            self.active.as_ref().is_some_and(|active| {
++                !active.watches_speech() && active.source != "Flow Voice follow-up"
++            })
++        }
++
++        pub(crate) fn prepare_finish(&self, id: u64, clip: &mut crate::dictation::DictationClip) {
++            if let Some(job) = self.finishing.iter().find(|job| job.id == id)
++                && job.source == "Flow Voice follow-up"
++            {
++                // Pre-encoded samples can still contain playback. Only decode
++                // the trimmed PCM, including on a manual Finish.
++                drop(clip.take_stream());
++                drop(clip.take_pause_chunks());
++                clip.prepare_voice_reply(&job.source);
++            }
++        }
++
++        pub(crate) fn pause_clip(&mut self, id: u64, capture: &crate::dictation::DictationCapture) -> Option<Vec<f32>> {
++            let active = self.active.as_mut().filter(|a| a.id == id && a.pause.is_some())?;
++            let (mut clip, end) = capture.voice_pause(active.checked)?;
++            active.checked = end;
++            clip.prepare_voice_reply(&active.source);
++            Some(clip.into_transcription_samples())
++        }
++
++        pub(crate) fn finish_pause(&mut self, id: u64, result: Result<String, String>) {
++            // Cancel, expiry and microphone loss drop the reply with the owner.
++            if let Some(reply) = self.active.as_mut().filter(|a| a.id == id).and_then(|a| a.pause.take()) {
++                let _ = reply.send(result);
++            }
++        }
++
+         /// The listener supplies its shortcut capture (including opening and
+         /// release tail) and accepted output jobs; this owner adds SDK work.
+         pub(crate) fn snapshot(
+@@ -359,6 +412,8 @@ mod owner {
+                         "service dictation started"
+                     );
+                     self.active = Some(Active {
++                        checked: 0,
++                        pause: None,
+                         id: self.next_id,
+                         owner_token,
+                         source,
+@@ -418,6 +473,25 @@ mod owner {
+                     let _ = reply.send(answer);
+                     Effect::None
+                 }
++                DictationControl::VoicePause { id, owner_token, reply } => {
++                    let Some(active) = self.active.as_mut().filter(|a| {
++                        a.matches_owner(id, &owner_token) && a.start_reply.is_none()
++                    }) else {
++                        let _ = reply.send(Err("dictation-not-active".into()));
++                        return Effect::None;
++                    };
++                    if active.watches_speech() {
++                        let _ = reply.send(Err("levels-only-capture".into()));
++                        return Effect::None;
++                    }
++                    if active.pause.is_some() {
++                        let _ = reply.send(Err("dictation-busy".into()));
++                        return Effect::None;
++                    }
++                    active.lease_deadline = now + LEASE;
++                    active.pause = Some(reply);
++                    Effect::VoicePause(id)
++                }
+                 DictationControl::Finish {
+                     id,
+                     owner_token,
+@@ -443,6 +517,11 @@ mod owner {
+                         let _ = reply.send(Err("dictation-not-active".into()));
+                         return Effect::None;
+                     };
++                    if active.watches_speech() {
++                        self.end(active, TerminalOutcome::Cancelled);
++                        let _ = reply.send(Err("levels-only-capture".into()));
++                        return Effect::Cancel;
++                    }
+                     self.finishing.push(Finishing {
+                         id,
+                         owner_token,
+@@ -563,7 +642,8 @@ mod owner {
+                 let _ = active.levels.try_send(level_for(samples));
+                 active.last_level = Some(now);
+             }
+-            if let Some(audio) = &active.audio
++            if !active.watches_speech()
++                && let Some(audio) = &active.audio
+                 && let Err(TrySendError::Disconnected(_)) = audio.try_send(DictationAudioChunk {
+                     samples: samples.to_vec(),
+                 })
+@@ -667,6 +747,80 @@ mod tests {
+ 
+     use super::*;
+ 
++    #[cfg(windows)]
++    #[test]
++    fn speech_watch_meters_and_releases_without_a_transcription_effect() {
++        let mut owner = ServiceDictations::default();
++        let now = Instant::now();
++        let (levels, meter) = mpsc::sync_channel(1);
++        let (reply, started) = mpsc::sync_channel(1);
++        assert_eq!(owner.control(DictationControl::Start {
++            source: "Flow speech watch".into(),
++            owner_token: "watch-token".into(),
++            levels,
++            partials: None,
++            reply,
++        }, false, now), Effect::Start);
++        assert!(owner.watches_speech());
++        assert!(!owner.streams_voice());
++        assert!(owner.started(16_000));
++        let id = started.try_recv().unwrap().unwrap().id;
++        owner.audio(&[0.5; 32], now);
++        assert!(meter.try_recv().unwrap().rms_db.is_finite());
++        let (effect, pause) = ask(&mut owner, now, |reply| DictationControl::VoicePause {
++            id, owner_token: "watch-token".into(), reply,
++        });
++        assert_eq!(effect, Effect::None);
++        assert_eq!(pause.unwrap_err(), "levels-only-capture");
++        let (effect, finish) = ask(&mut owner, now, |reply| DictationControl::Finish {
++            id, owner_token: "watch-token".into(), reply,
++        });
++        assert_eq!(effect, Effect::Cancel);
++        assert_eq!(finish.unwrap_err(), "levels-only-capture");
++        assert!(!owner.is_active());
++        assert_eq!(cancel(&mut owner, id, "watch-token"), (Effect::None, Ok(())));
++        let (effect, _) = start(&mut owner, "fresh-token", false, now);
++        assert_eq!(effect, Effect::Start);
++        assert!(!owner.watches_speech());
++        assert!(owner.streams_voice());
++    }
++
++    #[test]
++    fn voice_pause_is_owned_and_late_results_cannot_follow_cancel() {
++        let now = Instant::now();
++        let mut owner = ServiceDictations::default();
++        let (_, first) = start(&mut owner, "first", false, now);
++        assert!(owner.started(16_000));
++        first.start.recv().unwrap().unwrap();
++        let pause = |owner: &mut ServiceDictations, id, token: &str| {
++            let (reply, result) = mpsc::sync_channel(1);
++            let action = owner.control(DictationControl::VoicePause {
++                id, owner_token: token.to_string(), reply,
++            }, false, now);
++            (action, result)
++        };
++        let (effect, rejected) = pause(&mut owner, 1, "foreign");
++        assert_eq!(effect, Effect::None);
++        assert!(rejected.try_recv().unwrap().is_err());
++        let (effect, pending) = pause(&mut owner, 1, "first");
++        assert_eq!(effect, Effect::VoicePause(1));
++        let (duplicate, busy) = pause(&mut owner, 1, "first");
++        assert_eq!(duplicate, Effect::None);
++        assert_eq!(busy.try_recv().unwrap().unwrap_err(), "dictation-busy");
++        assert_eq!(cancel(&mut owner, 1, "first"), (Effect::Cancel, Ok(())));
++        assert_eq!(pending.try_recv(), Err(mpsc::TryRecvError::Disconnected));
++
++        let (_, second) = start(&mut owner, "second", false, now);
++        assert!(owner.started(16_000));
++        second.start.recv().unwrap().unwrap();
++        let (_, current) = pause(&mut owner, 2, "second");
++        owner.finish_pause(1, Ok("stale".into()));
++        assert_eq!(current.try_recv(), Err(mpsc::TryRecvError::Empty));
++        owner.finish_pause(2, Ok("fresh".into()));
++        assert_eq!(current.try_recv().unwrap().unwrap(), "fresh");
++        assert!(owner.is_active());
++    }
++
+     #[test]
+     fn meter_reports_rms_and_peak_in_decibels() {
+         let level = level_for(&[0.5, -0.5, 0.0, 0.0]);
+diff --git a/src/local_api.rs b/src/local_api.rs
+index 8570df5..07eaed6 100644
+--- a/src/local_api.rs
++++ b/src/local_api.rs
+@@ -904,10 +904,11 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
+                 }
+             }
+             RequestAction::DictationStart {
++                watch_speech,
+                 content_length,
+                 body_prefix,
+             } => {
+-                let response = dictation::start(&mut stream, content_length, body_prefix, &context);
++                let response = dictation::start(&mut stream, content_length, body_prefix, &context, watch_speech);
+                 if let Err(error) = write_response(&mut stream, response) {
+                     tracing::debug!(%error, "dictation client disconnected");
+                 }
+@@ -1040,14 +1041,16 @@ fn handle_request(request: HttpRequest, context: &HttpContext) -> RequestAction
+         let action = action.to_owned();
+         return streams::route(request, id, &action, context);
+     }
+-    if request.method == "POST" && path == "/dictations" {
+-        return dictation_start_action(request, context.dictations.available());
++    if request.method == "POST" && (path == "/dictations" || cfg!(windows) && path == "/dictations/watch-speech") {
++        let watch_speech = path == "/dictations/watch-speech";
++        return dictation_start_action(request, context.dictations.available(), watch_speech);
+     }
+     if let Some((id, action)) = dictation_path(path) {
+         let Some(owner_token) = request.dictation_token else {
+             return RequestAction::Respond(HttpResponse::code(404, "dictation-not-found"));
+         };
+         let action = match (request.method.as_str(), action) {
++            ("POST", "voice-pause") => Some(DictationAction::VoicePause),
+             ("POST", "finish") => Some(DictationAction::Finish),
+             ("POST", "cancel") => Some(DictationAction::Cancel),
+             ("GET", "levels") => Some(DictationAction::Levels),
+@@ -1174,7 +1177,7 @@ fn transcription_action(
+     }
+ }
+ 
+-fn dictation_start_action(request: HttpRequest, available: bool) -> RequestAction {
++fn dictation_start_action(request: HttpRequest, available: bool, watch_speech: bool) -> RequestAction {
+     json_post_action(
+         request,
+         available,
+@@ -1182,6 +1185,7 @@ fn dictation_start_action(request: HttpRequest, available: bool) -> RequestActio
+         MAX_DICTATION_SOURCE_BYTES + 32,
+         "source-too-large",
+         |content_length, body_prefix| RequestAction::DictationStart {
++            watch_speech,
+             content_length,
+             body_prefix,
+         },
+@@ -1390,6 +1394,7 @@ enum RequestAction {
+         body_prefix: Vec<u8>,
+     },
+     DictationStart {
++        watch_speech: bool,
+         content_length: usize,
+         body_prefix: Vec<u8>,
+     },
+@@ -1404,6 +1409,7 @@ enum RequestAction {
+ 
+ #[derive(Clone, Copy, Debug)]
+ enum DictationAction {
++    VoicePause,
+     Finish,
+     Cancel,
+     Levels,
+@@ -2437,6 +2443,7 @@ mod tests {
+                         dictation.2 = Some(audio);
+                         attached.send(id).unwrap();
+                     }
++                    DictationControl::VoicePause { .. } => panic!("unexpected voice pause"),
+                     DictationControl::Heartbeat { reply, .. } => reply.send(Ok(())).unwrap(),
+                     DictationControl::Finish { id, reply, .. } => {
+                         held.retain(|(held_id, _, _)| *held_id != id);
+diff --git a/src/local_api/dictation.rs b/src/local_api/dictation.rs
+index f7defff..53dee47 100644
+--- a/src/local_api/dictation.rs
++++ b/src/local_api/dictation.rs
+@@ -149,6 +149,7 @@ pub(in crate::local_api) fn start(
+     content_length: usize,
+     mut body: Vec<u8>,
+     context: &HttpContext,
++    watch_speech: bool,
+ ) -> HttpResponse {
+     if let Err(error) = read_body_bounded(
+         stream,
+@@ -179,8 +180,7 @@ pub(in crate::local_api) fn start(
+         }
+     };
+     let (level_sender, levels) = mpsc::sync_channel(OBSERVATION_QUEUE);
+-    let (partial_sender, partials) = request
+-        .partials
++    let (partial_sender, partials) = (request.partials && !watch_speech)
+         .then(|| mpsc::sync_channel(OBSERVATION_QUEUE))
+         .unzip();
+     let started = match call_recognition(
+@@ -188,7 +188,7 @@ pub(in crate::local_api) fn start(
+         DEVELOPER_CONTROL_TIMEOUT,
+         HttpResponse::code(503, "service-capture-unavailable"),
+         |reply| DictationControl::Start {
+-            source: request.source,
++            source: if watch_speech { "Flow speech watch".into() } else { request.source },
+             owner_token: owner_token.clone(),
+             levels: level_sender,
+             partials: partial_sender,
+@@ -285,6 +285,15 @@ pub(in crate::local_api) fn handle(
+             }
+             Err(response) => response,
+         },
++        DictationAction::VoicePause => match call_recognition(
++            controls,
++            DICTATION_CONTROL_TIMEOUT,
++            HttpResponse::code(504, "dictation-timeout"),
++            |reply| DictationControl::VoicePause { id, owner_token, reply },
++        ) {
++            Ok(transcript) => HttpResponse::json(200, &serde_json::json!({ "transcript": transcript })),
++            Err(response) => response,
++        },
+         DictationAction::Finish => dictation_finish(id, owner_token, controls),
+         DictationAction::Cancel => dictation_cancel(id, owner_token, controls, context),
+         DictationAction::Heartbeat => dictation_heartbeat(id, owner_token, controls),
+diff --git a/src/windows/dictation.rs b/src/windows/dictation.rs
+index 159bab6..1a302f2 100644
+--- a/src/windows/dictation.rs
++++ b/src/windows/dictation.rs
+@@ -384,6 +384,7 @@ pub fn run(
+     // The client's dictation while it records, shown on the HUD; its marker
+     // leaves it out of a meeting (Labs › Leave dictation out of meetings).
+     let mut service_recording: Option<crate::audio::capture_marker::CaptureMarker> = None;
++    let (pause_results, pause_finished) = mpsc::channel::<(u64, Result<String, String>)>();
+     let (service_results, service_finished) = mpsc::channel::<(u64, Result<String, String>)>();
+     events.emit(&VoiceEvent::SessionStarted {
+         timestamp_ms: now_ms(),
+@@ -415,6 +416,19 @@ pub fn run(
+         };
+     }
+ 
++    // A warm driver queue may still hold watch samples after cancellation.
++    // Rotate the stream before another service capture can consume them.
++    macro_rules! reset_watch_stream {
++        () => {
++            input.close();
++            timeline.restart();
++            audio_ready = false;
++            if !release_while_idle || timeline.wants_audio() {
++                input.request_open();
++            }
++        };
++    }
++
+     // The window in front when the loop last looked: switching windows ends
+     // a paste continuation, as a context change does on macOS.
+     let mut foreground_window = crate::windows::input::foreground_window();
+@@ -610,8 +624,13 @@ pub fn run(
+         // `/dictations`: a client's dictation never ends a shortcut capture,
+         // and only its owner (or its lapsed lease) ends it.
+         let now = Instant::now();
++        let watch_expiring = service.watches_speech();
+         let mut service_ended = service.expire(now);
++        if watch_expiring && service_ended {
++            reset_watch_stream!();
++        }
+         for control in dictations.drain() {
++            let was_watch = service.watches_speech();
+             let busy = phase.is_active()
+                 || capture_host
+                     .as_mut()
+@@ -638,11 +657,29 @@ pub fn run(
+                         input.request_open();
+                     }
+                 }
++                Effect::VoicePause(id) => {
++                    let Some(samples) = service.pause_clip(id, &capture) else {
++                        service.finish_pause(id, Err("microphone-lost".into()));
++                        continue;
++                    };
++                    match engine.finish(None, None, samples) {
++                        Ok(transcript) => {
++                            let results = pause_results.clone();
++                            thread::spawn(move || {
++                                let result = transcript.wait().map(|r| r.text)
++                                    .map_err(|_| "transcription-failed".to_string());
++                                let _ = results.send((id, result));
++                            });
++                        }
++                        Err(_) => service.finish_pause(id, Err("transcription-failed".into())),
++                    }
++                }
+                 Effect::Finish(id) => {
+                     // The client's finish is its exact end: no tail.
+                     match capture.finish_with_tail(captured_through, Duration::ZERO) {
+                         Finish::Discard => service.complete(id, Err("capture-discarded".into())),
+                         Finish::Transcribe(mut clip) => {
++                            service.prepare_finish(id, &mut clip);
+                             service.transcribing(id, clip.duration_ms());
+                             match engine.finish(
+                                 clip.take_stream(),
+@@ -663,7 +700,12 @@ pub fn run(
+                     }
+                     service_ended = true;
+                 }
+-                Effect::Cancel => service_ended = true,
++                Effect::Cancel => {
++                    service_ended = true;
++                    if was_watch {
++                        reset_watch_stream!();
++                    }
++                }
+             }
+         }
+         if service_ended && !service.is_active() {
+@@ -676,6 +718,9 @@ pub fn run(
+             // A client's dictation ended here before too.
+             release_microphone!();
+         }
++        for (id, result) in pause_finished.try_iter() {
++            service.finish_pause(id, result);
++        }
+         for (id, result) in service_finished.try_iter() {
+             service.complete(id, result);
+         }
+@@ -1014,7 +1059,6 @@ pub fn run(
+             } => {
+                 captured_through = chunk_captured_through;
+                 crate::audio::input_level::record(&samples);
+-                timeline.feed(&samples, input.sample_rate(), captured_through);
+                 let first_chunk = !audio_ready;
+                 if first_chunk {
+                     // A reopened or newly opened stream keeps its own timeline.
+@@ -1022,6 +1066,29 @@ pub fn run(
+                     audio_ready = true;
+                     device_label = input.device_name().to_string();
+                 }
++                if service.watches_speech() {
++                    if service.is_starting() {
++                        service_recording = start_service_capture(
++                            &mut capture,
++                            &mut service,
++                            &audio_suppressor,
++                            indicator.as_ref(),
++                            chunk_captured_through,
++                            input.sample_rate(),
++                        );
++                        release_microphone!();
++                    }
++                    if service_recording.is_some() {
++                        if let Some(indicator) = &indicator {
++                            indicator.meter(&samples);
++                        }
++                        service.audio(&samples, Instant::now());
++                    }
++                    // Watch chunks never feed the dictation pre-roll or an
++                    // annotation sink that opened while the watcher was active.
++                    continue;
++                }
++                timeline.feed(&samples, input.sample_rate(), captured_through);
+                 capture.ingest_with_pending(&samples, captured_through, None);
+                 // A press that could not start when it was taken begins at
+                 // the first chunk that can capture, whether the stream just
+@@ -1064,9 +1131,11 @@ pub fn run(
+                     service.audio(&samples, Instant::now());
+                     // A client's dictation counts at once, so it streams at
+                     // once: its finish is quicker, and it has live text.
+-                    capture.begin_stream(&engine);
+-                    if let Some(partial) = capture.report_live_text() {
+-                        service.partial(&partial);
++                    if service.streams_voice() {
++                        capture.begin_stream(&engine);
++                        if let Some(partial) = capture.report_live_text() {
++                            service.partial(&partial);
++                        }
+                     }
+                 }
+                 if let Some(active) = phase.recording_mut() {
+@@ -1347,12 +1416,18 @@ fn start_service_capture(
+     started_at: CaptureInstant,
+     sample_rate: u32,
+ ) -> Option<crate::audio::capture_marker::CaptureMarker> {
+-    capture.start_programmatic_at(started_at);
++    if service.watches_speech() {
++        *capture = DictationCapture::new(sample_rate);
++    } else {
++        capture.start_programmatic_at(started_at);
++    }
+     if !service.started(sample_rate) {
+         capture.cancel();
+         return None;
+     }
+-    suppressor.suppress();
++    if !service.watches_speech() {
++        suppressor.suppress();
++    }
+     if let Some(indicator) = indicator {
+         indicator.send(crate::rune_hud::HudEvent::Started);
+     }

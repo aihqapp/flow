@@ -11,7 +11,6 @@ use anyhow::{Context, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, Read},
-    os::{fd::FromRawFd, unix::net::UnixStream},
     path::PathBuf,
     sync::{
         Mutex,
@@ -421,6 +420,12 @@ pub(crate) fn run(line: &str) -> Result<Value> {
             };
             // SAFETY: the same connected endpoint verified by monitor, and
             // one initialized byte valid for the entire synchronous send.
+            #[cfg(windows)]
+            {
+                use std::io::Write;
+                crate::local_pipe::Endpoint::stderr()?.write_all(&[byte])?;
+            }
+            #[cfg(unix)]
             unsafe {
                 libc::send(2, (&byte as *const u8).cast(), 1, libc::MSG_DONTWAIT);
             }
@@ -509,12 +514,19 @@ fn monitor(stop: Arc<AtomicBool>) -> Result<Receiver<bool>> {
     let (tx, rx) = mpsc::sync_channel(1);
     // Swift passes a connected socketpair endpoint, never a pathname or PID.
     // SAFETY: duplicate the descriptor before taking ownership of the duplicate.
-    let fd = unsafe { libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 3) };
-    ensure!(fd >= 0, "No interrupt channel.");
-    let mut channel = unsafe { UnixStream::from_raw_fd(fd) };
-    channel
-        .peer_addr()
-        .context("This helper needs a matched desktop.")?;
+    #[cfg(windows)]
+    let mut channel = crate::local_pipe::Endpoint::stderr()?;
+    #[cfg(unix)]
+    let mut channel = {
+        use std::os::{fd::FromRawFd, unix::net::UnixStream};
+        let fd = unsafe { libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 3) };
+        ensure!(fd >= 0, "No interrupt channel.");
+        let channel = unsafe { UnixStream::from_raw_fd(fd) };
+        channel
+            .peer_addr()
+            .context("This helper needs a matched desktop.")?;
+        channel
+    };
     let flag = stop.clone();
     thread::Builder::new().spawn(move || {
         let mut byte = [0u8; 1];
