@@ -68,6 +68,21 @@ takeover signal in the shared controller. Do not rely on unattended input. Windo
 Vulkan, Windows ARM64 uses CPU decoding. Linux input depends on the compositor,
 portal and clipboard support. The unified product has no computer-plans flag.
 
+## Windows 0.1.25
+
+PASS contention recovery on an active, previously authorized connection.
+For regression testing, use a disposable Windows account and keep the
+Google sync tab in view. After the first successful sync, have a second
+process hold the workspace's per-user sync mutex for 20 seconds. Confirm
+that the tab reports a retry while still offering **Pause sync**. Release
+the mutex and verify a new remote check within the next polling cycle with
+no additional consent, edits or duplicated records. This retry only handles
+an unavailable mutex before exchange begins. Invalid grants still stop sync.
+
+PASS private capture with disposable WAV input on 0.1.23, including manual
+stop, 30-second automatic stop, all five sentences, final score display and
+cancel during a new recording. The host returned to idle with zero usage.
+
 ## Windows 0.1.23
 
 The per-user upgrade retained the encrypted settings and sync checkpoint.

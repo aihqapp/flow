@@ -26,7 +26,7 @@ namespace Flow {
                 && Bridge.Text(opt,"owner")==key && Bridge.Text(opt,"generation")==token;
         }
         readonly CheckBox remember=new CheckBox { Content="Resume sync when I reopen the workspace",Margin=new Thickness(4,8,4,8) };
-        bool resumeRequested, closing;
+        bool resumeRequested, closing, deferred;
         readonly TextBlock status=Kit.Label("Signed out"), account=Kit.Label("",16,true);
         readonly Button login, sync, logout, cancel, check;
         readonly DispatcherTimer timer=new DispatcherTimer { Interval=TimeSpan.FromSeconds(3) };
@@ -34,10 +34,13 @@ namespace Flow {
             || !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("FLOW_ENGINE_DIR"));
         CancellationTokenSource work;
         bool linked;
+        sealed class SyncBusy : SyncError {
+            internal SyncBusy() : base("Another Flow window is syncing. Try again later.") {}
+        }
         static string LockName { get { return @"Global\FlowGoogleSync-"+WindowsIdentity.GetCurrent().User.Value; } }
         static void Exclusive(Action action) {
             using(var mutex=new Mutex(false,LockName)) {
-                try { if(!mutex.WaitOne(0)) throw new SyncError("Another Flow window is syncing. Try again later."); }
+                try { if(!mutex.WaitOne(0)) throw new SyncBusy(); }
                 catch(AbandonedMutexException) {}
                 try { action(); } finally { mutex.ReleaseMutex(); }
             }
@@ -112,12 +115,18 @@ namespace Flow {
             catch(Exception) { status.Text="Could not clear automatic sync. Check the connection before reopening Flow."; }
         }
         void RefreshLink() {
-            if(work==null) linked=false;
+            if(work==null && !syncing) linked=false;
             if(isolated) status.Text="Account linking is unavailable in isolated test profiles.";
             else try {
-                if(work==null) Exclusive(()=>linked=GoogleVault.Load()!=null);
+                // An active session checks identity and consent under the
+                // exchange lock. A second probe here races other workspaces.
+                if(work==null && !syncing) Exclusive(()=>linked=GoogleVault.Load()!=null);
                 account.Text=syncing ? "Two-way sync enabled" :
                     linked ? "Google linked · Read-only" : "Signed out";
+            } catch(SyncBusy e) {
+                account.Text="Google sync busy";
+                status.Text=e.Message;
+                linked=true;
             } catch(Exception) {
                 account.Text="Saved Google sign-in unavailable";
                 status.Text="Check Windows Credential Manager and close any other syncing workspace before retrying.";
@@ -175,7 +184,17 @@ namespace Flow {
                 stop.ThrowIfCancellationRequested();
                 updated=write && result!=null;
                 if(result!=null) status.Text=result+" · "+DateTime.Now.ToShortTimeString();
+                else if(deferred) status.Text="Sync resumed. Waiting for the next remote check.";
+                deferred=false;
             } catch(Exception e) {
+                // No exchange started, so there is no write to replay. Retry
+                // only an existing grant. Run checks it again under the mutex.
+                if(e is SyncBusy && write && generation!=null && !stop.IsCancellationRequested) {
+                    deferred=true;
+                    status.Text="Another Flow window is syncing. Retrying shortly…";
+                    return;
+                }
+                deferred=false;
                 syncing=false;
                 status.Text=stop.IsCancellationRequested ? "Cancelled. Sync is off." :
                     e is SyncError ? e.Message : "Google check failed. Check your connection, Desktop OAuth client and Drive API. Sign out and reconnect if access expired.";
